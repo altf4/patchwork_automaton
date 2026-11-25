@@ -23,6 +23,9 @@ from . import runtime_213, runtime_227
 PROTOCOL = 'arena-native-v4-ppo-finetune-v1'
 STAGED_PROTOCOL = 'arena-staged-v6-current-selfplay-ppo-v1'
 OUTCOME_PROTOCOL = 'arena-staged-v6-terminal-selfplay-ppo-v1'
+INTERMEDIATE_PROTOCOL = 'arena-staged-v6-intermediate-selfplay-ppo-v1'
+GAME_OUTCOME_PROTOCOLS = (OUTCOME_PROTOCOL, INTERMEDIATE_PROTOCOL)
+STAGED_PROTOCOLS = (STAGED_PROTOCOL, *GAME_OUTCOME_PROTOCOLS)
 # Pins from the schema-227 PR 687 benchmark and the v6 live encoder release.
 STAGED_RUNTIME_HASHES = dict(
     library_sha256='39c5743b718f19456518b4a049cb3ed98b83f9410013ed33e740347fb9cc54f1',
@@ -80,7 +83,10 @@ def configuration(args, historical):
     from .historical_identity_runtime import contract as historical_contract
     smoke = bool(getattr(args, 'smoke', False))
     staged = getattr(args, 'protocol', 'legacy-v4') == 'staged-selfplay'
-    outcome_only = getattr(args, 'outcome_only', False)
+    arm = getattr(args, 'intermediate_rewards', None)
+    if arm is not None and (arm not in ('archetype', 'control') or getattr(args, 'outcome_only', False)):
+        raise ValueError('Select one intermediate-reward arm or outcome-only training')
+    outcome_only = getattr(args, 'outcome_only', False) or arm is not None
     continuation = getattr(args, 'continue_from', None)
     if continuation is not None and (not staged or smoke):
         raise ValueError('Continuation requires a formal staged self-play run')
@@ -102,13 +108,14 @@ def configuration(args, historical):
         valid_size = 1 <= args.rounds <= 9999 and valid_warmup
     else:
         valid_size = args.rounds == 50 and args.warmup_games == 2000
-    if (not valid_size or args.temperature != .5 or args.reserve_gib < 100 or args.game_timeout != 60):
+    min_reserve = 2 if arm and smoke else 100
+    if (not valid_size or args.temperature != .5 or args.reserve_gib < min_reserve or args.game_timeout != 60):
         if outcome_only:
             raise ValueError('Outcome-only training requires 50 rounds (two for smoke), zero extra warmup games, '
-                             'temperature 0.5, 60-second games and at least 100 GiB reserve')
+                             f'temperature 0.5, 60-second games and at least {min_reserve} GiB reserve')
         if staged:
             raise ValueError('Expected positive rounds, zero warmup for continuation or complete 1,000-game warmup cohorts (or 1/40 smoke), '
-                             'temperature 0.5, 60-second games and at least 100 GiB reserve')
+                             f'temperature 0.5, 60-second games and at least {min_reserve} GiB reserve')
         raise ValueError('This protocol requires 50 rounds, 2,000 warmup games, T=0.5, '
                          '60-second games and at least 100 GiB reserve')
     if (type(args.seed) is not int or not 0 <= args.seed < 2**63 - 102_000
@@ -168,6 +175,14 @@ def configuration(args, historical):
                       auto_spell_payment=True, proposal_affordability=True,
                       inference_processes=2, opponent_inference_processes=2, record_inference_stats=True,
                       runtime_revision=runtime_227.RUNTIME_REVISION, runtime_schema=runtime_227.RUNTIME_SCHEMA)
+        if arm is not None:
+            from .intermediate_rewards import POTENTIAL_SCALE, DECK_ARCHETYPES
+            if set(DECK_ARCHETYPES) != set(HARTFORD_DECKS):
+                raise ValueError('Reward specification must cover every registered Hartford deck')
+            result.update(protocol=INTERMEDIATE_PROTOCOL, intermediate_rewards=arm,
+                          deck_archetypes=DECK_ARCHETYPES.copy(), potential_scale=POTENTIAL_SCALE,
+                          advantage_estimator='gae', gae_lambda=.95, advantage_gamma=1.,
+                          critic_target='terminal_outcome_minus_centered_potential')
         if args.device == 'gpu':
             result.update(measurement_batch_size=4096, admission_batch_size=4096, critic_group_size=8)
     elif staged:
@@ -192,12 +207,12 @@ def configuration(args, historical):
 
 
 def verify_runtime(config, pins):
-    staged = config['protocol'] in (STAGED_PROTOCOL, OUTCOME_PROTOCOL)
+    staged = config['protocol'] in STAGED_PROTOCOLS
     runtime = runtime_227 if staged else runtime_213
     if pins['revision'] != runtime.RUNTIME_REVISION or pins['observation_schema'] != runtime.RUNTIME_SCHEMA:
         raise ValueError(f"Experiment requires the pinned RustMage schema {runtime.RUNTIME_SCHEMA} revision")
     expected_hashes = STAGED_RUNTIME_HASHES
-    if config['protocol'] == OUTCOME_PROTOCOL:
+    if config['protocol'] in GAME_OUTCOME_PROTOCOLS:
         if (pins.get('playback_pipeline') == 'direct'
                 or pins.get('library_sha256') == DIRECT_OUTCOME_RUNTIME_HASHES['library_sha256']):
             expected_hashes = DIRECT_OUTCOME_RUNTIME_HASHES
@@ -231,13 +246,13 @@ def staged_smoke_rows(rows, number):
 
 
 def planned(config, number, *, warmup=False):
-    outcome_only = config['protocol'] == OUTCOME_PROTOCOL
+    outcome_only = config['protocol'] in GAME_OUTCOME_PROTOCOLS
     if outcome_only and warmup:
         raise ValueError('Outcome-only critic warmup reuses the first training round')
     if not 1 <= number <= (max(1, config['warmup_games'] // 1000) if warmup else config['rounds']):
         raise ValueError('Round lies outside the frozen protocol')
     seed = config['warmup_seed'] if warmup else config['seed']
-    if config['protocol'] in (STAGED_PROTOCOL, OUTCOME_PROTOCOL):
+    if config['protocol'] in STAGED_PROTOCOLS:
         rows = hartford_schedule.training_schedule(HARTFORD_DECKS, round_id=number, seed=seed)
         if config['smoke']:
             rows = staged_smoke_rows(rows, number)
@@ -247,7 +262,10 @@ def planned(config, number, *, warmup=False):
             version = 0 if warmup else number - 1
             row.update(behavior_version=version, opponent_version=version)
             if outcome_only:
+                # Reuse natural-terminal admission and score-only holdouts.
                 row['outcome_only'] = True
+                if 'intermediate_rewards' in config and row['partition'] == 'training':
+                    row['intermediate_rewards'] = config['intermediate_rewards']
             else:
                 row['backup_seats'] = [0, 1] if row['partition'] == 'training' and not warmup else []
         return rows
@@ -488,10 +506,10 @@ def restore_report(report, root, config):
             if number in by_round and by_round[number] != result:
                 raise ValueError('Round result differs from atomic checkpoint')
             by_round[number] = result
-            if config['protocol'] == OUTCOME_PROTOCOL and number == 1:
+            if config['protocol'] in GAME_OUTCOME_PROTOCOLS and number == 1:
                 report['warmup'] = result['critic_warmup']
         else:
-            if config['protocol'] == OUTCOME_PROTOCOL:
+            if config['protocol'] in GAME_OUTCOME_PROTOCOLS:
                 continue
             if 'continuation' in config:
                 if state.get('continuation') != config['continuation'] or 'warmup' in state:

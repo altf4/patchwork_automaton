@@ -148,9 +148,19 @@ def validate_collection(rows, planned, version):
         trajectories = {t['player']: t for t in row['trajectories']}
         if len(trajectories) != len(row['trajectories']) or not trajectories.keys() <= allowed:
             raise ValueError('Unexpected trajectory seat or duplicate seat')
+        if row.get('intermediate_rewards') != g.get('intermediate_rewards'):
+            raise ValueError('Collected game reward arm differs from the schedule')
         for player,t in trajectories.items():
             reward = 0. if row['status']=='draw' else 1. if row['winner_seat']==player else -1.
             expected_deck = g['learner_deck'] if player==g['learner_seat'] else g['opponent_deck']
+            arm = g.get('intermediate_rewards')
+            receipt = t.get('intermediate_rewards')
+            if arm is not None:
+                if (not isinstance(receipt, dict) or receipt.get('arm') != arm
+                        or receipt.get('deck') != expected_deck or receipt.get('samples') != t['samples']):
+                    raise ValueError('Intermediate reward receipt differs from the scheduled learner')
+            elif receipt is not None:
+                raise ValueError('Unexpected intermediate rewards in an outcome trajectory')
             if t['reward']!=reward or t['deck']!=expected_deck:
                 raise ValueError('Wrong seat-specific terminal target')
         if g.get('outcome_only') is True:
