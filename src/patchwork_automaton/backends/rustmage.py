@@ -23,6 +23,23 @@ from ..errors import Disconnected, GameEnded, StaleDecision, UnsupportedInteract
 
 RUSTMAGE_REVISION = 'e732a4bb42774fc20672dc2aad3952f9d1b57ae7'
 OBSERVATION_SCHEMA = 198
+
+
+def runtime_observation_schema():
+    """Explicit opt-in contract for the separately pinned native experiment."""
+    revision = os.environ.get('PATCHWORK_RUSTMAGE_RUNTIME_REVISION')
+    if revision is None:
+        return OBSERVATION_SCHEMA
+    from ..replay.runtime_213 import RUNTIME_REVISION, RUNTIME_SCHEMA
+    from ..replay import runtime_225
+    from ..replay import runtime_227
+    if revision == runtime_227.RUNTIME_REVISION:
+        return runtime_227.RUNTIME_SCHEMA
+    if revision == runtime_225.RUNTIME_REVISION:
+        return runtime_225.RUNTIME_SCHEMA
+    if revision != RUNTIME_REVISION:
+        raise UnsupportedInteraction('Unvalidated RustMage runtime revision')
+    return RUNTIME_SCHEMA
 CAPABILITIES = Capabilities('rustmage', frozenset((
     'private_views', 'sequential_choices', 'seed', 'concede', 'snapshot', 'restore', 'fork')))
 PHASES = {'Pregame': None, 'Main1': 'precombat_main', 'Main2': 'postcombat_main',
@@ -47,8 +64,9 @@ def load_binding(checkout=None):
         pass
     else:
         module.json = SimpleNamespace(dumps=json.dumps, loads=orjson.loads)
-    if module.OBSERVATION_SCHEMA != OBSERVATION_SCHEMA:
-        raise UnsupportedInteraction(f'Expected RustMage observation schema {OBSERVATION_SCHEMA}, got {module.OBSERVATION_SCHEMA}')
+    expected = runtime_observation_schema()
+    if module.OBSERVATION_SCHEMA != expected:
+        raise UnsupportedInteraction(f'Expected RustMage observation schema {expected}, got {module.OBSERVATION_SCHEMA}')
     return module
 
 
@@ -67,19 +85,33 @@ def action_options(raw):
                         ('mana_lot_spend', 'integer'), ('mana_payment', 'mana_payment')):
         if raw.get(field) is not None:
             options.append(Option('domain:' + field, kind, field, raw[field]))
+    for index, choice in enumerate(raw.get('special_mana_payments') or ()):
+        try:
+            action = SPECIAL_PAYMENT_ACTIONS[choice['action']]
+        except KeyError as error:
+            raise UnsupportedInteraction('Unknown special mana payment action') from error
+        options.append(Option(f'domain:special_mana_payments:{index}', 'mana_payment', action,
+                              dict(choice['domain'], action_kind=action)))
     return tuple(options)
+
+
+SPECIAL_PAYMENT_ACTIONS = {
+    'pay_face_up': 'PayFaceUp', 'pay_room_unlock': 'PayRoomUnlock',
+    'pay_plot': 'PayPlot', 'pay_foretell': 'PayForetell',
+    'pay_resolution_mana': 'PayResolutionMana',
+}
 
 
 def domain_action(option, value):
     c = option.constraints
     field = option.id.removeprefix('domain:')
-    if field == 'mana_payment':
+    if option.kind == 'mana_payment':
         if (not isinstance(value, (list, tuple)) or len(value) != 6
                 or any(type(v) is not int or not lo <= v <= hi
                        for v, lo, hi in zip(value, c['required'], c['available']))
                 or sum(v - lo for v, lo in zip(value, c['required'])) != c['generic']):
             raise ValueError('Payment must satisfy the complete six-color domain')
-        return {'kind': 'PayCosts', 'payment': list(value)}
+        return {'kind': c.get('action_kind', 'PayCosts'), 'payment': list(value)}
     if type(value) is not int:
         raise ValueError('An integer is required')
     if field == 'x_choice':
@@ -116,7 +148,8 @@ class RustMageMatch:
     capabilities = CAPABILITIES
 
     def __init__(self, first_deck, second_deck=None, *, seed=0, starting_player='P0',
-                 checkout=None, library=None, deck_rules='Constructed'):
+                 checkout=None, library=None, deck_rules='Constructed', proposal_affordability=False,
+                 direct_playback=False):
         if type(seed) is not int or not 0 <= seed < 2**64:
             raise ValueError('Seed must be an unsigned 64-bit integer')
         if starting_player not in ('P0', 'P1'):
@@ -125,9 +158,14 @@ class RustMageMatch:
         if any(c.sideboard for d in decks for c in d.cards):
             raise UnsupportedInteraction('RustMage match adapter currently accepts mainboards only')
         binding = load_binding(checkout)
-        native = binding.Game([[c.name for c in d.cards for _ in range(c.quantity)] for d in decks],
-                              seed=seed, starting_player=starting_player,
-                              deck_rules=deck_rules, library=library)
+        game_type = binding.Game
+        if direct_playback:
+            game_type = getattr(binding, 'DirectGame', None)
+            if game_type is None:
+                raise UnsupportedInteraction('This RustMage binding does not provide Direct playback')
+        native = game_type([[c.name for c in d.cards for _ in range(c.quantity)] for d in decks],
+                           seed=seed, starting_player=starting_player, deck_rules=deck_rules,
+                           library=library, proposal_affordability=proposal_affordability)
         self._initialize(native)
         try: self._raw('P0')  # Check the binary too, not just its Python schema file.
         except BaseException:
@@ -160,8 +198,14 @@ class RustMageMatch:
 
     @staticmethod
     def _validate_view(raw, viewer, *, previous_revision=None):
-        if raw['schema'] != OBSERVATION_SCHEMA:
+        if raw['schema'] != runtime_observation_schema():
             raise UnsupportedInteraction('RustMage shared library schema does not match the adapter')
+        if raw['schema'] == 225:
+            from ..replay.runtime_225 import validate
+            validate(raw)
+        if raw['schema'] == 227:
+            from ..replay.runtime_227 import validate
+            validate(raw)
         if raw['viewer'] != viewer:
             raise UnsupportedInteraction('RustMage returned a different private viewer')
         if previous_revision is not None and raw['revision'] <= previous_revision:

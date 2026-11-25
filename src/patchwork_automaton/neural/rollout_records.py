@@ -50,6 +50,15 @@ class TrajectoryWriter:
         else:
             self.file.close()
 
+    def flush(self):
+        """Expose complete records before a separate decision ledger commits.
+
+        Gzip's sync flush retains its compression dictionary and flushes the
+        underlying file buffer. A worker interruption can leave the gzip trailer
+        absent while preserving every published pickle record.
+        """
+        self.file.flush()
+
 
 def read_trajectory(path):
     if Path(path).suffix == '.rlt':

@@ -1,0 +1,117 @@
+{
+  "revision": "6aa09c34c11bcb54593555fce7b53f58628a772f",
+  "rows": [
+    {
+      "name": "Fomori Vault",
+      "slot": 1,
+      "colored": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "generic": 3,
+      "tap": true,
+      "source": "src/card_definitions/big/fomori_vault.rs",
+      "source_sha256": "476ee72c1565626f2ae00d3bfd61ad25f0d077025a548930aaee094fa3f33298"
+    },
+    {
+      "name": "Demolition Field",
+      "slot": 1,
+      "colored": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "generic": 2,
+      "tap": true,
+      "source": "src/card_definitions/fdn/demolition_field.rs",
+      "source_sha256": "710ff5c12acccb1edf6257b795933b713c110edc5219afbc81dc25a8d3fda11b"
+    },
+    {
+      "name": "Great Arashin City",
+      "slot": 1,
+      "colored": [
+        0,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      "generic": 1,
+      "tap": true,
+      "source": "src/card_definitions/tdm/great_arashin_city.rs",
+      "source_sha256": "0956f00a3b63c9a872575710c0718dfb331a6fd14f1c4f5fa8ce65a63eb845e1"
+    },
+    {
+      "name": "Keen-Eyed Curator",
+      "slot": 0,
+      "colored": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "generic": 1,
+      "tap": false,
+      "source": "src/card_definitions/blb/keen_eyed_curator.rs",
+      "source_sha256": "2d398b07948f1926cb89e6670db73c5b3366750ca62bd1942b1c43ac62b26b6e"
+    },
+    {
+      "name": "Restless Reef",
+      "slot": 2,
+      "colored": [
+        0,
+        1,
+        1,
+        0,
+        0,
+        0
+      ],
+      "generic": 2,
+      "tap": false,
+      "source": "src/card_definitions/lci/restless_reef.rs",
+      "source_sha256": "604c3727693d24e2b84cbebfaf1fb1885e157bd94b2a2665d39959f14cd9c0db"
+    },
+    {
+      "name": "Lunar Convocation",
+      "slot": 0,
+      "colored": [
+        0,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      "generic": 1,
+      "tap": false,
+      "source": "src/card_definitions/blb/lunar_convocation.rs",
+      "source_sha256": "f1b3b94b43202cd21c6736355d33e5dbe23eabff4782ceeaa034cfe22e9b7ab7"
+    },
+    {
+      "name": "Repurposing Bay",
+      "slot": 0,
+      "colored": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "generic": 2,
+      "tap": true,
+      "source": "src/card_definitions/dft/repurposing_bay.rs",
+      "source_sha256": "d64eff2ef8b303b7b33c9cccfec2c06f27b442670d0b36b68e8cb243f9ffa9fd"
+    }
+  ]
+}

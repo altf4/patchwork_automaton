@@ -20,7 +20,9 @@ def _assert_finite_gradients(gradients, message):
     """
     flags = [tf.reduce_all(tf.math.is_finite(gradient)) for gradient in gradients]
     finite = tf.reduce_all(tf.stack(flags)) if flags else tf.constant(True)
-    assertion = tf.raw_ops.Assert(condition=finite, data=[message], summarize=1)
+    # The string diagnostic has no GPU kernel, including in nested functions.
+    with tf.device('/CPU:0'):
+        assertion = tf.raw_ops.Assert(condition=finite, data=[message], summarize=1)
     # Eager assertions execute immediately and return None; graph assertions
     # need an explicit edge so none of the optimizer writes can race failure.
     with tf.control_dependencies([] if assertion is None else [assertion]):
@@ -66,7 +68,7 @@ class PPOTrainer:
                  clip_ratio=0.2, target_kl=0.02, value_weight=0.5,
                  entropy_weight=0.01, clip_norm=1.0, advantage_scale_floor=0.1, trust_guard=False, max_state_kl=0.1, backtracks=6,
                  value_learning_rate=None, value_max_steps=None, advantage_baseline='critic',
-                 critic_update_scope='all', critic_unroll=1):
+                 critic_update_scope='all', critic_unroll=1, policy_temperature=1.0):
         if (epochs < 1 or batch_size < 1 or not 0 < clip_ratio < 1
                 or min(learning_rate, target_kl, clip_norm, advantage_scale_floor) <= 0):
             raise ValueError('Invalid PPO configuration')
@@ -76,6 +78,9 @@ class PPOTrainer:
             raise ValueError('Critic update scope must be all or head')
         if type(critic_unroll) is not int or critic_unroll < 1:
             raise ValueError('Critic unroll must be a positive integer')
+        if not np.isfinite(policy_temperature) or policy_temperature <= 0:
+            raise ValueError('Policy temperature must be finite and positive')
+        self.policy_temperature = float(policy_temperature)
         self.model, self.epochs, self.batch_size = model, epochs, batch_size
         self.clip_ratio, self.target_kl = clip_ratio, target_kl
         self.value_weight, self.entropy_weight = value_weight, entropy_weight
@@ -133,9 +138,14 @@ class PPOTrainer:
         self.restore = tf.function(self._restore,
             input_signature=[tuple(tf.TensorSpec(v.shape, tf.as_dtype(v.dtype)) for v in self.guard_variables)], autograph=False)
 
+    def policy_log_probs(self, logits):
+        # PPO must optimize the same distribution that sampled the rollout.
+        # The default preserves every existing temperature-one experiment.
+        return tf.nn.log_softmax(logits / self.policy_temperature)
+
     def _terms(self, inputs, actions, returns, old_logp, advantages):
         output = self.model(inputs, training=True)
-        logp = tf.nn.log_softmax(output['logits'])
+        logp = self.policy_log_probs(output['logits'])
         return self._terms_from_output(output, logp, inputs, actions, returns, old_logp, advantages)
 
     def _terms_from_output(self, output, logp, inputs, actions, returns, old_logp, advantages):
@@ -160,7 +170,7 @@ class PPOTrainer:
         return tf.constant(0)
 
     def _drift(self, inputs, old_log_probs):
-        new = tf.nn.log_softmax(self.model(inputs, training=False)['logits'])
+        new = self.policy_log_probs(self.model(inputs, training=False)['logits'])
         return self._drift_from_logp(inputs, old_log_probs, new)
 
     def _drift_from_logp(self, inputs, old_log_probs, new):
@@ -172,7 +182,7 @@ class PPOTrainer:
         """Read-only per-state KL and chosen probabilities; never read a separate critic."""
         output = (self.model.actor_output(inputs, training=False) if self.separate_value
                   else self.model(inputs, training=False))
-        new = tf.nn.log_softmax(output['logits'])
+        new = self.policy_log_probs(output['logits'])
         kl = tf.maximum(tf.reduce_sum(tf.exp(old_log_probs) * (old_log_probs - new), axis=1), 0.)
         choices = tf.reduce_sum(tf.cast(inputs['candidate_mask'], tf.int32), axis=1) > 1
         return (kl, choices, tf.exp(tf.gather(old_log_probs, actions, axis=1, batch_dims=1)),
@@ -183,7 +193,7 @@ class PPOTrainer:
             return (self._terms(inputs, actions, returns, old_logp, advantages),
                     self._drift(inputs, old_log_probs))
         output = self.model(inputs, training=False)
-        logp = tf.nn.log_softmax(output['logits'])
+        logp = self.policy_log_probs(output['logits'])
         return (self._terms_from_output(output, logp, inputs, actions, returns, old_logp, advantages),
                 self._drift_from_logp(inputs, old_log_probs, logp))
 
@@ -193,7 +203,7 @@ class PPOTrainer:
     def _measure_actor_with_drift(self, inputs, actions, returns, old_logp, advantages, old_log_probs):
         """Trust-region checks that never read the independently updated critic."""
         output = self.model.actor_output(inputs, training=False)
-        logp = tf.nn.log_softmax(output['logits'])
+        logp = self.policy_log_probs(output['logits'])
         terms = self._terms_from_output(output, logp, inputs, actions, returns, old_logp, advantages)
         # Value loss is measured after joining the critic worker. It plays no
         # part in accepting or rolling back a separate actor's optimizer step.
@@ -205,7 +215,7 @@ class PPOTrainer:
         with tf.GradientTape() as tape:
             if self.separate_value:
                 output = self.model.actor_output(args[0], training=True)
-                metrics = self._terms_from_output(output, tf.nn.log_softmax(output['logits']), *args)
+                metrics = self._terms_from_output(output, self.policy_log_probs(output['logits']), *args)
                 loss = metrics[1] - self.entropy_weight * metrics[3]
             else:
                 loss = self._terms(*args)[0]
@@ -231,19 +241,27 @@ class PPOTrainer:
             self.critic_optimizer.apply_gradients(zip(gradients, variables))
         return norm
 
-    def fit_critic(self, batches):
+    def fit_critic(self, batches, *, dispatch=None):
         """Fit terminal returns, optionally capping value steps across all epochs.
 
         The cap resets for each rollout update. It never repeats a short rollout
-        beyond the configured epochs merely to exhaust the budget.
+        beyond the configured epochs merely to exhaust the budget. A grouped
+        dispatcher receives the remaining step budget and returns the last norm
+        and number of ordinary minibatch steps it ran.
         """
         if not self.separate_value: return {}
         steps = 0; norm = 0.
         for _ in range(self.epochs):
             stream = batches()
             try:
-                for inputs, returns in stream:
-                    norm = float(self.critic_step(inputs, returns)); steps += 1
+                for batch in stream:
+                    if dispatch is None:
+                        norm, completed = self.critic_step(*batch), 1
+                    else:
+                        remaining = None if self.value_max_steps is None else self.value_max_steps - steps
+                        norm, completed = dispatch(batch, remaining)
+                    norm = float(norm)
+                    steps += completed
                     if self.value_max_steps is not None and steps >= self.value_max_steps:
                         break
             finally:

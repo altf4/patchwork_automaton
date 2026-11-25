@@ -16,8 +16,9 @@ class TensorStore:
         starts = tf.gather(splits,ids)
         lengths = tf.gather(splits,ids+1)-starts
         owners = tf.repeat(tf.range(tf.size(ids)),lengths)
-        offsets = tf.range(tf.reduce_sum(lengths))-tf.repeat(tf.cumsum(lengths,exclusive=True),lengths)
-        return tf.repeat(starts,lengths)+offsets, owners, lengths
+        displacements = starts - tf.cumsum(lengths, exclusive=True)
+        positions = tf.range(tf.size(owners)) + tf.gather(displacements, owners)
+        return positions, owners, lengths
 
     def batch(self, ids, *, deduplicate=True):
         return self.batch_data(self.data,ids,deduplicate=deduplicate)

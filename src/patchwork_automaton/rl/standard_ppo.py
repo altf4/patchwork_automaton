@@ -94,7 +94,7 @@ def play_ppo_game(*, seed, index, game, model, batcher, version,
         raise FileExistsError('Game already has a completed result handoff')
     try:
         row = timed_standard_game(game, model=model,batcher=batcher,version=version,
-            learner_seat=game['learner_seat'],record_ppo=True,
+            learner_seat=game['learner_seat'],record_ppo=options.get('output') is not None,
             opponent_model=opponent_model,opponent_batcher=opponent_batcher,
             opponent_version=opponent_version,opponent_sha256=opponent_sha256,**options)
         if completed_path is not None:
@@ -142,13 +142,44 @@ def validate_collection(rows, planned, version):
             raise ValueError('Game schedule or frozen policy version differs')
         if row['status'] not in ('win','loss','draw'):
             raise RuntimeError(row.get('error',row))
-        if len(row['trajectories'])>1: raise ValueError('Only the learner may be recorded')
-        for t in row['trajectories']:
-            reward = 0. if row['status']=='draw' else 1. if row['winner_seat']==g['learner_seat'] else -1.
-            if t['player']!=g['learner_seat'] or t['reward']!=reward or t['deck']!=g['learner_deck']:
-                raise ValueError('Wrong learner seat or terminal target')
-        if not row['trajectories'] and not row.get('adjudicated'):
+        from ..replay.rl_backup_collection import training_seats
+        supervised = training_seats(g, version, output=True, record_ppo=True)
+        allowed = set(supervised or [g['learner_seat']])
+        trajectories = {t['player']: t for t in row['trajectories']}
+        if len(trajectories) != len(row['trajectories']) or not trajectories.keys() <= allowed:
+            raise ValueError('Unexpected trajectory seat or duplicate seat')
+        for player,t in trajectories.items():
+            reward = 0. if row['status']=='draw' else 1. if row['winner_seat']==player else -1.
+            expected_deck = g['learner_deck'] if player==g['learner_seat'] else g['opponent_deck']
+            if t['reward']!=reward or t['deck']!=expected_deck:
+                raise ValueError('Wrong seat-specific terminal target')
+        if g.get('outcome_only') is True:
+            expected_seats = {g['learner_seat']} if g['partition'] == 'training' and not row.get('adjudicated') else set()
+            if set(trajectories) != expected_seats:
+                raise ValueError('Outcome-only trajectories require a natural training game and the designated learner')
+            auxiliary_fields = ('backup_auxiliary', 'rollback_training', 'rollback_training_by_seat',
+                                'rollback_audit_directory', 'rollback_audit_by_seat')
+            if (any(name in row for name in auxiliary_fields) or
+                    any(t.get('partial') or t.get('rollback_training') or t['samples'] <= 0
+                        for t in trajectories.values())):
+                raise ValueError('Outcome-only training cannot use backup supervision or partial trajectories')
+            continue
+        receipts = row.get('rollback_training_by_seat', {})
+        if not receipts and row.get('rollback_training') is not None:
+            receipts = {f"P{g['learner_seat']}":row['rollback_training']}
+        if receipts:
+            if set(receipts) != {f'P{n}' for n in allowed}:
+                raise ValueError('Missing a learning seat rollback receipt')
+            for key, receipt in receipts.items():
+                trajectory = trajectories.get(int(key[1]))
+                if (receipt['format'] != 'native-committed-decisions-v1' or receipt['seat']!=key
+                        or receipt['raw_samples'] != receipt['abandoned_samples']+receipt['uncertain_samples']+receipt['retained_samples']
+                        or receipt['retained_samples'] != (trajectory['samples'] if trajectory else 0)
+                        or (trajectory and trajectory.get('rollback_training') != receipt)):
+                    raise ValueError('Invalid committed-decision trajectory receipt')
+        if not trajectories and not row.get('adjudicated') and not receipts:
             raise ValueError('Natural game omitted its PPO records')
+
 
 
 def compact_games(rows):

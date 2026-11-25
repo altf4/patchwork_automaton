@@ -1,5 +1,5 @@
 {
-  "rustmage_revision": "78d717856af36274018634b54a3fc8cbacf4c829",
+  "rustmage_revision": "046b25ef14671753a2eea6336bc1ce974b298253",
   "set_manifest_sha256": "9aa2b281a2b034420aad3ded40b8d7ca39de1e8a3ae91fc8080760b6e6cb950c",
   "decks": {
     "red": {
@@ -146,7 +146,7 @@
       "oracle_id": "a3fb7228-e76b-4e96-a40e-20b5fed75685",
       "mana_value": 0,
       "definition_path": "src/card_definitions/fra/mountain.json",
-      "definition_sha256": "9a1fa2974d16b42b2a40ae93993e34d7be3ebd405e8f86daa870cab93ef2a81e"
+      "definition_sha256": "126aba422c037b1fa7c452167cac2e9c47ea98149d9af8330b8f4071ae89ffc1"
     },
     "Fanatical Firebrand": {
       "mana_cost": "{R}",
@@ -202,7 +202,7 @@
       "oracle_id": "bc71ebf6-2056-41f7-be35-b2e5c34afa99",
       "mana_value": 0,
       "definition_path": "src/card_definitions/fra/plains.json",
-      "definition_sha256": "473d64b9ac6a1b0c4ea507ebb642b9c779fb61a3ebd304f40c70c24bd5d7329e"
+      "definition_sha256": "9988b0eace3a3b0fc8f026c5e0fbc3e9e67ecfdd48c5fb8942d73799081695be"
     },
     "Savannah Lions": {
       "mana_cost": "{W}",
