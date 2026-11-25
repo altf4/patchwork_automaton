@@ -22,6 +22,7 @@ from ..neural.rollout_records import read_trajectory
 from ..neural.rollback_rollouts import verify_outcome_file
 from .hartford_native_features import NativeDecision, PackedBuilder, VERSION
 from .hartford_native_model import HartfordNativeActorCritic, TensorStore
+from .intermediate_credit import intermediate_targets
 
 CHUNK_SAMPLES = 8192
 
@@ -59,18 +60,30 @@ class _Rollout:
     choices: np.ndarray | None = None
     advantages: np.ndarray | None = None
 
+    def update_inputs(self):
+        return (self.store, self.behavior_values, self.returns, self.advancing,
+                self.choices, self.advantages, self.input_bytes)
+
 
 class NativePPOTrainer(CompactPPOTrainer):
     """Guarded PPO with explicit native-version and on-policy admission."""
 
-    def __init__(self, model, *, temperature=0.5, backup_weight=0., admission_batch_size=None, **kwargs):
+    def __init__(self, model, *, temperature=0.5, backup_weight=0., admission_batch_size=None,
+                 intermediate_rewards=None, **kwargs):
         if not isinstance(model, HartfordNativeActorCritic) or model.input_format != VERSION:
             raise ValueError('Native PPO requires the current native Hartford model')
         if 'policy_temperature' in kwargs:
             raise ValueError('Use temperature to set the native sampling distribution')
         if not np.isfinite(backup_weight) or backup_weight < 0:
             raise ValueError('Backup weight must be finite and nonnegative')
+        if intermediate_rewards is not None:
+            if intermediate_rewards not in ('control', 'archetype'):
+                raise ValueError('Unknown intermediate reward arm')
+            if (backup_weight or kwargs.get('advantage_estimator') != 'gae'
+                    or kwargs.get('gae_lambda', .95) != .95):
+                raise ValueError('Intermediate rewards require matched GAE lambda .95 without backup penalties')
         super().__init__(model, policy_temperature=temperature, **kwargs)
+        self.intermediate_rewards = intermediate_rewards
         self.backup_weight = float(backup_weight)
         self.admission_batch_size = admission_batch_size
         self._measure_batch_graph = None
@@ -102,7 +115,7 @@ class NativePPOTrainer(CompactPPOTrainer):
         if not trajectories:
             raise ValueError('Expected nonempty native trajectories')
         builder = PackedBuilder(self.input_budget_bytes)
-        returns, advancing, values, old = [], [], [], []
+        returns, advancing, values, old, raw_advantages = [], [], [], [], []
         paths, game_ids = set(), set()
         for trajectory in trajectories:
             verify_outcome_file(trajectory)
@@ -119,6 +132,18 @@ class NativePPOTrainer(CompactPPOTrainer):
                 raise ValueError('Native PPO requires genuine terminal outcomes')
             if self.backup_weight and not trajectory.get('rollback_training'):
                 raise ValueError('Staged self-play outcomes require a verified pruning receipt')
+            if self.intermediate_rewards and trajectory.get('rollback_training') is not None:
+                raise ValueError('Intermediate rewards require complete, unpruned seat trajectories')
+            receipt = trajectory.get('intermediate_rewards')
+            if self.intermediate_rewards:
+                if (not isinstance(receipt, dict) or receipt.get('arm') != self.intermediate_rewards
+                        or receipt.get('samples') != trajectory['samples'] or not trajectory.get('deck')
+                        or receipt.get('deck') != trajectory['deck']):
+                    raise ValueError('Intermediate reward receipt differs from the arm or seat trajectory')
+            elif receipt is not None:
+                raise ValueError('Intermediate reward trajectory supplied to an outcome-only trainer')
+            potentials, revisions = [], []
+            start = len(values)
             count = 0
             for sample in read_trajectory(path):
                 record = sample.arrays.get('_compact')
@@ -134,7 +159,13 @@ class NativePPOTrainer(CompactPPOTrainer):
                         or not 0 <= sample.action < len(mask)):
                     raise ValueError('Invalid frozen native behavior distribution')
                 builder.append(record, action=sample.action)
-                returns.append(trajectory['reward'])
+                if self.intermediate_rewards:
+                    if '_reward_potential' not in sample.arrays or '_reward_revision' not in sample.arrays:
+                        raise ValueError('Intermediate reward sample lacks a potential or revision')
+                    potentials.append(sample.arrays['_reward_potential'])
+                    revisions.append(sample.arrays['_reward_revision'])
+                else:
+                    returns.append(trajectory['reward'])
                 advancing.append(float(sample.advance))
                 values.append(sample.value)
                 old.append(np.asarray(probabilities, np.float32))
@@ -143,6 +174,12 @@ class NativePPOTrainer(CompactPPOTrainer):
                     progress.emit('packing', samples=len(values))
             if count != trajectory['samples'] or count == 0:
                 raise ValueError('Incomplete or empty native trajectory')
+            if self.intermediate_rewards:
+                targets, credit = intermediate_targets(values[start:], potentials, revisions, trajectory['reward'],
+                                                      arm=self.intermediate_rewards, lam=self.gae_lambda)
+                returns.extend(targets)
+                if for_update:
+                    raw_advantages.extend(credit)
         arrays = builder.finish()
         del builder
         returns = np.asarray(returns, np.float32)
@@ -151,8 +188,11 @@ class NativePPOTrainer(CompactPPOTrainer):
         choices = advantages = None
         if for_update:
             choices = np.diff(arrays['action_splits']) > 1
-            baseline = values if self.advantage_baseline == 'critic' else np.zeros_like(values)
-            advantages = normalized_advantages(returns, baseline, choices, self.advantage_scale_floor)
+            if self.intermediate_rewards:
+                advantages = normalized_advantages(raw_advantages, 0., choices, self.advantage_scale_floor)
+            else:
+                baseline = values if self.advantage_baseline == 'critic' else np.zeros_like(values)
+                advantages = normalized_advantages(returns, baseline, choices, self.advantage_scale_floor)
             arrays['adv'] = advantages
         arrays.update(returns=returns, advancing=advancing, behavior_log_probs=np.concatenate(old))
         input_bytes = sum(a.nbytes for a in arrays.values())
@@ -161,6 +201,11 @@ class NativePPOTrainer(CompactPPOTrainer):
         with tf.device(self.device):
             store = TensorStore(arrays)
         return _Rollout(store, len(returns), returns, advancing, values, game_ids, input_bytes, choices, advantages)
+
+    def _pack_update_files(self, trajectories, progress):
+        if self.intermediate_rewards:
+            return self._load_files(trajectories, for_update=True, progress=progress).update_inputs()
+        return super()._pack_update_files(trajectories, progress)
 
     def _batch(self, data, ids):
         with tf.device(self.device):
@@ -546,10 +591,11 @@ class NativePPOTrainer(CompactPPOTrainer):
         if groups and (len(set.union(*(g.versions for g in groups))) != 1
                        or len(set.union(*(g.learner_hashes for g in groups))) != 1):
             raise ValueError('Backup inputs must share one frozen behavior version and checkpoint')
-        # The outcome-only collector supplies frozen round provenance and no
-        # rollback receipt. Keep legacy, auxiliary and GAE readers unchanged.
+        # The resident path supports outcome-only Monte Carlo and the matched
+        # intermediate-reward experiment. Legacy GAE has its own rollback cuts.
         single_pack = (getattr(self, 'single_pack_rollout', True) and trajectories
-                       and not self.backup_weight and not groups and self.advantage_estimator == 'monte-carlo'
+                       and not self.backup_weight and not groups
+                       and (self.advantage_estimator == 'monte-carlo' or self.intermediate_rewards)
                        and all(row.get('partition') == 'training' and 'behavior_version' in row
                                and 'learner_checkpoint_sha256' in row and row.get('rollback_training') is None
                                for row in trajectories))
@@ -565,8 +611,7 @@ class NativePPOTrainer(CompactPPOTrainer):
             progress.emit('behavior_admission', force=True, samples=0, total=data.count)
             admission = self.evaluate_files(rows, resident=data, progress=progress)
             self._admit_behavior(admission)
-            return ((data.store, data.behavior_values, data.returns, data.advancing,
-                     data.choices, data.advantages, data.input_bytes), packing_seconds)
+            return data.update_inputs(), packing_seconds
 
         with tf.device(self.device):
             if not groups:
@@ -605,6 +650,11 @@ class NativePPOTrainer(CompactPPOTrainer):
                     before=before, after=after,
                     loss='direct rejected-choice loss or mean per incident negative-one clipped PPO')
         result.update(policy_temperature=self.policy_temperature, behavior_admission=admission)
+        if self.intermediate_rewards:
+            result.update(intermediate_rewards=self.intermediate_rewards,
+                          terminal_rewards_only=self.intermediate_rewards == 'control',
+                          critic_target='terminal_outcome_minus_centered_potential',
+                          advantage_time_unit='sampled_engine_revision')
         return result
 
     @staticmethod

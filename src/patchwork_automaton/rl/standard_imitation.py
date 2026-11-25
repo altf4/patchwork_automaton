@@ -73,6 +73,9 @@ def _play_standard_game_python(game, *, output=None, model=None, batcher=None,
         raise ValueError('Recording failed block choices requires a guarded neural learner')
     outcome_only = game.get('outcome_only') is True
     outcome_training = outcome_only and game.get('partition') == 'training'
+    reward_arm = game.get('intermediate_rewards')
+    if reward_arm is not None and not outcome_training:
+        raise ValueError('Intermediate rewards require a natural-outcome training partition')
     if outcome_only:
         if any((block_failure_directory, backup_failure_directory, rl_backup_directory, game.get('backup_seats'))):
             raise ValueError('Outcome-only self-play cannot record auxiliary failure supervision')
@@ -85,6 +88,7 @@ def _play_standard_game_python(game, *, output=None, model=None, batcher=None,
         started = time.monotonic()
         row = dict(game,status='error',decisions=0,trajectories=[],policy_temperature=float(temperature))
         writers, policies, counts = {}, {}, Counter()
+        reward_writer = None
         if game['opponent_kind'] != 'frozen_neural' or learner_seat not in (0, 1):
             raise ValueError('Expected two frozen neural players')
         metrics = [GameMetrics(p) for p in range(2)]
@@ -136,6 +140,10 @@ def _play_standard_game_python(game, *, output=None, model=None, batcher=None,
                         row.setdefault('rollback_audit_by_seat', {})[f'P{player}'] = audit
                         if player == learner_seat:
                             row['rollback_audit_directory'] = audit
+                    elif record_outcome and reward_arm is not None:
+                        from ..replay.intermediate_rewards import IntermediateTrajectoryWriter
+                        reward_writer = IntermediateTrajectoryWriter(path, deck_id, player, reward_arm)
+                        writers[player] = reward_writer
                     else:
                         writers[player] = TrajectoryWriter(path)
                 if player == learner_seat:
@@ -166,6 +174,8 @@ def _play_standard_game_python(game, *, output=None, model=None, batcher=None,
                 native_error = type(match.native_game).request.__globals__['EngineError']
                 while True:
                     views = [learning_observation(match, f'P{p}') for p in range(2)]
+                    if reward_writer is not None:
+                        reward_writer.observe_frame(views[learner_seat].native)
                     if staged_guards is None:
                         staged_guards = {}
                         if payment_reset_limit is not None and getattr(views[0], 'native', {}).get('schema') != RUNTIME_SCHEMA:
@@ -226,6 +236,8 @@ def _play_standard_game_python(game, *, output=None, model=None, batcher=None,
                             row.update(learner_seat=learner_seat, learner_won=winner == learner_seat)
                         for player, writer in writers.items():
                             provenance = {}
+                            if writer is reward_writer:
+                                provenance['intermediate_rewards'] = reward_writer.diagnostics()
                             if hasattr(writer, 'publish'):
                                 receipt = writer.publish()
                                 row.setdefault('rollback_training_by_seat', {})[f'P{player}'] = receipt

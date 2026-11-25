@@ -18,7 +18,7 @@ import sys
 import time
 
 from patchwork_automaton.replay.native_ppo_experiment import (
-    CHECKPOINT_FILES, OUTCOME_PROTOCOL, STAGED_PROTOCOL, assert_complete_checkpoint, cohort_counts, configuration,
+    CHECKPOINT_FILES, GAME_OUTCOME_PROTOCOLS, STAGED_PROTOCOLS, STAGED_PROTOCOL, assert_complete_checkpoint, cohort_counts, configuration,
     continuation_configuration, diagnostic_gate, digest_object, hashes, initialize_continuation,
     learning_rows, pin_json, planned, read, reserve, restore_report, verify_continuation,
     verify_historical, verify_runtime,
@@ -169,7 +169,7 @@ async def collect(model, trainer, schedule, directory, version, config, progress
     expected = {row['index']: row for row in schedule}
     # A frozen weight bank has one model architecture. Keep the native current
     # policy and original identity opponents in separate inference groups.
-    staged = config['protocol'] in (STAGED_PROTOCOL, OUTCOME_PROTOCOL)
+    staged = config['protocol'] in STAGED_PROTOCOLS
     groups = [('current_selfplay', False)] if staged else [('native_and_scripts', False), ('historical_identity', True)]
     for group_name, historical in groups:
         missing = [row for row in schedule if row['index'] not in rows
@@ -269,7 +269,7 @@ def pin_opponents(schedule, current_path, historical):
 def staged_environment(args):
     """Select a pinned engine playback and the native encoder before starting workers."""
     from patchwork_automaton.replay.runtime_227 import RUNTIME_REVISION
-    outcome_only = getattr(args, 'outcome_only', False)
+    outcome_only = getattr(args, 'outcome_only', False) or getattr(args, 'intermediate_rewards', None) is not None
     selected = getattr(args, 'playback', None)
     if outcome_only:
         selected = selected or os.environ.get('PATCHWORK_STANDARD_PLAYBACK', 'direct')
@@ -291,7 +291,7 @@ def staged_environment(args):
 def runtime_receipt(config):
     from examples.evaluate_arena_imitation import runtime_pins
     pins = runtime_pins()
-    if config['protocol'] in (STAGED_PROTOCOL, OUTCOME_PROTOCOL):
+    if config['protocol'] in STAGED_PROTOCOLS:
         from patchwork_automaton.rl.standard_imitation import playback_mode
         from patchwork_automaton.replay.native_playback import library_path
         pins['playback_pipeline'] = playback_mode()
@@ -380,7 +380,7 @@ async def run(args):
         historical = verify_historical(read(args.historical))
     config = proof_configuration(configuration(args, historical), args.penalty_acceptance)
     config = continuation_configuration(config, getattr(args, 'continue_from', None))
-    outcome_only = config['protocol'] == OUTCOME_PROTOCOL
+    outcome_only = config['protocol'] in GAME_OUTCOME_PROTOCOLS
     runtime = runtime_receipt(config)
     configure_runtime(args.device, hide_gpu=args.device == 'cpu')
     output = args.output.resolve()
@@ -653,7 +653,7 @@ async def run(args):
             if warmup_round:
                 result['critic_warmup'] = report['warmup']
             if outcome_only:
-                result['training_target'] = 'verified_terminal_game_outcome'
+                result['training_target'] = config.get('critic_target', 'verified_terminal_game_outcome')
             unchanged_inputs()
             checkpoint = save_checkpoint(root, model, trainer,
                 dict(round=number, config=config, round_result=result,
@@ -704,6 +704,8 @@ async def run(args):
             completion['scheduled_critic_warmup_games'] = config['training_games_per_round']
             completion['scheduled_actor_training_games'] = (config['rounds'] - 1) * config['training_games_per_round']
             completion['rewards'] = config['rewards']
+            if 'intermediate_rewards' in config:
+                completion['intermediate_rewards'] = config['intermediate_rewards']
         pin_json(output / 'completion.json', completion)
         report.update(status='complete', completion=completion, finished_unix=time.time())
         atomic_json(report_path, report)
@@ -724,8 +726,11 @@ def parser():
     result.add_argument('--continue-from', type=Path,
                         help='Completed native PPO run whose exact endpoint and optimizers initialize this stage; requires --warmup-games 0')
     result.add_argument('--protocol', choices=('legacy-v4', 'staged-selfplay'), default='legacy-v4')
-    result.add_argument('--outcome-only', action='store_true',
+    rewards = result.add_mutually_exclusive_group()
+    rewards.add_argument('--outcome-only', action='store_true',
                         help='Use natural terminal outcomes only and keep staged gameplay guards enabled')
+    rewards.add_argument('--intermediate-rewards', choices=('archetype', 'control'),
+                        help='Run matched Hartford GAE with deck-specific potentials or zero shaping')
     result.add_argument('--historical', type=Path, help='Legacy-v4 historical identity checkpoint manifest')
     result.add_argument('--penalty-acceptance', type=Path, help='Passing native replay and optimizer-input checks')
     result.add_argument('--backup-weight', type=float, help='Staged self-play auxiliary unlikelihood coefficient (default 0.1)')

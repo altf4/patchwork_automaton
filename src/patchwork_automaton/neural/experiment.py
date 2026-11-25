@@ -232,6 +232,8 @@ def make_trainer(model,config):
                     raise ValueError('Native PPO checkpoints require explicit sampling temperature')
                 trainer_type = NativePPOTrainer
                 temperature = dict(temperature=config['policy_temperature'])
+                if 'intermediate_rewards' in config:
+                    temperature['intermediate_rewards'] = config['intermediate_rewards']
                 if config.get('protocol') == 'arena-staged-v6-current-selfplay-ppo-v1':
                     if config['architecture'] != ARENA or not config.get('prune_rolled_back'):
                         raise ValueError('Staged self-play requires the native actor and verified outcome pruning')
