@@ -14,6 +14,7 @@ from .ppo import PPOTrainer, normalized_advantages, value_prediction_diagnostics
 from .features import collate
 from .batching import example_batch
 from .experiment import read_trajectory
+from .rollback_rollouts import verify_outcome_file
 from .rollout_cache import IndexedTrajectories, RolloutCache, retained_bytes
 from .ordered_jobs import ordered_jobs
 
@@ -147,6 +148,7 @@ class StreamingPPOTrainer(PPOTrainer):
         if device_cache: resources.callback(device_cache.close)
         offsets = []; values = []; returns = []; choices = []; advancing = []
         for index, trajectory in enumerate(trajectories):
+            verify_outcome_file(trajectory)
             if trajectory['reward'] not in (-1., 0., 1.): raise ValueError('Expected terminal win/loss/draw')
             offsets.append(len(values)); seen = 0
             records = [] if records_cache.limit else None

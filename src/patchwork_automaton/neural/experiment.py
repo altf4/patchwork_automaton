@@ -220,9 +220,25 @@ def make_trainer(model,config):
             unroll=config['unroll'], seed=config['seed'] + 5000,
             action_kinds=config.get('action_kinds'), device=config.get('learner_device', 'cpu'))
     if config.get('algorithm','actor-critic')=='ppo':
-        if config.get('architecture') in ('compact-standard-v1','compact-identity-standard-v2'):
+        from .compact_dispatch import ARENA
+        if config.get('architecture') in ('compact-standard-v1','compact-identity-standard-v2','compact-attention-standard-v1',
+                                           'arena-hartford-sparse-v4', ARENA):
             from .compact_ppo import CompactPPOTrainer
-            return CompactPPOTrainer(model,learning_rate=config['learning_rate'],batch_size=config['train_batch'],
+            trainer_type = CompactPPOTrainer
+            temperature = {}
+            if config.get('architecture') in ('arena-hartford-sparse-v4', ARENA):
+                from ..replay.hartford_native_ppo import NativePPOTrainer
+                if 'policy_temperature' not in config:
+                    raise ValueError('Native PPO checkpoints require explicit sampling temperature')
+                trainer_type = NativePPOTrainer
+                temperature = dict(temperature=config['policy_temperature'])
+                if config.get('protocol') == 'arena-staged-v6-current-selfplay-ppo-v1':
+                    if config['architecture'] != ARENA or not config.get('prune_rolled_back'):
+                        raise ValueError('Staged self-play requires the native actor and verified outcome pruning')
+                    temperature['backup_weight'] = config['backup_weight']
+            trainer = trainer_type(model,learning_rate=config['learning_rate'],batch_size=config['train_batch'],
+                **temperature,
+                advantage_estimator=config.get('advantage_estimator','monte-carlo'),gae_lambda=config.get('gae_lambda',.95),
                 seed=config.get('seed',0)+5000,epochs=config.get('ppo_epochs',2),clip_ratio=config.get('ppo_clip',.2),
                 target_kl=config.get('target_kl',.01),max_state_kl=config.get('max_state_kl',.05),
                 advantage_scale_floor=config.get('advantage_scale_floor',1.),trust_guard=True,
@@ -231,6 +247,10 @@ def make_trainer(model,config):
                 concurrent_updates=config.get('concurrent_updates',False),
                 value_learning_rate=config.get('value_learning_rate'),value_max_steps=config.get('value_max_steps'),
                 input_budget_bytes=config.get('compact_input_mib',512)*1024**2)
+            for key in ('measurement_batch_size', 'admission_batch_size', 'critic_group_size'):
+                if key in config:
+                    setattr(trainer, key, config[key])
+            return trainer
         from .streaming_ppo import StreamingPPOTrainer
         return StreamingPPOTrainer(model,learning_rate=config['learning_rate'],batch_size=config['train_batch'],
             seed=config.get('seed',0)+5000,epochs=config.get('ppo_epochs',2),clip_ratio=config.get('ppo_clip',.2),

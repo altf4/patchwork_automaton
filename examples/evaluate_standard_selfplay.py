@@ -139,15 +139,21 @@ def read_rows(path, jobs, deck, opponent):
 
 
 def manifest(args, checkpoint):
+    from patchwork_automaton.backends.rustmage import runtime_observation_schema
     from patchwork_automaton.baselines import standard, standard_tactical
+    from patchwork_automaton.replay.runtime_227 import RUNTIME_SCHEMA
     from patchwork_automaton.rl.standard_imitation import playback_mode
     source = Path(standard.__file__)
     tactical_source = Path(standard_tactical.__file__)
     mode = playback_mode()
     direct_hash = None
     if mode == 'direct':
-        from patchwork_automaton.neural.direct_standard import library_path
-        direct_hash = sha256(library_path())
+        if runtime_observation_schema() == RUNTIME_SCHEMA:
+            from examples.evaluate_arena_imitation import runtime_pins
+            direct_hash = runtime_pins()['library_sha256']
+        else:
+            from patchwork_automaton.neural.direct_standard import library_path
+            direct_hash = sha256(library_path())
     return dict(schema=1, checkpoint=str(checkpoint.resolve()), checkpoint_sha256=sha256(checkpoint),
                 label=args.label, opponent=args.opponent, games_per_cell=args.games_per_cell,
                 seed_base=args.seed_base, game_timeout=args.game_timeout, max_turns=args.max_turns,

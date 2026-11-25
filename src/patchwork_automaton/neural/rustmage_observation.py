@@ -74,7 +74,8 @@ def learning_observation(match, viewer):
     players = tuple(_Player(PLAYERS[f'P{i}'], f'P{i}', p['life'], p['hand_count'],
                            p['library_count'], p) for i, p in enumerate(raw['players']))
     objects = _LazyObjects(raw)
-    if not hasattr(raw, 'native_choices'): objects = objects._load()
+    if not (hasattr(raw, 'native_choices') or hasattr(raw, 'direct_json')):
+        objects = objects._load()
     outcome = None
     if raw['outcome'] is not None:
         draw = raw['outcome'] == 'Draw'

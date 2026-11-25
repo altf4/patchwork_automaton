@@ -33,6 +33,7 @@ def _normalized_packet(packet):
         source_card=None if hidden else source.get('card',packet.get('source_card')))
 
 class IdentityEncoder(StandardEncoder):
+    identity_id = staticmethod(card_id)
     def manifest(self):
         result=super().manifest();result.pop('fingerprint')
         result.update(representation=VERSION,identity=identity_manifest())
@@ -53,7 +54,7 @@ class IdentityEncoder(StandardEncoder):
         if len(arrays['entities'])!=len(players)+len(objects) or len(choices)!=len(arrays['candidates']):
             raise ValueError('Identity sidecar does not match native entity/action ordering')
         record=base.encode(arrays)
-        ids=[0]*(1+len(players))+[card_id(visible_identity(o.properties)) for o in objects]
+        ids=[0]*(1+len(players))+[self.identity_id(visible_identity(o.properties)) for o in objects]
         nodes=list(range(len(ids)))
         lookup={p.id.value:i+1 for i,p in enumerate(players)}
         lookup.update({int(o.id.value):i+1+len(players) for i,o in enumerate(objects)})
@@ -62,7 +63,7 @@ class IdentityEncoder(StandardEncoder):
         pending=_normalized_packet(raw.get('announcing') or raw.get('resolving'))
         aux={}
         def named(name,base_index):
-            identity=card_id(name)
+            identity=self.identity_id(name)
             if not identity:return 0
             key=(identity,int(base_index))
             if key not in aux:

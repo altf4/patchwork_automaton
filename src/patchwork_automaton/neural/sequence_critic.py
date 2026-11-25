@@ -46,6 +46,7 @@ consuming extra trainer RNG or changing actor minibatch permutations.
 """
     width = max(1, trainer.batch_size // trainer.critic_unroll)
     offsets = np.cumsum([0]+[t['samples'] for t in trajectories[:-1]])
+    cuts = [t.get('rollback_training', {}).get('boundary_offsets', ()) for t in trajectories]
     steps = positions = samples = padded = 0
     norm = loss = 0.
     for _ in range(trainer.epochs):
@@ -69,9 +70,15 @@ consuming extra trainer RNG or changing actor minibatch permutations.
             records = []
             for column,stream in enumerate(streams):
                 identity = stream['trajectory']
-                count = min(trainer.critic_unroll,
-                            trajectories[identity]['samples']-stream['position'])
-                records.append([get_record(identity, stream['position']+i) for i in range(count)])
+                pos = stream['position']
+                end = next((k for k in cuts[identity] if k > pos), trajectories[identity]['samples'])
+                count = min(trainer.critic_unroll, end-pos)
+                records.append([get_record(identity, pos+i) for i in range(count)])
+                if pos in cuts[identity]:
+                    # After the cut, start from the recorded behavior memory;
+                    # no gradient or updated state crosses a rewritten path.
+                    original = records[-1][0].memory
+                    stream['memory'] = original[len(original)-trainer.model.critic.memory_size:].copy()
                 valid[:count, column] = 1.
             for step in range(trainer.critic_unroll):
                 selected = [rows[min(step,len(rows)-1)] for rows in records]
@@ -83,8 +90,8 @@ consuming extra trainer RNG or changing actor minibatch permutations.
             norm,updated,used,loss = trainer.critic_sequence_step(tuple(batches),memory,returns,valid)
             norm,loss = float(norm),float(loss)
             updated = np.asarray(updated)
-            for stream,state in zip(streams,updated):
-                stream['position'] += trainer.critic_unroll
+            for stream,state,group in zip(streams,updated,records):
+                stream['position'] += len(group)
                 stream['memory'] = state.copy()
             positions += int(valid.sum())
             padded += valid.size-int(valid.sum())

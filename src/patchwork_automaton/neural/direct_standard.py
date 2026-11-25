@@ -31,6 +31,14 @@ class View(C.Structure):
                 ('dtype', C.c_uint32), ('key', C.c_uint32)]
 
 
+class ForcedStep(C.Structure):
+    _fields_ = [('actor', C.c_uint32), ('kind', C.c_uint32)]
+
+
+class ForcedBatch(C.Structure):
+    _fields_ = [('steps', C.c_uint32), ('events', ForcedStep * 32)]
+
+
 def check(lib, value):
     if not value:
         raise RuntimeError(lib.ds_error().decode())
@@ -78,6 +86,10 @@ def library():
         ('ds_arrays_free', [C.c_void_p], None)]
     for name, args, result in definitions:
         fn = getattr(lib, name); fn.argtypes = args; fn.restype = result
+    if hasattr(lib, 'ds_advance_forced'):
+        lib.ds_advance_forced.argtypes = [C.c_void_p, C.c_uint32, C.c_uint32,
+            C.c_uint32, C.c_double, C.POINTER(ForcedBatch)]
+        lib.ds_advance_forced.restype = C.c_bool
     if lib.ds_version() != 1:
         raise RuntimeError('Unsupported direct Standard bridge ABI')
     names = (*card_traits.CARDS, *card_traits.ALIASES)

@@ -15,7 +15,7 @@ class TensorStore(BaseStore):
         starts=tf.gather(d['identity_splits'],ids)
         offsets=tf.cumsum(lengths,exclusive=True)
         base_starts=tf.gather(d['node_splits'],ids)
-        _,_,base_lengths=cls.ranges(d['node_splits'],ids)
+        base_lengths=tf.gather(d['node_splits'],ids+1)-base_starts
         base_offsets=tf.cumsum(base_lengths,exclusive=True)
         board_counts=tf.math.unsorted_segment_sum(tf.cast(b['board'],tf.int32),b['node_owner'],b['n_examples'])
         local_nodes=nodes-tf.gather(starts,owner)

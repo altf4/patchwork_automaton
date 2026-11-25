@@ -37,6 +37,17 @@ def parser():
 
 
 def validate_dataset(dataset):
+    from patchwork_automaton.neural.rustmage_features import RustMageEncoder
+
+    expected = RustMageEncoder().manifest()
+    saved = dataset.get('encoder')
+    if (not isinstance(saved, dict) or saved.get('backend') != 'rustmage'
+            or saved.get('fingerprint') != expected['fingerprint']
+            or not isinstance(saved.get('actions'), dict)
+            or tuple(saved['actions']) != tuple(expected['actions'])):
+        raise ValueError('Expert dataset has a missing or incompatible encoder schema. '
+            'Regenerate demonstrations with the current code using '
+            'python -m examples.collect_rustmage_demonstrations --output NEW_DATASET_DIRECTORY')
     if dataset['status'] != 'complete':
         raise ValueError('Finish expert collection before training')
     seen, paths, train_ids, val_ids = set(), set(), set(), set()

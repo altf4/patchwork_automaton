@@ -129,9 +129,14 @@ class GameValidator:
         from .batching import record_batch
         for descriptors,streams in batches():
             memory = np.zeros((len(streams), self.model.memory_size), np.float32)
+            cuts = [set(t.get('rollback_training', {}).get('boundary_offsets', ())) for _,t in descriptors]
             for step in range(max(map(len, streams), default=0)):
                 active = [i for i,s in enumerate(streams) if step<len(s)]
                 records = [streams[i][step] for i in active]
+                if replay and not self.compact:
+                    for i in active:
+                        if step in cuts[i]:
+                            memory[i] = streams[i][step].memory
                 inputs=record_batch(self.model,records,memory=memory[active] if replay else None)
                 values, logp, updated = [np.asarray(x) for x in self.forward(inputs)]
                 if not all(np.isfinite(x).all() for x in (values,logp,updated)):

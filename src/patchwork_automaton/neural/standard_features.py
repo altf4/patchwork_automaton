@@ -291,7 +291,7 @@ def expand_standard_options(decision, *, allow_concede=False, limit=STANDARD_CAN
                     return tuple(choices.values())
             continue
         c = option.constraints
-        if option.id == 'domain:mana_payment':
+        if option.kind == 'mana_payment':
             values = payments(c['required'], c['available'], c['generic'])
         elif option.id == 'domain:x_choice':
             values = (v for interval in c['intervals'] for v in range(interval['minimum'], interval['maximum'] + 1))
