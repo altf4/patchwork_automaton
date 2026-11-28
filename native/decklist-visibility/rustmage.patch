@@ -1,0 +1,426 @@
+diff --git a/crates/engine/src/engine.rs b/crates/engine/src/engine.rs
+index a2e1b9659..a79bfba9e 100644
+--- a/crates/engine/src/engine.rs
++++ b/crates/engine/src/engine.rs
+@@ -813,6 +813,9 @@ use programs::Resolution;
+ #[path = "engine_targeting.rs"]
+ pub mod targeting;
+ use targeting::{Announcement, LimitedCastPermission};
++#[path = "engine_decklists.rs"]
++mod decklists;
++pub use decklists::{DecklistMode, DecklistView};
+ #[path = "engine_mandatory_loops.rs"]
+ mod mandatory_loops;
+ 
+@@ -3472,6 +3475,7 @@ impl Pending {
+ #[cfg_attr(feature = "test-support", rustmage_test_access::fixture)]
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ struct State {
++    decklists: Option<std::sync::Arc<decklists::Decklists>>,
+     proposal_affordability: bool,
+     outside_game: Option<Box<OutsideGameState>>,
+     library_top: Option<Box<library_top::LibraryTopState>>,
+@@ -4299,6 +4303,8 @@ pub struct KeywordChoiceView {
+ #[cfg_attr(feature = "test-support", rustmage_test_access::fixture)]
+ #[derive(Clone, Debug, Serialize)]
+ pub struct Observation {
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub decklist_visibility: Option<DecklistView>,
+     /// This contract permits attempts whose remaining payment cannot complete.
+     pub action_contract: &'static str,
+     /// This game omits proposals with a proven payment shortage.
+@@ -4974,6 +4980,7 @@ impl Game {
+         let mut game = Self {
+             revision: 0,
+             state: State {
++                decklists: None,
+                 proposal_affordability: false,
+                 outside_game: outside.map(|value| {
+                     Box::new(OutsideGameState {
+@@ -5387,6 +5394,13 @@ impl Game {
+     /// Mutation happens only after complete validation. Rejected actions leave state
+     /// and revision unchanged. No user-supplied IDs are used to index before validation.
+     pub fn apply(&mut self, actor: Player, action: Action) -> Result<(), Error> {
++        let prior = self.state.decklists.clone();
++        self.apply_inner(actor, action)?;
++        self.update_decklists(prior.as_deref());
++        Ok(())
++    }
++
++    fn apply_inner(&mut self, actor: Player, action: Action) -> Result<(), Error> {
+         // Conceding is always the caller's own choice, even while controlled.
+         if action != Action::Concede && self.state.outcome.is_none() && self.actor() != Some(actor)
+         {
+@@ -11797,7 +11811,7 @@ impl Game {
+         {
+             // A face-down spell that leaves the stack is publicly revealed.
+             self.remember_revealed_disguise(before.id);
+-            self.record_zone_reveal(row.underlying, before.owner, Zone::Stack);
++            self.record_zone_reveal(before.id, row.underlying, before.owner, Zone::Stack);
+         }
+         let manifested_physical = if before.zone == Zone::Battlefield {
+             self.take_face_down_physical(before.reference)
+@@ -11807,13 +11821,14 @@ impl Game {
+         if let Some(physical) = manifested_physical {
+             // CR708.9: reveal the physical card even when its destination is
+             // hidden (for example, a library).
+-            self.record_zone_reveal(physical, before.owner, Zone::Battlefield);
++            self.record_zone_reveal(before.id, physical, before.owner, Zone::Battlefield);
+         }
+         self.clear_battle_protector(before.reference);
+         self.forget_room_doors(before.reference);
+         self.forget_granted_exhaust_uses(before.reference);
+         self.forget_temporary_copy(before.reference);
+         self.forget_copy_grant_origin(before.reference);
++        self.decklist_departure(&before, destination);
+         let copy_physical_card =
+             entering_meld.map_or(self.state.objects[id as usize].card, |meld| meld.combined);
+         let obj = &mut self.state.objects[id as usize];
+@@ -13084,6 +13099,7 @@ impl Game {
+             generic: p.generic,
+         };
+         Observation {
++            decklist_visibility: s.decklists.as_ref().map(|lists| lists.view(viewer)),
+             action_contract: ACTION_CONTRACT,
+             proposal_affordability: self.state.proposal_affordability,
+             attempt: self.attempt_view(viewer),
+diff --git a/crates/engine/src/engine_cast_rollback.rs b/crates/engine/src/engine_cast_rollback.rs
+index c52056f18..4c7483e5c 100644
+--- a/crates/engine/src/engine_cast_rollback.rs
++++ b/crates/engine/src/engine_cast_rollback.rs
+@@ -161,6 +161,14 @@ impl Game {
+         }
+         if !self.state.known_hand.contains(&reference) {
+             self.state.known_hand.push(reference);
++            if self.state.decklists.is_some() {
++                let owner = self.state.objects[reference.card as usize].owner;
++                let shown: Vec<_> = self.state.known_hand.iter().filter_map(|&r| {
++                    let o = &self.state.objects[r.card as usize];
++                    (o.owner == owner && o.zone == Zone::Hand && self.object_ref(r.card) == r).then_some((r.card, o.card))
++                }).collect();
++                self.decklist_reveal(owner, Zone::Hand, &shown);
++            }
+         }
+     }
+     pub(super) fn remember_revealed_disguise(&mut self, id: CardId) {
+diff --git a/crates/engine/src/engine_cloak_shuffle.rs b/crates/engine/src/engine_cloak_shuffle.rs
+index f47cfee7c..1af02e585 100644
+--- a/crates/engine/src/engine_cloak_shuffle.rs
++++ b/crates/engine/src/engine_cloak_shuffle.rs
+@@ -139,6 +139,9 @@ impl Game {
+             card: id,
+             generation: 0,
+         };
++        if let Some(lists) = &mut self.state.decklists {
++            std::sync::Arc::make_mut(lists).rekey(original.card, fresh.card);
++        }
+         self.state.objects.push(card);
+         if origin == Zone::Library {
+             self.replace_hidden_library_slot(owner, original.card, fresh.card);
+@@ -169,6 +172,9 @@ impl Game {
+             && self.object_ref(fresh.card) == fresh
+             && self.state.objects[fresh.card as usize].zone == origin;
+         let retired = if restored {
++            if let Some(lists) = &mut self.state.decklists {
++                std::sync::Arc::make_mut(lists).rekey(fresh.card, original.card);
++            }
+             let owner = self.state.objects[original.card as usize].owner;
+             self.state.objects[original.card as usize].zone = origin;
+             if origin == Zone::Library {
+diff --git a/crates/engine/src/engine_explore.rs b/crates/engine/src/engine_explore.rs
+index c85db6646..a4132992d 100644
+--- a/crates/engine/src/engine_explore.rs
++++ b/crates/engine/src/engine_explore.rs
+@@ -96,6 +96,7 @@ impl Game {
+     pub(super) fn remember_library_top(&mut self, p: Player, object: ObjectRef) {
+         assert_eq!(self.top_library_card(p), Some(object.card));
+         assert_eq!(self.object_ref(object.card), object);
++        self.decklist_reveal(p, Zone::Library, &[(object.card, self.state.objects[object.card as usize].card)]);
+         self.explore_data().known_top[p.index()] = Some(object);
+     }
+     pub(super) fn register_explore_source(&mut self, id: CardId) {
+diff --git a/crates/engine/src/engine_library_selection.rs b/crates/engine/src/engine_library_selection.rs
+index 6adacf87b..8830ce865 100644
+--- a/crates/engine/src/engine_library_selection.rs
++++ b/crates/engine/src/engine_library_selection.rs
+@@ -886,7 +886,7 @@ impl Game {
+                 let destination = f.destination;
+                 let pc = resolution.pc;
+                 let card = self.state.objects[selected.card as usize].card;
+-                self.record_zone_reveal(card, owner, Zone::Library);
++                self.record_zone_reveal(selected.card, card, owner, Zone::Library);
+                 if self.top_library_card(owner) == Some(selected.card) {
+                     self.remember_library_top(owner, selected);
+                 }
+@@ -1069,9 +1069,13 @@ impl Game {
+         }
+         let ids: Vec<_> = f.selected.iter().map(|r| r.card).collect();
+         if remembers_hand && f.spec.reveal {
++            if self.state.decklists.is_some() {
++                let shown: Vec<_> = ids.iter().map(|&id| (id, self.state.objects[id as usize].card)).collect();
++                self.decklist_reveal(owner, Zone::Library, &shown);
++            }
+             for &reference in &f.selected {
+                 let card = self.state.objects[reference.card as usize].card;
+-                self.record_zone_reveal(card, owner, Zone::Library);
++                self.record_zone_reveal(reference.card, card, owner, Zone::Library);
+                 if self.top_library_card(owner) == Some(reference.card) {
+                     self.remember_library_top(owner, reference);
+                 }
+diff --git a/crates/engine/src/engine_library_top.rs b/crates/engine/src/engine_library_top.rs
+index 9cfaf60d7..2b1dcc591 100644
+--- a/crates/engine/src/engine_library_top.rs
++++ b/crates/engine/src/engine_library_top.rs
+@@ -526,7 +526,7 @@ impl Game {
+         for player in order {
+             if let Some((object, card, _)) = tops[player.index()] {
+                 self.remember_library_top(player, object);
+-                self.record_zone_reveal(card, player, Zone::Library);
++                self.record_zone_reveal(object.card, card, player, Zone::Library);
+             }
+         }
+         self.lose_life_simultaneously(std::array::from_fn(|i| {
+diff --git a/crates/engine/src/engine_manifest.rs b/crates/engine/src/engine_manifest.rs
+index 4470b4bcf..5e8f97b1a 100644
+--- a/crates/engine/src/engine_manifest.rs
++++ b/crates/engine/src/engine_manifest.rs
+@@ -701,7 +701,7 @@ impl Game {
+         row.known = true;
+         let physical = row.underlying;
+         self.record_zone_reveal(
+-            physical,
++            object.card, physical,
+             self.state.objects[object.card as usize].owner,
+             Zone::Battlefield,
+         );
+diff --git a/crates/engine/src/engine_search.rs b/crates/engine/src/engine_search.rs
+index 8489917f5..53d9491a6 100644
+--- a/crates/engine/src/engine_search.rs
++++ b/crates/engine/src/engine_search.rs
+@@ -198,10 +198,11 @@ impl Game {
+                     let revealed: Vec<_> = choice
+                         .selected
+                         .iter()
+-                        .map(|&id| self.state.objects[id as usize].card)
++                        .map(|&id| (id, self.state.objects[id as usize].card))
+                         .collect();
+-                    for card in revealed {
+-                        self.record_zone_reveal(card, player, Zone::Library);
++                    self.decklist_reveal(player, Zone::Library, &revealed);
++                    for (id, card) in revealed {
++                        self.record_zone_reveal(id, card, player, Zone::Library);
+                     }
+                     self.state.pending = Pending::EffectSearch {
+                         player: player.other(),
+@@ -341,9 +342,13 @@ impl Game {
+                 if graveyard != 0 && choice.selected.len() > usize::from(graveyard)
+         );
+         if choice.spec.reveal && !already_revealed {
++            if self.state.decklists.is_some() {
++                let shown: Vec<_> = choice.selected.iter().map(|&id| (id, self.state.objects[id as usize].card)).collect();
++                self.decklist_reveal(player, Zone::Library, &shown);
++            }
+             for &id in &choice.selected {
+                 let card = self.state.objects[id as usize].card;
+-                self.record_zone_reveal(card, player, Zone::Library);
++                self.record_zone_reveal(id, card, player, Zone::Library);
+             }
+         }
+         let moves = choice
+diff --git a/crates/engine/src/engine_zone_replacements.rs b/crates/engine/src/engine_zone_replacements.rs
+index 3b867ca8f..c980f0295 100644
+--- a/crates/engine/src/engine_zone_replacements.rs
++++ b/crates/engine/src/engine_zone_replacements.rs
+@@ -449,7 +449,8 @@ impl Game {
+             self.state.zone_rules.get_or_insert_default();
+         }
+     }
+-    pub(super) fn record_zone_reveal(&mut self, card: Card, owner: Player, from: Zone) {
++    pub(super) fn record_zone_reveal(&mut self, id: CardId, card: Card, owner: Player, from: Zone) {
++        self.decklist_reveal(owner, from, &[(id, card)]);
+         self.state
+             .zone_rules
+             .get_or_insert_default()
+@@ -1106,7 +1107,7 @@ impl Game {
+     }
+     pub(super) fn shuffle_zone_card(&mut self, before: &ObjectView, shuffle: ZoneShuffle) {
+         if shuffle == ZoneShuffle::Reveal {
+-            self.record_zone_reveal(before.card, before.owner, before.zone);
++            self.record_zone_reveal(before.id, before.card, before.owner, before.zone);
+         }
+         self.forget_library_top(before.owner);
+         self.shuffle_library_cards(before.owner);
+diff --git a/crates/engine/src/protocol.rs b/crates/engine/src/protocol.rs
+index 4e61a0ec7..20825b0cf 100644
+--- a/crates/engine/src/protocol.rs
++++ b/crates/engine/src/protocol.rs
+@@ -71,6 +71,8 @@ pub struct SessionConfig {
+     config: Config,
+     #[serde(default)]
+     proposal_affordability: bool,
++    #[serde(default)]
++    decklist_visibility: Option<[crate::DecklistMode; 2]>,
+ }
+ 
+ #[derive(Clone)]
+@@ -97,13 +99,14 @@ impl Session {
+         let SessionConfig {
+             config,
+             proposal_affordability,
++            decklist_visibility,
+         } = config;
+         let game = match outside {
+             Some(outside) => Game::new_with_outside(config, outside)?,
+             None => Game::new(config)?,
+         };
+         Ok(Self::from_game(
+-            game.with_proposal_affordability(proposal_affordability),
++            game.with_proposal_affordability(proposal_affordability).with_decklists(decklist_visibility),
+         ))
+     }
+     /// Wrap an existing owned native game in the optional control interface.
+diff --git a/python/rustmage.py b/python/rustmage.py
+index 332eca74c..19b5bd6a5 100644
+--- a/python/rustmage.py
++++ b/python/rustmage.py
+@@ -33,7 +33,7 @@ class CapacityError(EngineError):
+ 
+ class Game:
+     def __init__(self, decks, seed=0, starting_player="P0", deck_rules="Constructed",
+-                 *, library=None, outside=None, proposal_affordability: bool = False):
++                 *, library=None, outside=None, proposal_affordability: bool = False, decklist_visibility=None):
+         self._lock = threading.RLock()
+         self._handle = None
+         if not isinstance(proposal_affordability, bool):
+@@ -47,6 +47,11 @@ class Game:
+         self._configure()
+         error = ctypes.c_void_p()
+         config = dict(decks=decks, seed=seed, starting_player=starting_player, deck_rules=deck_rules)
++        if decklist_visibility is not None:
++            if not isinstance(decklist_visibility, (list, tuple)) or len(decklist_visibility) != 2 or any(
++                    mode not in ("Control", "A", "B", "C") for mode in decklist_visibility):
++                raise ValueError("decklist_visibility requires one mode per seat")
++            config["decklist_visibility"] = decklist_visibility
+         if proposal_affordability:
+             config["proposal_affordability"] = True
+         if outside is None:
+@@ -68,6 +73,8 @@ class Game:
+             if (contract.get("action_contract") != ACTION_CONTRACT
+                     or contract.get("schema") != OBSERVATION_SCHEMA):
+                 raise EngineError("native library has an incompatible action contract or observation schema")
++            if decklist_visibility is not None and contract.get("decklist_visibility", {}).get("version") != 1:
++                raise EngineError("native library does not support decklist visibility")
+             if proposal_affordability and contract.get("proposal_affordability") is not True:
+                 raise EngineError("native library does not support proposal affordability")
+         except BaseException:
+diff --git a/tests/bug_hunt_private_hand_selection.rs b/tests/bug_hunt_private_hand_selection.rs
+index fe5dd906a..504f4ee9e 100644
+--- a/tests/bug_hunt_private_hand_selection.rs
++++ b/tests/bug_hunt_private_hand_selection.rs
+@@ -67,3 +67,106 @@ fn brainstorm_does_not_reveal_whether_a_known_card_went_back() {
+     let returned = serde_json::to_value(returned_known.observe(p.other())).unwrap();
+     assert_eq!(kept, returned);
+ }
++
++fn decklist_game(cards: Vec<rustmage_core::Card>) -> Game {
++    let mut g = Game::new_with_decklist_visibility(
++        Config {
++            decks: [vec![rustmage_core::Card::Forest; 16], cards],
++            seed: 71,
++            starting_player: Player::P0,
++            deck_rules: DeckRules::Freeform,
++        },
++        [DecklistMode::C; 2],
++    )
++    .unwrap();
++    act(&mut g, Action::Keep);
++    act(&mut g, Action::Keep);
++    g
++}
++
++fn decklist_count(game: &Game, viewer: Player, card: rustmage_core::Card) -> u64 {
++    let view = serde_json::to_value(game.observe(viewer).decklist_visibility.unwrap()).unwrap();
++    assert_eq!(view["opponent"]["status"], "partial");
++    view["opponent"]["cards"]
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|row| row[0] == card.identity())
++        .and_then(|row| row[1].as_u64())
++        .unwrap_or(0)
++}
++
++fn decklist_tick(game: &mut Game) {
++    game.state.passes = 0;
++    game.state.pending = Pending::Priority;
++    act(game, Action::Pass);
++}
++
++#[test]
++fn decklist_transforms_theft_bounce_and_generated_copies_preserve_provenance() {
++    use rustmage_core::Card;
++    let tony = Card::from_name("Tony Stark").unwrap();
++    let mut deck = vec![tony, tony];
++    deck.extend(vec![Card::Island; 14]);
++    let mut g = decklist_game(deck);
++    let viewer = Player::P0;
++    let first = 16;
++    let second = first + 1;
++    let blank = g.snapshot();
++    g.move_object(first, Zone::Battlefield);
++    decklist_tick(&mut g);
++    assert_eq!(decklist_count(&g, viewer, tony), 1);
++    g.transform_permanent(g.object_ref(first));
++    assert_eq!(g.object_view(first).name, "The Invincible Iron Man");
++    g.record_control(g.object_ref(first), viewer, None);
++    decklist_tick(&mut g);
++    assert_eq!(decklist_count(&g, viewer.other(), tony), 0);
++    assert_eq!(decklist_count(&g, viewer, tony), 1);
++    g.move_object(first, Zone::Hand);
++    decklist_tick(&mut g);
++    g.move_object(first, Zone::Battlefield);
++    let copy = g.allocate_card_copy(tony, viewer.other());
++    g.create_tokens(
++        viewer.other(),
++        Card::from_name("@token/shapeshifter_1_1_colorless_changeling").unwrap(),
++        1,
++        false,
++    );
++    decklist_tick(&mut g);
++    assert_eq!(g.object_view(copy.card).zone, Zone::Exile);
++    assert_eq!(decklist_count(&g, viewer, tony), 1);
++    let mut branch = g.clone();
++    branch.move_object(second, Zone::Battlefield);
++    decklist_tick(&mut branch);
++    assert_eq!(decklist_count(&branch, viewer, tony), 2);
++    assert_eq!(decklist_count(&g, viewer, tony), 1);
++    branch.restore(&blank).unwrap();
++    assert_eq!(decklist_count(&branch, viewer, tony), 0);
++}
++
++#[test]
++fn decklist_public_shuffle_floors_ignore_hidden_slots() {
++    use rustmage_core::Card;
++    let mut g = decklist_game(vec![Card::Island; 20]);
++    let viewer = Player::P0;
++    let owner = viewer.other();
++    let initial = g.state.players[owner.index()].library[0];
++    let different = g.state.players[owner.index()].library[1];
++    let reveal = |g: &mut Game, slot| {
++        let before = g.object_view(slot);
++        g.shuffle_zone_card(&before, zone_replacements::ZoneShuffle::Reveal);
++        decklist_tick(g);
++    };
++    reveal(&mut g, initial);
++    assert_eq!(decklist_count(&g, viewer, Card::Island), 1);
++    let mut same = g.clone();
++    reveal(&mut same, initial);
++    reveal(&mut g, different);
++    assert_eq!(decklist_count(&g, viewer, Card::Island), 1);
++    assert_eq!(decklist_count(&same, viewer, Card::Island), 1);
++    // A visible land and a simultaneously revealed library card prove two.
++    g.move_object(different, Zone::Battlefield);
++    decklist_tick(&mut g);
++    reveal(&mut g, initial);
++    assert_eq!(decklist_count(&g, viewer, Card::Island), 2);
++}

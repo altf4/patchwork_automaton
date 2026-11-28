@@ -149,7 +149,7 @@ class RustMageMatch:
 
     def __init__(self, first_deck, second_deck=None, *, seed=0, starting_player='P0',
                  checkout=None, library=None, deck_rules='Constructed', proposal_affordability=False,
-                 direct_playback=False):
+                 direct_playback=False, decklist_visibility=None):
         if type(seed) is not int or not 0 <= seed < 2**64:
             raise ValueError('Seed must be an unsigned 64-bit integer')
         if starting_player not in ('P0', 'P1'):
@@ -165,7 +165,9 @@ class RustMageMatch:
                 raise UnsupportedInteraction('This RustMage binding does not provide Direct playback')
         native = game_type([[c.name for c in d.cards for _ in range(c.quantity)] for d in decks],
                            seed=seed, starting_player=starting_player, deck_rules=deck_rules,
-                           library=library, proposal_affordability=proposal_affordability)
+                           library=library, proposal_affordability=proposal_affordability,
+                           **({'decklist_visibility': tuple(decklist_visibility)}
+                              if decklist_visibility is not None else {}))
         self._initialize(native)
         try: self._raw('P0')  # Check the binary too, not just its Python schema file.
         except BaseException:

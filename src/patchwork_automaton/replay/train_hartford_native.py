@@ -10,17 +10,25 @@ import time
 import numpy as np
 
 from .cache_hartford_native import atomic_json, digest
-from .hartford_native_features import NativeEncoder, VERSION
+from .hartford_native_features import NativeEncoder, VERSION, DECKLIST_VERSION
 from .arena_hartford_native import VERSION as ADAPTER_VERSION
 
 
 def checked_dataset(path, *, converter_smoke=False):
     dataset=json.loads(path.read_text())
+    version = dataset.get('representation')
+    mode = dataset.get('visibility_mode')
+    if version not in (VERSION, DECKLIST_VERSION) or (mode is None) != (version == VERSION):
+        raise ValueError('Unsupported packed cache representation or visibility mode')
     if not converter_smoke:
-        from .staged_readiness import verify_training_receipt
-        verify_training_receipt(path,dataset)
-    encoder=NativeEncoder(dataset['encoder']['cards'])
-    if (dataset.get('representation')!=VERSION or dataset.get('adapter')!=ADAPTER_VERSION
+        if version == DECKLIST_VERSION:
+            from .decklist_import import verify_cache_receipt
+            verify_cache_receipt(path, dataset)
+        else:
+            from .staged_readiness import verify_training_receipt
+            verify_training_receipt(path, dataset)
+    encoder=NativeEncoder(dataset['encoder']['cards'], visibility_mode=mode)
+    if (dataset.get('adapter')!=ADAPTER_VERSION
             or encoder.manifest()['fingerprint']!=dataset['encoder']['fingerprint']):
         raise ValueError('Packed cache and learner feature contracts differ; rebuild the cache before training')
     partitions={p:[] for p in ('training','validation')};matches={p:set() for p in partitions}
@@ -71,6 +79,11 @@ def fit(args):
     parent_sha = getattr(args, 'parent_sha256', None)
     if (parent is None) != (parent_sha is None):
         raise ValueError('Specify --parent and --parent-sha256 together')
+    if encoder.visibility_mode is not None:
+        if parent is None:
+            raise ValueError('Decklist training requires a pinned Hartford parent')
+        protocol.update(visibility_mode=encoder.visibility_mode, representation=DECKLIST_VERSION,
+                        encoder_fingerprint=dataset['encoder']['fingerprint'])
     if parent is not None:
         if digest(parent) != parent_sha:
             raise ValueError('Warm-start checkpoint checksum differs')
@@ -117,7 +130,17 @@ def fit(args):
         if parent is None:
             model=HartfordNativeActorCritic(encoder.cards);model(model.example_inputs())
         else:
-            model = StandardPolicy.load(parent, encoder=encoder).model
+            if encoder.visibility_mode is None:
+                model = StandardPolicy.load(parent, encoder=encoder).model
+            else:
+                from .hartford_native_model import transfer_decklist
+                source = StandardPolicy.load(parent)
+                if source.model.input_format == VERSION:
+                    model = transfer_decklist(source.model, encoder.visibility_mode)
+                elif source.encoder.manifest()['fingerprint'] == dataset['encoder']['fingerprint']:
+                    model = source.model
+                else:
+                    raise ValueError('Warm-start model has a different decklist visibility contract')
             if tuple(model.native_cards) != tuple(encoder.cards):
                 raise ValueError('Warm-start model has a different card vocabulary')
         assert_model_device(model,args.device)
@@ -274,7 +297,8 @@ def fit(args):
                         overfit_steps=100,samples=len(ids),seconds=time.monotonic()-started,critic_unchanged=True,
                         reload_verified=True,device=args.device,parameters=model.count_params(),
                         dataset_sha256=protocol['dataset_sha256'],encoder_fingerprint=dataset['encoder']['fingerprint'],
-                        converter_sha256=dataset['producer']['binary_sha256'],
+                        **(dict(converter_config_sha256=dataset['config_sha256']) if encoder.visibility_mode else
+                           dict(converter_sha256=dataset['producer']['binary_sha256'])),
                         checkpoint_sha256=digest(args.output/'overfit.keras'))
             if failures is not None:
                 result[f'{failure_key}_training_examples']=used

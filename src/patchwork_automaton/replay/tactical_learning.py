@@ -14,12 +14,14 @@ from ..core import Handle
 from ..neural.rustmage_observation import learning_observation
 from .auto_payment import _funding
 from .cache_hartford_native import atomic_json, digest
+from . import decklist_features
 from .combat_declarations import CombatDeclarationGuard, DECLARATIONS
 from .hartford_native_features import PackedBuilder, VERSION
 from .hartford_native_policy import large
 from .tactical_spells import MECHANICAL_ACTIONS
 
 FORMAT = 'rustmage-tactical-labels-v1'
+DECKLIST_FORMAT = 'rustmage-tactical-labels-v2-decklist'
 PARTITIONS = ('training', 'validation', 'test')
 
 
@@ -84,15 +86,22 @@ def encode_label(encoder, raw, label):
     return encoded.arrays['_compact'], positive, eligible
 
 
-def labeled_rows(encoder, runtime, puzzle, solver, validator):
+def labeled_rows(encoder, runtime, puzzle, solver, validator, *, eligible=True):
     from .tactical_dataset import grade
     from .tactical_setup import Setup, replay_setup, apply_action
     setup = Setup.from_dict(puzzle['setup'])
-    with replay_setup(runtime, setup) as (game, raw):
+    mode = getattr(encoder, 'visibility_mode', None)
+    with replay_setup(runtime, setup, visibility_mode=mode) as (game, raw):
         solution = grade(puzzle['family'], game, raw, **solver, setup=setup, runtime=runtime)
         if solution.get('status') != 'verified' or key(solution) != key(puzzle['solution']):
             raise ValueError('Replayed solver result differs from recorded tactical labels')
-        validator.check(puzzle, setup, raw, solution)
+        checked = {k:v for k,v in raw.items() if k != 'decklist_visibility'} if mode else raw
+        validator.check(puzzle, setup, checked, solution)
+        if not eligible:
+            return
+        if mode and puzzle['family'] in ('mulligan', 'bottom') and mode != 'Control':
+            from .tactical_openings import solve_opening
+            solution = solve_opening(game, raw, puzzle['family'], setup=setup, known_list=True)
         witness = solution['witness']
         cursor = 0
         previous = -1
@@ -104,7 +113,7 @@ def labeled_rows(encoder, runtime, puzzle, solver, validator):
             while cursor < length:
                 raw = apply_action(game, raw, witness[cursor])
                 cursor += 1
-            meta = dict(actor=raw['actor'], decision=raw['decision'], prefix_length=length)
+            meta = dict(actor=raw['actor'], decision=raw['decision'], prefix_length=length, categories=solution['categories'])
             if 'x_domain' in label:
                 from .tactical_x_policy import x_factors
                 if not raw.get('x_choice') or label.get('decision') != raw['decision'] or label.get('actor') != raw['actor']:
@@ -150,6 +159,9 @@ def check_observable_label(seen, atom):
     values = (*record.nodes, *record.local, *record.context, record.roles, record.edges,
               record.refs, record.ref_values, record.board_nodes, record.identity_ids,
               record.identity_base_nodes, record.identity_roles, record.identity_context)
+    values += (record.ability_group_ids, record.ability_unique_ids)
+    if getattr(record, 'visibility_mode', None):
+        values += tuple(getattr(record, name) for name in decklist_features.ARRAYS)
     for value in values:
         array = np.asarray(value)
         hash_state.update(f'{array.dtype.str}:{array.shape}:'.encode())
@@ -283,16 +295,17 @@ def load_actor(checkpoint, expected_sha256, runtime, *, verify_encoder=False):
         raise ValueError('Selected native encoder differs from runtime bundle')
     saved = json.loads(checkpoint.with_suffix('.manifest.json').read_bytes())
     encoder_type = VerifiedEncoder if verify_encoder else RustNativeEncoder
-    encoder = encoder_type(saved['cards'], allow_concede=saved['allow_concede'])
+    mode = saved.get('visibility_mode')
+    encoder = encoder_type(saved['cards'], allow_concede=saved['allow_concede'], visibility_mode=mode)
     policy = StandardPolicy.load(checkpoint, encoder=encoder)
-    if policy.model.memory_size != 0 or policy.model.input_format != VERSION:
-        raise ValueError('Tactical labels require a stateless Hartford v6 policy')
+    if policy.model.memory_size != 0 or policy.model.input_format not in (VERSION, decklist_features.VERSION):
+        raise ValueError('Tactical labels require a stateless Hartford native policy')
     return policy
 
 
 def prepare(manifest_path, checkpoint, output, runtime, policy_sha, *, score_partitions=('validation',),
             temperature=.5, verify_encoder=False):
-    from .tactical_dataset import VERSION as GENERATOR_VERSION, RecordValidator, position_partition, runtime_fingerprint
+    from .tactical_dataset import VERSION as GENERATOR_VERSION, RUNTIME_FILES, RecordValidator, position_partition, runtime_fingerprint
     from .tactical_holdout import holdout_from_manifest
     if manifest_path.is_dir():
         manifest_path = manifest_path / 'manifest.json'
@@ -307,12 +320,21 @@ def prepare(manifest_path, checkpoint, output, runtime, policy_sha, *, score_par
         raise ValueError('Tactical source checksum or location differs')
     runtime = Path(runtime).resolve(strict=True)
     hashes = runtime_fingerprint(runtime)
-    if hashes != manifest['runtime']:
-        raise ValueError('Tactical runtime fingerprint differs from generated corpus')
     policy = load_actor(checkpoint, policy_sha, runtime, verify_encoder=verify_encoder)
     encoder = policy.encoder
+    if hashes != manifest['runtime']:
+        pin = json.loads((runtime / 'runtime-pin.json').read_text())
+        parent_files = pin.get('control_runtime_files', {})
+        control = dict(revision=pin['revision'], schema=pin['schema'],
+                       **{k:parent_files.get(name) for k,name in RUNTIME_FILES.items()})
+        if (not encoder.visibility_mode or pin.get('decklist_visibility') != decklist_features.SCHEMA
+                or control != manifest['runtime']):
+            raise ValueError('Tactical runtime fingerprint differs from generated corpus')
     fingerprint = encoder.manifest()['fingerprint']
     parents, partitions, families = index_parents(source)
+    mode = getattr(encoder, 'visibility_mode', None)
+    cohort = hashlib.sha256()
+    coverage = Counter()
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.exists():
         raise FileExistsError(f'Choose a new output directory: {output}')
@@ -346,12 +368,22 @@ def prepare(manifest_path, checkpoint, output, runtime, policy_sha, *, score_par
                         _, parent_axis = position_partition(meta, holdout)
                     if parent_axis is None:
                         raise ValueError('Expected a base parent with a valid partition reservation')
-                    for atom, metadata in labeled_rows(encoder, runtime, puzzle, manifest['solver'], validator):
+                    eligible = True
+                    if mode:
+                        # Every arm must support both true registrations even if its
+                        # own inputs would hide an out-of-vocabulary card.
+                        eligible = all(encoder.deck_identity_id(n) for deck in puzzle['setup']['decks'] for n in deck)
+                        if eligible:
+                            coverage['eligible'] += 1
+                            cohort.update(key([parent,puzzle['variant']]).encode() + b'\n')
+                        else:
+                            coverage['excluded_starting_identity_outside_catalogue'] += 1
+                    for atom, metadata in labeled_rows(encoder, runtime, puzzle, manifest['solver'], validator,
+                                                       eligible=eligible):
                         check_observable_label(observable, atom)
                         group.append((atom, dict(metadata, parent_id=parent, partition=part, holdout_axis=parent_axis,
                             family=puzzle['family'], family_index=families.index(puzzle['family']),
                             structure=puzzle['diversity']['shape'],
-                            categories=puzzle['solution']['categories'],
                             variant=puzzle['variant'], pair_kind=puzzle['pair_kind'])))
                 if not group:
                     indifferent[part] += 1
@@ -368,13 +400,16 @@ def prepare(manifest_path, checkpoint, output, runtime, policy_sha, *, score_par
         if 'challenge' in manifest:
             from .tactical_challenges import verify_challenge
             verify_challenge(runtime, manifest, source)
-        result = dict(format=FORMAT, representation=VERSION, encoder_fingerprint=fingerprint,
+        result = dict(format=DECKLIST_FORMAT if mode else FORMAT, representation=policy.model.input_format, encoder_fingerprint=fingerprint,
                       checkpoint_sha256=policy_sha, source_manifest_sha256=digest(manifest_path),
                       runtime=hashes, families=families, shards=shards, parents_without_labels=indifferent,
                       distinct_encoded_decisions=len(observable),
                       score_temperature=temperature, scored_partitions=list(score_partitions),
                       score_scope='Parent-weighted verified witness decisions, summing complete accepted decoder paths for X',
                       scores=summarize(scores, individual_card_holdout=holdout is not None))
+        if mode:
+            result.update(visibility_mode=mode, game_coverage=dict(coverage),
+                          common_cohort_sha256=cohort.hexdigest())
         if holdout is not None:
             result['card_identity_holdout'] = holdout.receipt
         atomic_json(root / 'dataset.json', result)
@@ -386,7 +421,8 @@ def training_shards(path, fingerprint):
     """Validate only the training partition for use by the replay trainer."""
     from .train_hartford_native import arrays_at
     data = json.loads(path.read_bytes())
-    if (data.get('format') != FORMAT or data.get('representation') != VERSION
+    if ((data.get('format'), data.get('representation')) not in
+            ((FORMAT, VERSION), (DECKLIST_FORMAT, decklist_features.VERSION))
             or data.get('encoder_fingerprint') != fingerprint):
         raise ValueError('Tactical and replay representations differ')
     shards = []

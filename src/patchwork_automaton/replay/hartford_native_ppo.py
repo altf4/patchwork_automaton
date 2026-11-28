@@ -20,7 +20,7 @@ from ..neural.inference_processes import weights_digest
 from ..neural.ppo import normalized_advantages, value_prediction_diagnostics
 from ..neural.rollout_records import read_trajectory
 from ..neural.rollback_rollouts import verify_outcome_file
-from .hartford_native_features import NativeDecision, PackedBuilder, VERSION
+from .hartford_native_features import NativeDecision, PackedBuilder, VERSION, DECKLIST_VERSION
 from .hartford_native_model import HartfordNativeActorCritic, TensorStore
 from .intermediate_credit import intermediate_targets
 
@@ -70,7 +70,7 @@ class NativePPOTrainer(CompactPPOTrainer):
 
     def __init__(self, model, *, temperature=0.5, backup_weight=0., admission_batch_size=None,
                  intermediate_rewards=None, **kwargs):
-        if not isinstance(model, HartfordNativeActorCritic) or model.input_format != VERSION:
+        if not isinstance(model, HartfordNativeActorCritic) or model.input_format not in (VERSION, DECKLIST_VERSION):
             raise ValueError('Native PPO requires the current native Hartford model')
         if 'policy_temperature' in kwargs:
             raise ValueError('Use temperature to set the native sampling distribution')
@@ -147,7 +147,8 @@ class NativePPOTrainer(CompactPPOTrainer):
             count = 0
             for sample in read_trajectory(path):
                 record = sample.arrays.get('_compact')
-                if (not isinstance(record, NativeDecision) or record.input_format != VERSION
+                if (not isinstance(record, NativeDecision) or record.input_format != self.model.input_format
+                        or getattr(record, 'visibility_mode', None) != self.model.visibility_mode
                         or record.identity_count != len(self.model.native_cards) or np.size(sample.memory)):
                     raise ValueError('Trajectory native feature contract differs')
                 mask = np.asarray(sample.arrays['candidate_mask'])

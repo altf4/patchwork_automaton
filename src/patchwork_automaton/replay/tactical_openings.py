@@ -235,7 +235,35 @@ def opening_scores(hand_names, draws, family, population=None):
             for key, value in hits.items()}
 
 
-def solve_opening(game, raw, family, *, setup=None, select_action=None):
+def known_opening_scores(hand_names, draws, family, summary, pool):
+    """Use only the complete, unordered registered list supplied to this viewer."""
+    if summary['status'] != 'complete':
+        raise ValueError('Known-list opening labels require a complete own deck')
+    counted = Counter(dict(summary['cards']))
+    colors = sorted(set(counted) & set(pool))
+    if len(colors) != 2:
+        raise SetupRejected('Expected a two-color procedural opening')
+    bodies = [next(((n, c) for n, c in pool[color] if n in counted), None) for color in colors]
+    if not all(bodies) or len(counted) != 4 or sum(counted.values()) != 60:
+        raise SetupRejected('Unexpected registered opening shell')
+    names = colors + [name for name, _ in bodies]
+    costs = tuple(c for _, c in bodies)
+    held = Counter(hand_names)
+    hand = tuple(held[n] for n in names)
+    counts = tuple(counted[n] for n in names)
+    unseen = tuple(n - h for n, h in zip(counts, hand))
+    if sum(hand) != 7 or min(unseen) < 0:
+        raise SetupRejected('Opening inconsistent with starting list')
+    denom = comb(sum(unseen), draws)
+    if family == 'mulligan':
+        return {'Keep': (Fraction(_development_hits(hand, unseen, costs, draws), denom), 7),
+                'Mulligan': (Fraction(_redraw_hits(counts, costs, draws), comb(60, 7 + draws)), 6)}
+    return {name: (Fraction(_development_hits(tuple(h - int(i == j) for j, h in enumerate(hand)),
+                                              unseen, costs, draws), denom), 6)
+            for i, name in enumerate(names) if held[name]}
+
+
+def solve_opening(game, raw, family, *, setup=None, select_action=None, known_list=False):
     actor = raw['actor']
     if raw['decision'] != family or family not in FAMILIES:
         raise SetupRejected('Unrecognized opening prompt')
@@ -244,7 +272,11 @@ def solve_opening(game, raw, family, *, setup=None, select_action=None):
         raise SetupRejected('Expected a seven-card opening from a sixty-card deck')
     draws = 1 if raw['active'] == actor else 2
     population = standard_opening_bodies() if setup and setup.tags.get('opening_population') == 'standard' else None
-    posterior = opening_scores(tuple(sorted(held.values())), draws, family, population)
+    if known_list:
+        posterior = known_opening_scores(held.values(), draws, family, raw['decklist_visibility']['own'],
+                                         dict(population or BODIES))
+    else:
+        posterior = opening_scores(tuple(sorted(held.values())), draws, family, population)
     menu = [a for a in raw['actions'] if a['kind'] != 'Concede']
     expected_kind = {'Keep', 'Mulligan'} if family == 'mulligan' else {'Bottom'}
     if {a['kind'] for a in menu} != expected_kind:
@@ -266,4 +298,6 @@ def solve_opening(game, raw, family, *, setup=None, select_action=None):
     return dict(status='verified', actor=actor, decision=family, offered_actions=menu,
                 accepted_actions=accepted, categories=categories, labels=labels if len(accepted)<len(menu) else [],
                 score=scores[menu.index(move)], action_scores=scores, witness=[move], nodes=len(menu),
-                objective='maximize probability of casting a creature by turn two across shells conditioned on the visible hand, then hand size; at most one further mulligan')
+                objective=('maximize turn-two creature development with the disclosed starting deck, then hand size; at most one further mulligan'
+                           if known_list else
+                           'maximize probability of casting a creature by turn two across shells conditioned on the visible hand, then hand size; at most one further mulligan'))

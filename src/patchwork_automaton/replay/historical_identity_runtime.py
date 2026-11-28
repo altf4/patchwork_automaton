@@ -74,3 +74,25 @@ class Runtime213IdentityEncoder(IdentityEncoder):
                 raw['decision'] = 'effect_choice'
             obs = obs._replace(native=raw) if hasattr(obs, '_replace') else replace(obs, native=raw)
         return super().encode(obs, choices=choices)
+
+
+class Runtime227IdentityEncoder(Runtime213IdentityEncoder):
+    """Use the same staged-to-legacy action projection as the native encoder.
+
+    The historical model retains its original weights, legal responses and
+    missing-feature behavior. Only the scheduled experiment opts into this view.
+    """
+    runtime_projection = 'identity-runtime227-v1'
+
+    def encode(self, obs, *, choices=None):
+        from . import runtime_227
+        runtime_227.validate(obs.native)
+        choices = self.expand_options(obs.decision) if choices is None else tuple(choices)
+        if len(choices) > MAX_CANDIDATES:
+            raise UnsupportedInteraction('Historical identity runtime candidate limit exceeded')
+        projected = [(response, runtime_227.project_action(action)[0]) for response, action in choices]
+        raw = dict(obs.native, schema=OBSERVATION_SCHEMA, _source_schema=runtime_227.RUNTIME_SCHEMA)
+        if raw['decision'] in NEW_DECISIONS:
+            raw['decision'] = 'effect_choice'
+        obs = obs._replace(native=raw) if hasattr(obs, '_replace') else replace(obs, native=raw)
+        return IdentityEncoder.encode(self, obs, choices=projected)

@@ -47,15 +47,26 @@ async def evaluate(args):
             or config['parent_manifest_sha256'] != sha256(parent.with_suffix('.manifest.json'))):
         raise ValueError('Checkpoint differs from its training receipt')
     plan = reserved_schedule(config['seed'], args.round, commits[str(args.round)]['policy.keras'], config['parent_sha256'])
-    expected = {row['index']: row for row in plan}
     output = args.run / 'frozen-opponent' / f'round-{args.round:04d}'
+    games = await collect_scores(plan, output, args.round, checkpoint, parent, config['parent_sha256'],
+                                 config.get('policy_temperature'), getattr(args, 'workers', 48), 'direct')
+    pin_json(output / 'summary.json', dict(arm=config['intermediate_rewards'], round=args.round,
+        policy_sha256=commits[str(args.round)]['policy.keras'], opponent_checkpoint_sha256=config['parent_sha256'],
+        overall=summarize(games, HARTFORD_DECKS), by_learner_deck={
+            deck: outcome_summary(g for g in games if g['learner_deck'] == deck) for deck in HARTFORD_DECKS}))
+
+
+async def collect_scores(plan, output, number, checkpoint, opponent_path, opponent_sha, temperature, workers, playback,
+                         *, opponent_version=0, historical_projection=None):
+    """Recover or collect a complete registered schedule against one frozen opponent."""
+    expected = {row['index']: row for row in plan}
     pin_json(output / 'schedule.json', plan)
 
     def checked(game):
         index = game['index']
-        row = validate_row(evaluation_row(game), expected[index], checkpoint_round=args.round)
-        if row.get('playback_pipeline') != 'direct':
-            raise ValueError('Evaluation did not use Direct playback')
+        row = validate_row(evaluation_row(game), expected[index], checkpoint_round=number)
+        if row.get('playback_pipeline') != playback:
+            raise ValueError('Evaluation playback differs from the registered protocol')
         return row
 
     def completed(game):
@@ -64,36 +75,38 @@ async def evaluate(args):
 
     # Recover a completed worker handoff even if the parent process stopped
     # before writing its result. Use the same checksummed receipts as training.
-    results = read_collection(output, plan, args.round)
+    results = read_collection(output, plan, number)
     jobs = [dict(index=r['index'], seed=r['seed'], game=r) for r in plan if r['index'] not in results]
     if jobs:
+        if temperature is None:
+            raise ValueError('Evaluation requires the registered policy sampling temperature')
         from patchwork_automaton.neural.inference_processes import weights_digest
         from patchwork_automaton.neural.standard_policy import StandardPolicy
         from patchwork_automaton.rl.standard_selfplay_processes import StandardSelfplayCollector
         learner = StandardPolicy.load(checkpoint).model
-        opponent = StandardPolicy.load(parent).model
-        collector = StandardSelfplayCollector(learner, opponent, workers=args.workers,
-                                               inference_processes=2, opponent_inference_processes=2)
+        opponent = StandardPolicy.load(opponent_path).model
+        if historical_projection is not None:
+            opponent.historical_runtime_projection = historical_projection
+        collector = StandardSelfplayCollector(learner, opponent, workers=workers,
+                                               inference_processes=min(2, workers),
+                                               opponent_inference_processes=min(2, workers))
         try:
-            await collector.start(version=args.round, opponent_version=0)
+            await collector.start(version=number, opponent_version=opponent_version)
             if (collector.policy_digest != weights_digest(learner.get_weights())
                     or collector.opponent_digest != weights_digest(opponent.get_weights())):
                 raise ValueError('Evaluation inference replicas differ from the saved checkpoints')
             await collector.run_schedule(jobs, game_runner='standard_ppo', output=None, game_timeout=60,
-                max_turns=50, max_decisions=6000, greedy=False, temperature=config['policy_temperature'],
+                max_turns=50, max_decisions=6000, greedy=False, temperature=temperature,
                 staged_failure_budget=5, combat_declaration_guard=True, payment_reset_limit=3,
-                opponent_sha256=config['parent_sha256'], diagnostics=str(output/'diagnostics'),
+                opponent_sha256=opponent_sha, diagnostics=str(output/'diagnostics'),
                 completed_result_directory=str(output/'handoffs'), progress=completed)
         finally:
             await collector.close()
-        results = read_collection(output, plan, args.round)
+        results = read_collection(output, plan, number)
     if set(results) != set(expected):
         raise RuntimeError('Incomplete frozen-opponent evaluation')
     games = [checked(results[row['index']]) for row in plan]
-    pin_json(output / 'summary.json', dict(arm=config['intermediate_rewards'], round=args.round,
-        policy_sha256=commits[str(args.round)]['policy.keras'], opponent_checkpoint_sha256=config['parent_sha256'],
-        overall=summarize(games, HARTFORD_DECKS), by_learner_deck={
-            deck: outcome_summary(g for g in games if g['learner_deck'] == deck) for deck in HARTFORD_DECKS}))
+    return games
 
 
 if __name__ == '__main__':

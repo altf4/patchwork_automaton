@@ -102,17 +102,18 @@ def apply_action(game, raw, action):
 
 
 @contextmanager
-def open_game(runtime, setup):
+def open_game(runtime, setup, *, visibility_mode=None):
     runtime = Path(runtime).resolve()
+    options = {} if visibility_mode is None else dict(decklist_visibility=[visibility_mode] * 2)
     with _binding(runtime).DirectGame(setup.decks, seed=setup.engine_seed,
                                       starting_player=setup.starting_player, deck_rules='Freeform',
-                                      proposal_affordability=True, library=runtime / 'librustmage.so') as game:
+                                      proposal_affordability=True, library=runtime / 'librustmage.so', **options) as game:
         yield game, actor_view(game, game.observe(setup.starting_player))
 
 
 @contextmanager
-def replay_setup(runtime, setup):
-    with open_game(runtime, setup) as (game, raw):
+def replay_setup(runtime, setup, *, visibility_mode=None):
+    with open_game(runtime, setup, visibility_mode=visibility_mode) as (game, raw):
         for action in setup.actions:
             if raw['outcome'] is not None:
                 raise SetupRejected('Terminal game partway through setup prefix')

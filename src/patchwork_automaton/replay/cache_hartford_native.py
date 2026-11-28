@@ -13,6 +13,7 @@ import time
 
 import numpy as np
 
+from . import decklist_features, decklist_import
 from .arena_hartford_native import Projector, VERSION as ADAPTER_VERSION
 from .hartford_native_features import NativeEncoder, PackedBuilder, catalog, VERSION
 
@@ -45,9 +46,10 @@ def checked_source(source):
     return manifest
 
 
-def setup(mapping,cards,sidecar):
-    global MAPPING,ENCODER,CONTEXT
-    MAPPING={int(k):v for k,v in mapping.items()};ENCODER=NativeEncoder(cards)
+def setup(mapping,cards,sidecar,visibility_mode=None,evidence=None):
+    global MAPPING,ENCODER,CONTEXT,EVIDENCE
+    MAPPING={int(k):v for k,v in mapping.items()};ENCODER=NativeEncoder(cards, visibility_mode=visibility_mode)
+    EVIDENCE=decklist_import.load_evidence(evidence)
     CONTEXT={}
     if sidecar:
         for line in gzip.open(sidecar,'rt'):
@@ -98,7 +100,20 @@ def convert_chunk(task):
             supplement=CONTEXT.get(source['index'],{})
             if supplement and supplement['source_sha256']!=source['sha256']:raise ValueError('Choice context belongs to another source')
             part='validation' if partition else 'training'
+            mode = ENCODER.visibility_mode
+            if mode:
+                outside = decklist_import.outside_gameplay(doc)
+                gameplay = [r for r in doc['responses'] if r['index'] not in outside]
+                games, coverage = decklist_import.eligible_games(EVIDENCE, source, gameplay, ENCODER)
+                counts.update(coverage)
             for row in doc['responses']:
+                if mode and (row['index'] in outside or (row['match_id'], row['game_number']) not in games):
+                    status = 'outside_gameplay' if row['index'] in outside else 'excluded_game'
+                    counts['responses'] += 1
+                    counts['status:' + status] += 1
+                    ledger.write(json.dumps(dict(capture=source['index'], response=row['index'],
+                                                 status=status, atomic=0, informative=0)) + '\n')
+                    continue
                 obs=doc['observations'][row['observation']]
                 added=supplement.get('rows',{}).get(str(row['index']),[])
                 if added:
@@ -117,6 +132,8 @@ def convert_chunk(task):
                     counts['atomic']+=1
                     if len(atom.actions)==1 or len(atom.positives)==len(atom.actions):
                         counts['forced_or_indifferent_atomic']+=1;continue
+                    if mode:
+                        atom.raw['decklist_visibility'] = decklist_import.decision_view(doc, row, games, mode)
                     try:record=atom.encode(ENCODER)
                     except Exception as error:
                         raise RuntimeError(f'Encoding failed at capture {source["index"]} row {row["index"]} atom {index}') from error
@@ -149,20 +166,41 @@ def main():
     parser.add_argument('--context',type=Path);parser.add_argument('--workers',type=int,default=8)
     parser.add_argument('--captures',type=int);parser.add_argument('--chunk-captures',type=int,default=64)
     parser.add_argument('--reserve-gib',type=int,default=100);parser.add_argument('--shard-mib',type=int,default=32)
+    parser.add_argument('--visibility-mode', choices=tuple(decklist_features.ARM_STATUS))
+    parser.add_argument('--decklist-evidence', type=Path, help='Game-one registrations and both viewer histories (JSONL)')
+    parser.add_argument('--parent-manifest', type=Path, help='Use this frozen Hartford card vocabulary for decklist packing')
     args=parser.parse_args()
+    if args.parent_manifest and not args.visibility_mode:
+        parser.error('--parent-manifest requires --visibility-mode')
+    if args.decklist_evidence and not args.visibility_mode:
+        parser.error('--decklist-evidence requires --visibility-mode')
     checked_source(args.source)
     mapping=json.load(gzip.open(args.source/'arena-card-map.json.gz','rt'))
-    encoder=NativeEncoder(catalog(mapping.values()))
+    cards = catalog(mapping.values())
+    if args.parent_manifest:
+        manifest = json.loads(args.parent_manifest.read_text())
+        cards = manifest['cards']
+        if json.loads(json.dumps(NativeEncoder(cards).manifest())) != manifest:
+            raise ValueError('Expected the original native v6 parent manifest')
+    encoder=NativeEncoder(cards, visibility_mode=args.visibility_mode)
     sources=[json.loads(line) for line in gzip.open(args.source/'captures.jsonl.gz','rt')]
     partitions=np.load(args.source/'capture_partitions.npy',allow_pickle=False)
     if args.captures is not None:sources=sources[:args.captures]
     if len(partitions)<len(sources):raise ValueError('Missing split assignments')
+    partitions = partitions[:len(sources)]
     code={path.name:digest(path) for path in Path(__file__).parent.glob('*.py') if path.name.startswith(('arena_hartford_native','arena_state','hartford_native','runtime_213','cache_hartford_native','action_semantics','choice_semantics','native_action_features'))}
     config=dict(representation=VERSION,adapter=ADAPTER_VERSION,encoder=encoder.manifest(),
                 source_dataset_sha256=digest(args.source/'dataset.json'),source_archive_sha256=digest(args.source/'arena-native-replays.jsonl.gz'),
                 split_sha256=digest(args.source/'capture_partitions.npy'),context_sha256=digest(args.context) if args.context else None,
                 code=code,captures=len(sources),chunk_captures=args.chunk_captures,shard_mib=args.shard_mib,families=FAMILIES,
                 weighting='Unit total weight per original response with an informative choice')
+    if args.visibility_mode:
+        config.update(representation=decklist_features.VERSION, visibility_mode=args.visibility_mode,
+                      source_capture_ledger_sha256=digest(args.source/'captures.jsonl.gz'),
+                      source_card_map_sha256=digest(args.source/'arena-card-map.json.gz'),
+                      decklist_evidence_sha256=digest(args.decklist_evidence) if args.decklist_evidence else None)
+        code.update({name:digest(Path(__file__).with_name(name))
+                     for name in ('decklist_import.py','decklist_features.py')})
     config_hash=hashlib.sha256(json.dumps(config,sort_keys=True).encode()).hexdigest()
     args.output.mkdir(parents=True,exist_ok=True)
     if (args.output/'config.json').exists() and json.loads((args.output/'config.json').read_text())!=json.loads(json.dumps(config)):
@@ -171,7 +209,8 @@ def main():
     tasks=iter((i//args.chunk_captures,sources[i:i+args.chunk_captures],partitions[i:i+args.chunk_captures].tolist(),
         str(args.source),str(args.output),config_hash,args.reserve_gib,args.shard_mib) for i in range(0,len(sources),args.chunk_captures))
     count=Counter();shards=[];receipts=[];started=time.monotonic()
-    with ProcessPoolExecutor(args.workers,initializer=setup,initargs=(mapping,encoder.cards,str(args.context) if args.context else None)) as pool:
+    with ProcessPoolExecutor(args.workers,initializer=setup,initargs=(mapping,encoder.cards,str(args.context) if args.context else None,
+            args.visibility_mode, args.decklist_evidence)) as pool:
         pending=[]
         for _ in range(args.workers*2):
             task=next(tasks,None)
@@ -189,6 +228,8 @@ def main():
     if count['responses']!=sum(s['records'] for s in sources):raise ValueError('A response has no coverage receipt')
     atomic_json(args.output/'dataset.json',dict(schema=1,**config,config_sha256=config_hash,counts=dict(count),shards=shards,
         matches={k:len(v) for k,v in groups.items()},bytes=sum(s['bytes'] for s in shards),seconds=time.monotonic()-started))
+    if args.visibility_mode:
+        decklist_import.audit_cache(args.output/'dataset.json', args.source, args.decklist_evidence, args.context)
     print(json.dumps(dict(complete=True,counts=dict(count),bytes=sum(s['bytes'] for s in shards))),flush=True)
 
 

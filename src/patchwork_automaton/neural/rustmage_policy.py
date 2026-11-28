@@ -1,5 +1,5 @@
 """RustMage actor-critic policy; all non-forced choices are neural."""
-from .compact_dispatch import is_compact,codec,neural,V2
+from .compact_dispatch import is_compact,codec,neural,DECKLIST
 
 import json
 from pathlib import Path
@@ -35,6 +35,21 @@ class RustMagePolicy(NeuralPolicy):
         key = (token.session, token.game, token.actor)
         if self.previous.get(key) == token: raise StaleDecision('Already answered')
         self.observe(obs)
+        if getattr(self.model, 'input_format', None) == DECKLIST:
+            from ..replay.hartford_native_policy import factored_response
+            factors = []
+            def choose(encoded):
+                selected, sample, _ = self._score_encoded(obs, encoded, key, stage='factor')
+                factors.append((selected, sample))
+                return selected.index
+            response = factored_response(self.encoder, obs, choose)
+            if response is not None:
+                if self.sink:
+                    for _, sample in factors:
+                        self.sink.write(sample)
+                self.previous[key] = token
+                return ActionRecord(response, tuple(s for s, _ in factors),
+                                    factors[0][1].value if factors else 0.)
         choices = (obs.native.native_choices(self.encoder.allow_concede) if hasattr(obs.native, 'native_choices')
                    else self.encoder.expand_options(obs.decision))
         # Forced rules choices need no inference. Their visible changes are kept
@@ -44,6 +59,16 @@ class RustMagePolicy(NeuralPolicy):
             self.previous[key] = token
             return ActionRecord(choices[0][0], (), 0.)
         encoded = self.encoder.encode(obs, choices=choices)
+        selection, sample, memory_out = self._score_encoded(obs, encoded, key, stage='option')
+        if self.sink:
+            self.sink.write(sample)
+        self.states[key] = memory_out
+        if not is_compact(self.model):
+            self.last_choices[key] = encoded.arrays['candidates'][selection.index].copy()
+        self.previous[key] = token
+        return ActionRecord(encoded.responses[selection.index], (selection,), sample.value)
+
+    def _score_encoded(self, obs, encoded, key, *, stage):
         arrays = encoded.arrays
         compact=is_compact(self.model)
         if compact:
@@ -71,12 +96,9 @@ class RustMagePolicy(NeuralPolicy):
         probabilities = np.exp(logp)
         index = int(np.argmax(logits) if self.greedy else self.rng.choice(len(logp), p=probabilities))
         value = float(np.asarray(output['value'])[0, 0])
-        if self.sink: self.sink.write(Sample(arrays, state, True, index, value, logp.astype(np.float32)))
-        self.states[key] = np.asarray(output['memory_out'])[0].copy()
-        if not compact:self.last_choices[key] = arrays['candidates'][index].copy()
-        self.previous[key] = token
-        record = Selection('option', index, len(logp), float(logp[index]), float(-np.sum(probabilities*logp)))
-        return ActionRecord(encoded.responses[index], (record,), value)
+        selection = Selection(stage, index, len(logp), float(logp[index]), float(-np.sum(probabilities*logp)))
+        sample = Sample(arrays, state, True, index, value, logp.astype(np.float32))
+        return selection, sample, np.asarray(output['memory_out'])[0].copy()
 
     @classmethod
     def load(cls, path, *, encoder=None, **options):

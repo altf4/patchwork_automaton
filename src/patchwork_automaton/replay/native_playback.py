@@ -13,7 +13,8 @@ from pathlib import Path
 import sys
 import numpy as np
 
-from .hartford_native_features import NativeEncoder, NativeDecision
+from .hartford_native_features import NativeEncoder, NativeDecision, VERSION, DECKLIST_VERSION
+from . import decklist_features as decklists
 from ..neural.rustmage_features import EncodedRustDecision
 from ..neural.compact_standard import SPEC as BASE_SPEC
 
@@ -169,6 +170,7 @@ class RustNativeEncoder(NativeEncoder):
             dense_bytes=dense_bytes,identity_ids=b[13],identity_base_nodes=b[14],identity_roles=b[15],
             identity_context=identity_context,identity_count=len(self.cards),ability_group_ids=b[16],
             ability_unique_ids=b[17],semantic_audit=tuple(audits))
+        record = self.decklist_decision(record, obs.native)
         result=EncodedRustDecision(dict(_compact=record,candidate_mask=np.ones(len(actions),bool)),
             tuple(r for r,_ in choices),tuple(actions),obs.decision.token)
         return result
@@ -209,13 +211,17 @@ class VerifiedEncoder(RustNativeEncoder):
         for name in ('roles','edges','refs','ref_values','identity_ids','identity_base_nodes','identity_roles',
                      'identity_context','board_nodes','kind','ability_group_ids','ability_unique_ids'):
             np.testing.assert_array_equal(getattr(left,name),getattr(right,name),err_msg='Live native parity: '+name)
+        if self.visibility_mode is not None:
+            for name in decklists.ARRAYS:
+                np.testing.assert_array_equal(getattr(left, name), getattr(right, name),
+                                              err_msg='Live native parity: '+name)
         return actual
 
 
 def warm_worker(model):
     """Initialize read-only tables before disposable game children fork."""
-    if getattr(model,'input_format',None)=='arena-hartford-sparse-v6-staged':
-        prepared=encoder(tuple(model.native_cards))
+    if getattr(model,'input_format',None) in (VERSION, DECKLIST_VERSION):
+        prepared=encoder(tuple(model.native_cards), visibility_mode=getattr(model, 'visibility_mode', None))
         if isinstance(prepared,RustNativeEncoder) and sys.platform=='linux':
             # JSON dictionary export is transient. Return its freed allocator
             # pages before 48 workers fork disposable games; retain the actual

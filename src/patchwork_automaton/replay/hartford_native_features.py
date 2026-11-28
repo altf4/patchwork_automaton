@@ -4,6 +4,7 @@ The base columns retain their existing meanings. Extra columns describe choice
 domains and missing observations, never response IDs, match IDs or future data.
 """
 from dataclasses import dataclass, replace
+from functools import cached_property
 import hashlib
 import json
 
@@ -21,7 +22,8 @@ from .hartford_native_context import canonical_context, SELECTION_DECISIONS, SEL
 from .arena_state import COUNTERS, metadata, normalize_runtime_counters
 from . import native_action_features as action_features
 from . import runtime_227 as staged
-from . import mana_provenance
+from . import mana_provenance, decklist_features as decklists
+from .decklist_features import VERSION as DECKLIST_VERSION
 
 VERSION = 'arena-hartford-sparse-v6-staged'
 NODE_FLAGS = ('zone.sideboard', 'zone.deck', 'face_down', 'token', 'ability',
@@ -86,6 +88,20 @@ class NativeDecision(identity.IdentityDecision):
     input_format = VERSION
 
 
+@dataclass(kw_only=True)
+class DecklistDecision(NativeDecision):
+    visibility_mode: str
+    deck_status: np.ndarray
+    deck_splits: np.ndarray
+    deck_card_ids: np.ndarray
+    deck_copy_counts: np.ndarray
+    input_format = DECKLIST_VERSION
+
+    @property
+    def nbytes(self):
+        return super().nbytes + sum(getattr(self, name).nbytes for name in decklists.ARRAYS)
+
+
 class _BaseEncoder(identity.IdentityEncoder):
     def __init__(self, cards, **kwargs):
         super().__init__(**kwargs)
@@ -109,12 +125,26 @@ class NativeEncoder:
     feature_spec = SPEC
     actions = identity.IdentityEncoder.actions
 
-    def __init__(self, cards, *, allow_concede=False):
+    def __init__(self, cards, *, allow_concede=False, visibility_mode=None):
+        self.visibility_mode = None if visibility_mode is None else decklists.check_mode(visibility_mode)
         self.cards = tuple(cards)
         if self.cards[:len(identity_features.CARDS)] != tuple(identity_features.CARDS):
             raise ValueError('Native vocabulary must preserve all Hartford card indices')
         self.allow_concede = allow_concede
         self.base = _BaseEncoder(self.cards, allow_concede=allow_concede)
+
+    @cached_property
+    def _deck_lookup(self):
+        return decklists.deck_identities(self.cards)
+
+    def deck_identity_id(self, name):
+        return decklists.deck_identity_id(self._deck_lookup, name)
+
+    def decklist_decision(self, record, raw):
+        if self.visibility_mode is None:
+            return record
+        arrays = decklists.seat_arrays(raw, self.visibility_mode, self.deck_identity_id)
+        return DecklistDecision(**vars(record), visibility_mode=self.visibility_mode, **arrays)
 
     def expand_options(self, decision):
         # No finite candidate prefix: large domains are processed by the policy
@@ -146,6 +176,13 @@ class NativeEncoder:
                                           action_contract=staged.ACTION_CONTRACT,controls=staged.CONTROLS,
                                           stages=staged.STAGES,outcomes=staged.OUTCOMES),
                       contract='Same Hartford network topology; additional input vocabulary only')
+        if self.visibility_mode is not None:
+            from .tactical_standard_pool import standard_pool_provenance
+            result.update(deck_faces_sha256=standard_pool_provenance()['pool_sha256'],
+                          representation=DECKLIST_VERSION, visibility_mode=self.visibility_mode,
+                          decklist_schema=decklists.SCHEMA, deck_status=decklists.STATUS,
+                          deck_sides=('own', 'opponent'),
+                          contract='Hartford with count-weighted starting-deck identity summaries')
         result['fingerprint'] = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
         return result
 
@@ -270,7 +307,7 @@ class NativeEncoder:
             splits, columns, values = record.context
             keep = columns >= len(STEPS)
             record.context = (np.asarray([0, int(keep.sum())], np.int32), columns[keep], values[keep])
-        encoded.arrays['_compact'] = record
+        encoded.arrays['_compact'] = self.decklist_decision(record, obs.native)
         return encoded
 
 
@@ -288,6 +325,9 @@ def decision(arrays):
 class PackedBuilder(base.PackedBuilder):
     def __init__(self, max_bytes=None):
         super().__init__(max_bytes)
+        self.input_format = None
+        self.visibility_mode = None
+        self.deck_parts = {key: [] for key in decklists.ARRAYS}
         self.identities = []
         self.ability_groups = []
         self.ability_unique = []
@@ -295,6 +335,30 @@ class PackedBuilder(base.PackedBuilder):
     def append(self, record, *, action=None):
         if not isinstance(record, NativeDecision):
             raise ValueError('Cannot mix Hartford feature representations')
+        if self.input_format is None:
+            self.input_format = record.input_format
+            self.visibility_mode = getattr(record, 'visibility_mode', None)
+        if (record.input_format != self.input_format
+                or getattr(record, 'visibility_mode', None) != self.visibility_mode):
+            raise ValueError('Cannot mix feature schemas or visibility arms in a packed batch')
+        if isinstance(record, DecklistDecision):
+            statuses = [decklists.STATUS.index(s) for s in decklists.ARM_STATUS[record.visibility_mode]]
+            splits = record.deck_splits
+            ids, counts = record.deck_card_ids, record.deck_copy_counts
+            if (not np.array_equal(record.deck_status, statuses) or splits.shape != (3,)
+                    or splits[0] != 0 or not 0 <= splits[1] <= splits[2] == len(ids)
+                    or ids.shape != (len(ids),) or counts.shape != ids.shape
+                    or any(getattr(record, k).dtype != np.int32 for k in decklists.ARRAYS)
+                    or np.any(counts <= 0) or np.any(ids <= 0) or np.any(ids > record.identity_count)):
+                raise ValueError('Invalid packed decklist evidence')
+            for side, length in enumerate(np.diff(splits)):
+                if ((statuses[side] == 0 and length) or (statuses[side] == 2 and not length)
+                        or np.any(np.diff(ids[splits[side]:splits[side+1]]) <= 0)):
+                    raise ValueError('Invalid deck identities for disclosure status')
+            for key, parts in self.deck_parts.items():
+                array = getattr(record, key)
+                parts.append(np.diff(array) if key == 'deck_splits' else array.copy())
+                self.bytes += array.nbytes
         ids = record.identity_ids
         if np.any(ids < 0) or np.any(ids > record.identity_count):
             raise ValueError('Native card identity outside vocabulary')
@@ -319,8 +383,18 @@ class PackedBuilder(base.PackedBuilder):
                                                       for i,r in enumerate(self.identities)]),
                    identity_roles=np.concatenate([r[2]+splits[i] for i,r in enumerate(self.identities)]),
                    identity_context=np.asarray([r[3]+splits[i] for i,r in enumerate(self.identities)], np.int32))
+        if self.input_format == DECKLIST_VERSION:
+            parts = self.deck_parts
+            out.update(deck_status=np.stack(parts['deck_status']),
+                       deck_splits=np.r_[0, np.cumsum(np.concatenate(parts['deck_splits']))].astype(np.int32),
+                       deck_card_ids=np.concatenate(parts['deck_card_ids']),
+                       deck_copy_counts=np.concatenate(parts['deck_copy_counts']),
+                       deck_schema_version=np.asarray([decklists.SCHEMA], np.int32))
         out['source_ability_group'] = np.concatenate(self.ability_groups)
         out['source_ability_unique'] = np.concatenate(self.ability_unique)
+        if (self.input_format == DECKLIST_VERSION and self.max_bytes is not None
+                and sum(array.nbytes for array in out.values()) > self.max_bytes):
+            raise ValueError('Decklist rollout exceeds its declared input budget')
         return out
 
 

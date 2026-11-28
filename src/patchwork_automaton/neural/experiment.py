@@ -220,13 +220,17 @@ def make_trainer(model,config):
             unroll=config['unroll'], seed=config['seed'] + 5000,
             action_kinds=config.get('action_kinds'), device=config.get('learner_device', 'cpu'))
     if config.get('algorithm','actor-critic')=='ppo':
-        from .compact_dispatch import ARENA
+        from .compact_dispatch import ARENA, DECKLIST, HARTFORD
+        if config.get('architecture') == DECKLIST or getattr(model, 'input_format', None) == DECKLIST:
+            if (config.get('architecture') != model.input_format
+                    or config.get('visibility_mode') != model.visibility_mode):
+                raise ValueError('PPO configuration and checkpoint disagree on decklist visibility')
         if config.get('architecture') in ('compact-standard-v1','compact-identity-standard-v2','compact-attention-standard-v1',
-                                           'arena-hartford-sparse-v4', ARENA):
+                                           'arena-hartford-sparse-v4', *HARTFORD):
             from .compact_ppo import CompactPPOTrainer
             trainer_type = CompactPPOTrainer
             temperature = {}
-            if config.get('architecture') in ('arena-hartford-sparse-v4', ARENA):
+            if config.get('architecture') in ('arena-hartford-sparse-v4', *HARTFORD):
                 from ..replay.hartford_native_ppo import NativePPOTrainer
                 if 'policy_temperature' not in config:
                     raise ValueError('Native PPO checkpoints require explicit sampling temperature')

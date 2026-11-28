@@ -18,7 +18,7 @@ import sys
 import time
 
 from patchwork_automaton.replay.native_ppo_experiment import (
-    CHECKPOINT_FILES, GAME_OUTCOME_PROTOCOLS, STAGED_PROTOCOLS, STAGED_PROTOCOL, assert_complete_checkpoint, cohort_counts, configuration,
+    CHECKPOINT_FILES, DECKLIST_PROTOCOL, GAME_OUTCOME_PROTOCOLS, STAGED_PROTOCOLS, STAGED_PROTOCOL, assert_complete_checkpoint, cohort_counts, configuration,
     continuation_configuration, diagnostic_gate, digest_object, hashes, initialize_continuation,
     learning_rows, pin_json, planned, read, reserve, restore_report, verify_continuation,
     verify_historical, verify_runtime,
@@ -170,10 +170,11 @@ async def collect(model, trainer, schedule, directory, version, config, progress
     # A frozen weight bank has one model architecture. Keep the native current
     # policy and original identity opponents in separate inference groups.
     staged = config['protocol'] in STAGED_PROTOCOLS
-    groups = [('current_selfplay', False)] if staged else [('native_and_scripts', False), ('historical_identity', True)]
+    selfplay = staged and config['protocol'] != DECKLIST_PROTOCOL
+    groups = [('current_selfplay', False)] if selfplay else [('native_and_scripts', False), ('historical_identity', True)]
     for group_name, historical in groups:
         missing = [row for row in schedule if row['index'] not in rows
-                   and (staged or (row.get('opponent_version') in (1025, 1050, 1075)) == historical)]
+                   and (selfplay or (row.get('opponent_version') in (1025, 1050, 1075)) == historical)]
         if not missing:
             continue
         reserve(directory, config['reserve_gib'])
@@ -252,7 +253,9 @@ def pin_opponents(schedule, current_path, historical):
     result = []
     for row in schedule:
         row = dict(row)
-        if 'backup_seats' in row or row.get('outcome_only'):
+        if 'decklist_modes' in row:
+            row['learner_checkpoint_sha256'] = current_hash
+        elif 'backup_seats' in row or row.get('outcome_only'):
             if (historical or row['opponent_kind'] != 'frozen_neural'
                     or row['opponent_version'] != row['behavior_version']
                     or any(row.get(k, current_hash) != current_hash for k in
@@ -369,7 +372,12 @@ async def run(args):
     import numpy as np
 
     staged = getattr(args, 'protocol', 'legacy-v4') == 'staged-selfplay'
-    if staged:
+    if getattr(args, 'decklist_plan', None):
+        from .experiment_decklist_visibility import verify_study
+        verify_study(args.decklist_plan)
+        staged_environment(args)
+        historical = verify_historical(args.decklist_plan['historical_opponents'])
+    elif staged:
         if args.historical is not None:
             raise ValueError('Staged self-play uses only the current v6 policy')
         staged_environment(args)
@@ -418,8 +426,15 @@ async def run(args):
             raise ValueError('Penalty replay receipt changed after launch')
         if 'coverage_acceptance' in config and sha256(config['coverage_acceptance']) != config['coverage_acceptance_sha256']:
             raise ValueError('Penalty coverage receipt changed after launch')
-        if not staged:
+        if not staged or config['protocol'] == DECKLIST_PROTOCOL:
             verify_historical(config['historical_opponents'])
+
+    def load_initial_model():
+        model = StandardPolicy.load(output / 'control' / 'policy.keras').model
+        if config['protocol'] == DECKLIST_PROTOCOL:
+            from patchwork_automaton.replay.hartford_native_model import transfer_decklist
+            return transfer_decklist(model, config['visibility_mode'])
+        return model
 
     try:
         # Preserve the exact parent policy, including its saved critic.
@@ -445,7 +460,7 @@ async def run(args):
             if not (initial / 'round-0000').exists():
                 keras.utils.set_random_seed(config['weight_seed'])
                 with device_scope(args.device):
-                    model = StandardPolicy.load(control / 'policy.keras').model
+                    model = load_initial_model()
                     model(model_example_batch(model), training=False)
                     trainer = make_trainer(model, config)
                     trainer.compile()
@@ -468,7 +483,7 @@ async def run(args):
                     # Admit that window only by reproducing the original model
                     # and the fresh-zero optimizer/RNG initialization exactly.
                     with device_scope('cpu'):
-                        original = StandardPolicy.load(control / 'policy.keras').model
+                        original = load_initial_model()
                         fresh = make_trainer(original, config)
                         fresh.compile()
                     if state_digest(model, trainer) != state_digest(original, fresh):

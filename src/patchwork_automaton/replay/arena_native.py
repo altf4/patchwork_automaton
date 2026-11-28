@@ -208,6 +208,7 @@ def extract_replay(path):
     observations, prompts, responses, gaps = [], [], [], []
     observation_cache, prompt_lookup, response_lookup = {}, {}, {}
     state_cache = {}
+    state_positions, prompt_positions, prompt_states = {}, {}, {}
     requested_states = {block["payload"]["gameStateId"] for _, direction, block, _ in events
                         if direction == _OUTBOUND and isinstance(block, dict)
                         and isinstance(block.get("payload"), dict)
@@ -224,7 +225,11 @@ def extract_replay(path):
     def client(payload, block_index):
         match, seat = identity()
         requested = payload.get("gameStateId") if payload is not None else None
-        exact = state_cache.get((match, state.game_number, requested, seat))
+        request_id = payload.get("respId") if payload is not None else None
+        request = prompt_lookup.get((match, state.game_number, request_id)) if request_id is not None else None
+        entry = prompt_states.get(request)
+        prompt_state = entry is not None and (requested is None or requested == entry[0])
+        exact = entry[1] if prompt_state else state_cache.get((match, state.game_number, requested, seat))
         state_matches = payload is not None and (requested is None or exact is not None or requested == state.state_id)
         key = state.generation, seat, requested if not state_matches else None
         if exact is None and key not in observation_cache:
@@ -243,21 +248,26 @@ def extract_replay(path):
         kind = payload.get("type", "unknown") if payload is not None else "unparsed"
         if not isinstance(kind, str):
             kind = "unknown"
-        request_id = payload.get("respId") if payload is not None else None
-        request = prompt_lookup.get((match, state.game_number, request_id)) if request_id is not None else None
         number = len(responses)
         previous_key = match, state.game_number, seat
         quality = dict(state_complete=observations[observation_index]["stateComplete"], recording_seat_known=seat is not None,
                        state_id_matches=state_matches,
                        prompt_present=request is not None, has_response=payload is not None)
         row = dict(index=number, block_index=block_index, match_id=match,
-                   game_number=state.game_number, seat=seat, game_state_id=requested if requested is not None else state.state_id,
+                   game_number=state.game_number, seat=seat,
+                   game_state_id=entry[0] if prompt_state else requested if requested is not None else state.state_id,
                    observation=observation_index, prompt=request,
                    previous=last_record.get(previous_key), response=payload,
                    response_type=kind, administrative=kind in ADMINISTRATIVE, quality=quality,
                    server_rejected=False, server_rewound=False)
         responses.append(row)
         last_record[previous_key] = number
+        # Preserve the server-side input boundary. Several prompts or private
+        # reveals can share a gameStateId or arrive in one logger block.
+        state_cursor = state_positions.get((match, state.game_number, row['game_state_id'], seat))
+        cursor = prompt_positions.get(request) if request is not None else state_cursor
+        if cursor is not None and (prompt_state or (state_cursor is not None and state_cursor <= cursor)):
+            row['decision_cursor'] = cursor
         if request_id is not None:
             response_lookup.setdefault((match, state.game_number, request_id), []).append(number)
         counts["client_records"] += 1
@@ -292,7 +302,7 @@ def extract_replay(path):
             gaps.append(dict(block_index=block_index, direction=direction, raw=block))
             state.invalidate()
             continue
-        for message in messages:
+        for message_index, message in enumerate(messages):
             if not isinstance(message, dict):
                 counts["malformed_server_message"] += 1
                 state.invalidate()
@@ -321,6 +331,7 @@ def extract_replay(path):
                     state.invalidate()
                 if state.state_id in requested_states:
                     match, seat = identity()
+                    state_positions[(match, state.game_number, state.state_id, seat)] = (block_index, message_index)
                     cache_key = state.generation, seat, None
                     observation_cache[cache_key] = len(observations)
                     state_cache[(match, state.game_number, state.state_id, seat)] = len(observations)
@@ -335,6 +346,12 @@ def extract_replay(path):
             # for example, is a decision prompt without a "Req" suffix.
             if isinstance(message.get("msgId"), int):
                 prompt_lookup[(match, state.game_number, message["msgId"])] = len(prompts)
+                prompt_positions[len(prompts)] = (block_index, message_index)
+                state_id = message.get('gameStateId', state.state_id)
+                obs_index = state_cache.get((match, state.game_number, state_id, seat))
+                if obs_index is not None:
+                    # A later message may replace the cached view under the same state ID.
+                    prompt_states[len(prompts)] = state_id, obs_index
                 prompts.append(message)
 
     # Keep only referenced prompts in model inputs. The source archive remains
