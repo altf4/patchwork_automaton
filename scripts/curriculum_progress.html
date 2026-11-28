@@ -239,7 +239,7 @@ function renderRecipe(host, recipe) {
 function renderEvaluations(host, scores) {
   if (!scores?.length) return;
   const table = el('table'), group = el('div','table-scroll'), body = el('tbody'), head = el('thead'), header = el('tr');
-  for (const text of ['Panel','Round','Learner decks','Natural / scheduled','Wins','Losses','Draws','Match score','95% interval']) {
+  for (const text of ['Panel','Round','Learner decks','Natural / scheduled','Skipped','Wins','Losses','Draws','Match score','95% interval']) {
     header.append(el('th','',text));
   }
   head.append(header);
@@ -251,7 +251,7 @@ function renderEvaluations(host, scores) {
       const ci = g.natural_score_ci95;
       const interval = Array.isArray(ci) && ci.length === 2 && ci.every(number) ? ci.map(percent).join('–') : '—';
       for (const value of [s.pool === 'weighted' ? 'Weighted families' : '10-deck evaluation',fmt(s.round),label,
-          fmt(g.natural)+' / '+fmt(g.scheduled),fmt(g.wins),fmt(g.losses),fmt(g.draws),
+          fmt(g.natural)+' / '+fmt(g.scheduled),fmt(g.skipped ?? 0),fmt(g.wins),fmt(g.losses),fmt(g.draws),
           number(g.natural_score) ? percent(g.natural_score) : '—',interval]) {
         row.append(el('td','',value));
       }
@@ -271,15 +271,17 @@ function renderRL(data) {
   host.replaceChildren();
   const universal = data.recipe?.reward === 'universal';
   if (universal) renderRecipe(host,data.recipe);
+  const skipped = data.skipped?.buckets || {};
+  const skipNote = key => number(skipped[key]) ? fmt(skipped[key]) + ' skipped.' : '';
   const buckets = [
-    ['Training',data.training_games,data.training_games_total,'Games used for PPO updates.'],
-    ['Mirror holdout',data.holdout_games,data.holdout_games_total,'Games held out from updates.'],
-    ['Reserved endpoint',data.endpoint_games,data.endpoint_games_total,universal ? 'Weighted-family evaluation against Control.' : 'Final evaluation against frozen imitation.']
+    ['Training',data.training_games,data.training_games_total,universal ? skipNote('training') : 'Games used for PPO updates.'],
+    ['Mirror holdout',data.holdout_games,data.holdout_games_total,universal ? skipNote('validation') : 'Games held out from updates.'],
+    ['Reserved endpoint',data.endpoint_games,data.endpoint_games_total,universal ? 'Against Control. ' + skipNote('endpoint') : 'Final evaluation against frozen imitation.']
   ];
   const sum = index => buckets.every(entry => number(entry[index])) ? buckets.reduce((n,b) => n+b[index],0) : null;
   const done = sum(1), total = sum(2);
   const layout = el('div','rl-layout'), main = el('div','rl-primary'), n = el('div','rl-number');
-  main.append(el('div','label','Scheduled games'));
+  main.append(el('div','label',universal ? 'Scheduled games attempted' : 'Scheduled games'));
   n.append(fmt(done)+' ',el('small','','/ '+fmt(total)));
   main.append(n,bar(done,total,'Scheduled games'));
   set('rounds',number(data.rounds_total) ? fmt(data.completed_rounds) + ' / ' + fmt(data.rounds_total) + ' rounds complete' : '');
@@ -292,7 +294,21 @@ function renderRL(data) {
   }
   layout.append(main,parts);
   host.append(layout);
-  if (universal) renderEvaluations(host,data.evaluations);
+  if (universal) {
+    const reasons = Object.entries(data.skipped?.reasons || {}).sort((a,b) => b[1] - a[1]);
+    if (reasons.length) {
+      const section = el('div','rl-recipe');
+      const total = reasons.reduce((sum,[,count]) => sum + count, 0);
+      section.append(el('h3','',fmt(total) + ' skipped ' + (total === 1 ? 'game' : 'games')));
+      const readable = reason => failureMessage(word(reason),'Game error');
+      metrics(section,reasons.map(([why,count]) => [readable(why),fmt(count)]));
+      const last = data.skipped.latest;
+      if (last) section.append(el('p','muted','Latest skip · Round '+fmt(last.round)+' · Game index '+
+                               fmt(last.index)+' · '+readable(last.reason)));
+      host.append(section);
+    }
+    renderEvaluations(host,data.evaluations);
+  }
   const detail = [];
   for (const [key,label] of [['primary','Primary diagnostic games'],['secondary','Supplemental diagnostic games']]) {
     const d = data.diagnostics?.[key];
@@ -303,9 +319,10 @@ function renderRL(data) {
     if (number(count) && number(target)) detail.push(fmt(count)+' / '+fmt(target)+' '+label);
   }
   if (universal && number(data.hartford_games_total)) {
-    detail.push('Additional 10-deck evaluation '+fmt(data.hartford_games)+' / '+fmt(data.hartford_games_total));
+    detail.push('Additional 10-deck evaluation '+fmt(data.hartford_games)+' / '+fmt(data.hartford_games_total)+' attempted · '+skipNote('supplemental'));
   }
-  if (number(data.monitoring_games) && data.monitoring_games > 0) detail.push(fmt(data.monitoring_games)+' interim evaluation replays');
+  if (number(data.monitoring_games) && data.monitoring_games > 0) detail.push(fmt(data.monitoring_games)+' interim evaluation attempts' +
+      (universal ? ' · ' + skipNote('monitoring') : ''));
   set('rl-extra',detail.join(' · '));
 }
 let lastGood = null, fetchError = '', polling = false;
