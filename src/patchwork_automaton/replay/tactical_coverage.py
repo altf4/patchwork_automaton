@@ -166,6 +166,7 @@ class DiversityAudit:
         self._owners = {}
         self._cells = defaultdict(_Cell)
         self._families = defaultdict(_Cell)
+        self._combos = defaultdict(lambda: defaultdict(Counter))
 
     def add(self, row):
         if row['variant'] != 'base':
@@ -193,6 +194,27 @@ class DiversityAudit:
         self._owners[parent] = family, part
         self._cells[family, part].add(*observation)
         self._families[family].add(*observation)
+        if 'package' in meta:
+            cell = self._combos[part]
+            for key in ('mechanism', 'package', 'deck', 'build_group', 'opponent'):
+                cell[key][meta[key]] += 1
+            for key in ('shell', 'opening', 'engine'):
+                cell[key][row['setup']['tags'][key]] += 1
+
+    def combo_package_full(self, part, meta, training_budget, *, focused=False):
+        if part != 'training' or 'package' not in meta:
+            return False
+        if focused:
+            # Some targeted mechanisms have only a handful of actual packages.
+            from .tactical_combo_decks import packages
+            size = sum(p.mechanism == meta['mechanism'] and int(p.key[:8], 16) % 5 != 0 for p in packages())
+            limit = max(2, (2 * training_budget + size - 1) // max(1, size))
+        else:
+            limit = max(2, (training_budget + 9) // 10)
+        return self._combos[part]['package'][meta['package']] >= limit
+
+    def training_combo_packages(self):
+        return self._combos.get('training', {}).get('package', {})
 
     def training_acceptance(self, family, card_roles):
         """Throttle overrepresented decisions where alternate role cards exist."""
@@ -220,7 +242,7 @@ class DiversityAudit:
         return result
 
     def report(self):
-        return dict(
+        result = dict(
             independent_parents=len(self._owners),
             top_role_cards_limit=_TOP_CARDS,
             families={
@@ -230,3 +252,18 @@ class DiversityAudit:
                 )
                 for family, cell in sorted(self._families.items())},
         )
+        if self._combos:
+            train = self._combos['training']
+            result['combo'] = {
+                part: dict(independent_starts=sum(cell['package'].values()),
+                           verified_packages=len(cell['package']), distinct_engine_cards=len(cell['engine']),
+                           distinct_pilot_decks=len(cell['deck']),
+                           build_groups=len(cell['build_group']), opponent_decks=len(cell['opponent']),
+                           most_starts_from_one_package=max(cell['package'].values(), default=0),
+                           effective_packages=(sum(cell['package'].values()) ** 2 / sum(n*n for n in cell['package'].values())
+                                               if cell['package'] else 0.),
+                           packages_seen_in_training=len(cell['package'].keys() & train['package'].keys()),
+                           engine_cards_seen_in_training=len(cell['engine'].keys() & train['engine'].keys()),
+                           mechanisms=dict(cell['mechanism']), shells=dict(cell['shell']), openings=dict(cell['opening']))
+                for part, cell in self._combos.items()}
+        return result

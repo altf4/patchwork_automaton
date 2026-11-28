@@ -248,8 +248,12 @@ def summarize(scores, *, individual_card_holdout=False):
     for (part, family), rows in groups.items():
         weights = [m['weight'] for m in rows]
         axis_scores = score_groups(rows, 'holdout_axis')
-        axes = ('neither',) if part == 'training' else ('structure_only', 'card_combination_only', 'both')
-        if individual_card_holdout and part != 'training':
+        is_combo = 'package' in rows[0]
+        if is_combo:
+            axes = ({'training':'neither', 'validation':'combo_build', 'test':'combo_package'}[part],)
+        else:
+            axes = ('neither',) if part == 'training' else ('structure_only', 'card_combination_only', 'both')
+        if individual_card_holdout and part != 'training' and not is_combo:
             from .tactical_holdout import IDENTITY_AXES
             axes += IDENTITY_AXES
         for axis in axes:
@@ -348,6 +352,8 @@ def prepare(manifest_path, checkpoint, output, runtime, policy_sha, *, score_par
                         raise ValueError('Expected a base parent with a valid partition reservation')
                     for atom, metadata in labeled_rows(encoder, runtime, puzzle, manifest['solver'], validator):
                         check_observable_label(observable, atom)
+                        if 'package' in puzzle['diversity']:
+                            metadata.update({k: puzzle['diversity'][k] for k in ('package', 'deck', 'mechanism')})
                         group.append((atom, dict(metadata, parent_id=parent, partition=part, holdout_axis=parent_axis,
                             family=puzzle['family'], family_index=families.index(puzzle['family']),
                             structure=puzzle['diversity']['shape'],
