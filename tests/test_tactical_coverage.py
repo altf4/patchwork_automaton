@@ -12,6 +12,41 @@ def record(parent, part, structure, combination, cards, answers, actor='P0', sta
 
 
 class DiversityTests(unittest.TestCase):
+    def test_reports_printed_creatures_on_verified_boards_once_per_parent(self):
+        def board(parent, part, creatures, variant='base'):
+            row = record(parent, part, parent, parent, ['Undeployed card'], ['attack'], variant=variant)
+            row['diversity']['combat_creatures'] = [
+                dict(name=name, power=p, toughness=t, abilities=abilities)
+                for name, p, t, abilities in creatures]
+            return row
+
+        hawk = ('Hawk', 1, 1, ['Flying', 'Lifelink'])
+        bat = ('Bat', 1, 1, ['Lifelink', 'Flying'])
+        bear = ('Bear', 2, 2, [])
+        lynx = ('Lynx', 1, 1, [])
+        audit = DiversityAudit()
+        audit.add(board('a', 'training', [hawk, bat, hawk, bear]))
+        audit.add(board('a', 'training', [bear], variant='seat_swap'))
+        audit.add(board('b', 'validation', [hawk, lynx]))
+        audit.add(record('older', 'training', 'old', 'old', ['Legacy card'], ['attack']))
+        report = audit.report()['families']['combat']
+        total = report['all_partitions']['combat_creatures']
+        self.assertEqual(total['independent_parents'], 2)
+        self.assertEqual(total['distinct_creatures'], 4)
+        self.assertAlmostEqual(total['effective_creature_count'], 25 / 7)
+        self.assertEqual(total['creatures_in_one_parent'], 3)
+        self.assertEqual(total['distinct_stat_lines'], 2)
+        self.assertEqual(total['distinct_abilities'], 2)
+        self.assertEqual(total['distinct_ability_combinations'], 2)
+        self.assertEqual(total['distinct_stat_and_ability_combinations'], 3)
+        self.assertEqual(total['by_printed_stats']['1/1'], dict(independent_parents=2, distinct_creatures=3))
+        self.assertEqual(total['by_ability']['Flying'], dict(independent_parents=2, distinct_creatures=2))
+        self.assertEqual(total['without_listed_abilities'], dict(independent_parents=2, distinct_creatures=2))
+        held_out = report['by_partition']['validation']['combat_creatures']
+        self.assertEqual(held_out['distinct_creatures'], 2)
+        self.assertEqual(held_out['by_ability']['Lifelink']['distinct_creatures'], 1)
+        self.assertNotIn('combat_creatures', report['by_partition']['test'])
+
     def test_counts_base_parents_by_family_split_answer_and_cards(self):
         audit = DiversityAudit()
         rows = [

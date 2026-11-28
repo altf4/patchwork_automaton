@@ -18,11 +18,11 @@ class ZoneTests(unittest.TestCase):
             return raw, result
 
     def test_library_clock_rewards_casting_and_passing(self):
-        self.assertEqual(self.grade('library_clock', 0)[1]['categories'], ['cast draw spell'])
-        self.assertEqual(self.grade('library_clock', 7)[1]['categories'], ['hold draw spell'])
+        self.assertEqual(self.grade('library_clock', 4)[1]['categories'], ['cast draw spell'])
+        self.assertEqual(self.grade('library_clock', 0)[1]['categories'], ['hold draw spell'])
 
     def test_disruption_candidates_are_revealed_at_the_current_boundary(self):
-        raw, result = self.grade('hand_disruption', 0)
+        raw, result = self.grade('hand_disruption', 11)
         visible = {ref['card'] for ref in raw['known_hand']}
         self.assertEqual(raw['decision'], 'revealed_discard')
         self.assertTrue(all(a['object']['card'] in visible for a in result['offered_actions']))
@@ -30,18 +30,19 @@ class ZoneTests(unittest.TestCase):
         self.assertEqual([label['prefix'] for label in result['labels']], [[]])
 
     def test_reanimation_candidates_differ_in_evasion_and_size(self):
-        for seed, expected in [(0, 'Hill Giant'), (7, "Healer's Hawk")]:
+        for seed, expected in [(2, 'return ground creature'), (5, 'return reach creature')]:
             raw, result = self.grade('graveyard', seed)
-            cards = {a['target']['Card'] for a in result['accepted_actions']}
-            chosen = [o['name'] for o in raw['objects'] if o['id'] in cards and o['zone'] == 'Graveyard']
-            self.assertEqual(chosen, [expected])
+            targets = {a['target']['Card'] for a in result['accepted_actions']}
+            self.assertTrue(targets)
+            self.assertTrue(all(o['zone'] == 'Graveyard' for o in raw['objects'] if o['id'] in targets))
+            self.assertEqual(result['categories'], [expected])
 
     def test_bounce_works_from_either_side_of_combat(self):
-        self.assertEqual(self.grade('bounce', 0)[1]['categories'], ['return opposing creature'])
-        self.assertEqual(self.grade('bounce', 1)[1]['categories'], ['return own creature'])
+        self.assertEqual(self.grade('bounce', 5)[1]['categories'], ['return opposing creature'])
+        self.assertEqual(self.grade('bounce', 56)[1]['categories'], ['return own creature'])
         # The same burn-on-the-stack window can require returning an attacking
         # enemy when preserving the doomed creature would lose on combat damage.
-        raw, result = self.grade('bounce', 16)
+        raw, result = self.grade('bounce', 12)
         self.assertTrue(raw['stack'])
         self.assertEqual(result['categories'], ['return opposing creature'])
 
@@ -54,7 +55,7 @@ class ZoneTests(unittest.TestCase):
             self.assertNotEqual(position_signature(raw), position_signature(altered))
             self.assertNotEqual(describe_position(raw, setup)['structure_group'],
                                 describe_position(altered, setup)['structure_group'])
-        setup = generate_zone_setup(RUNTIME, 0, 'hand_disruption')
+        setup = generate_zone_setup(RUNTIME, 11, 'hand_disruption')
         with replay_setup(RUNTIME, setup) as (_, raw):
             selected = raw['actions'][-1]['object']['card']
             altered = dict(raw, objects=[dict(o, name='Hill Giant' if o['name'] != 'Hill Giant'

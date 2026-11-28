@@ -41,7 +41,7 @@ class SpellChallengeTests(unittest.TestCase):
                 self.assertEqual([_target_card(a) for a in respond], [attacker['id']])
 
     def test_single_life_point_changes_removal_and_pump_timing(self):
-        for family, seeds in (('removal', (0, 1, 3)), ('timing', (0, 2, 3, 6))):
+        for family, seeds in (('removal', (0, 1, 5)), ('timing', (0, 2, 3, 4))):
             cards = set()
             for seed in seeds:
                 with self.subTest(family=family, seed=seed):

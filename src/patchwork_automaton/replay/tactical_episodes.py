@@ -8,7 +8,8 @@ import numpy as np
 
 from .cache_hartford_native import digest
 from .tactical_learning import actor_menu, actor_view, key, load_actor
-from .tactical_setup import Setup, apply_action, replay_setup
+from .tactical_setup import Setup, replay_setup
+from .tactical_solver import sample_combat
 from .tactical_dataset import FAMILIES, grade, position_signature, runtime_fingerprint
 
 
@@ -53,21 +54,6 @@ def policy_move(policy, raw, moves, rng, temperature):
     return moves[sample(all_logits[[positions[key(m)] for m in moves]])]
 
 
-def sample_combat(game, raw, horizon, max_nodes, select):
-    from .tactical_solver import _actions, _past_damage, _payoff
-    actor = raw['actor']
-    last_turn = raw['turn'] + (horizon == 'return_attack')
-    witness = []
-    while not raw['outcome'] and not (raw['turn'] == last_turn and _past_damage(raw)):
-        if len(witness) >= max_nodes or raw['turn'] > last_turn:
-            raise ValueError('Sampled combat exceeded the verified horizon')
-        moves = _actions(raw)
-        move = moves[0] if len(moves) == 1 else select(raw, moves)
-        witness.append(move)
-        raw = apply_action(game, raw, move)
-    return dict(status='sampled', score=list(_payoff(raw, actor).score), witness=witness, native_outcome=raw['outcome'])
-
-
 def sample_episode(runtime, puzzle, solver, learner, opponent, trial_seed, temperature):
     family = puzzle['family']
     setup = Setup.from_dict(puzzle['setup'])
@@ -89,6 +75,10 @@ def sample_episode(runtime, puzzle, solver, learner, opponent, trial_seed, tempe
             result = grade(family, game, root, **solver, select_action=select, setup=setup, runtime=runtime)
         else:
             return dict(status='unsupported_family')
+        if result['status'] == 'incomplete':
+            return dict(status='incomplete', actor=active, failure=result['failure'],
+                        failed_actor=result['failed_actor'], selected_actions=len(result['witness']),
+                        learner_choices=decisions[active], opponent_choices=sum(decisions.values())-decisions[active])
         if result['status'] != 'sampled':
             return dict(status='ungraded', reason=result.get('reason'))
         reached = tuple(result['score'])

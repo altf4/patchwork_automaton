@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from patchwork_automaton.replay.tactical_dataset import describe_position, partition_for
 from patchwork_automaton.replay.tactical_exchanges import generate_exchange, solve_exchange
@@ -12,7 +13,15 @@ RUNTIME = Path(os.environ.get('TACTICAL_RUNTIME', '.local/control-runtime/runtim
 @unittest.skipUnless((RUNTIME / 'librustmage.so').is_file(), 'requires the pinned Direct runtime')
 class SecondSpellTests(unittest.TestCase):
     def test_second_spell_bonus_can_still_be_claimed_from_an_empty_spell_count(self):
-        setup = generate_exchange(RUNTIME, 26, 'second_spell')
+        # Exercise a particular mechanism while preserving procedural boards.
+        from patchwork_automaton.replay.tactical_exchanges import _choices
+        def flashback_roles(role):
+            options = _choices(role)
+            if role == 'end_step_trick':
+                return tuple(c for c in options if 'flashback' in c.keywords)
+            return options
+        with patch('patchwork_automaton.replay.tactical_exchanges._choices', side_effect=flashback_roles):
+            setup = generate_exchange(RUNTIME, 4, 'second_spell')
         with replay_setup(RUNTIME, setup) as (game, raw):
             self.assertEqual(raw['players'][int(raw['actor'][1])]['spells_cast_this_turn'], 0)
             result = solve_exchange('second_spell', game, raw)
@@ -21,7 +30,7 @@ class SecondSpellTests(unittest.TestCase):
             self.assertEqual(casts, ['AnnounceCast', 'AnnounceFlashback'])
 
     def test_third_spell_cannot_repeat_a_second_spell_reward(self):
-        setup = generate_exchange(RUNTIME, 5, 'second_spell')
+        setup = generate_exchange(RUNTIME, 13, 'second_spell')
         with replay_setup(RUNTIME, setup) as (game, raw):
             self.assertEqual(raw['players'][int(raw['actor'][1])]['spells_cast_this_turn'], 2)
             self.assertEqual(solve_exchange('second_spell', game, raw)['categories'], ['Pass'])
@@ -29,7 +38,7 @@ class SecondSpellTests(unittest.TestCase):
     def test_each_holdout_contains_distinct_structures_with_opposite_answers(self):
         from collections import defaultdict
         by_part = defaultdict(list)
-        seeds = (4317538104732900009, 14946678580440202953, 12735572952850834300, 13993218136692819528)
+        seeds = (203, 30, 84, 210)
         for seed in seeds:
             setup = generate_exchange(RUNTIME, seed, 'second_spell')
             with replay_setup(RUNTIME, setup) as (game, raw):

@@ -1,23 +1,17 @@
 """Procedural combat-window spell and ability puzzles with native minimax grading."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import lru_cache
 import random
+import re
 
-from .tactical_setup import AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, apply_action, open_game, opening_decks
+from .tactical_card_roles import LANDS, mana_sources, named_card
+from .tactical_spell_roles import spell_bodies, spell_candidates
+from .tactical_setup import AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, apply_action, open_game, opening_decks, setup_choice
 
-# Small pools of implemented, single-faced cards with independent roles. Each
-# creature is cast in normal play; its actual characteristics come from RustMage.
-BODIES = {
-    'Forest': ('Grizzly Bears', 'Bear Cub', 'Jibbirik Omnivore', 'Ordinary Bear'),
-    'Mountain': ('Goblin Piker', 'Hill Giant', 'Swab Goblin', 'Fire Elemental'),
-    'Island': ('Piranha Fly', 'Landscape Painter'),
-    'Swamp': ('Highborn Vampire', 'Adventurous Eater', 'Cheerful Osteomancer'),
-    'Plains': ('Savannah Lions', 'Elite Interceptor', "Bishop's Soldier"),
-}
-BURN = ('Shock', 'Lightning Strike', 'Lightning Bolt')
-PUMP = ('Giant Growth', 'Titanic Growth')
-TAPPERS = ('Frostbridge Guard', 'Raft Security Officer')
 FAMILIES = ('stack', 'timing', 'removal')
 
 
@@ -50,26 +44,22 @@ def generate_spell_setup(runtime, seed, family, *, variant='base'):
     start = rng.choice((offense, defense))
     response = rng.choice(('damage', 'counter', 'destroy')) if family == 'stack' else 'damage'
     tactic = rng.choice(('offensive_pump', 'before_attack', 'wait_for_opponent')) if family == 'timing' else family
-    lands = [None, None]
-    lands[attacker] = 'Forest' if family == 'stack' or tactic == 'offensive_pump' else rng.choice(tuple(BODIES))
-    lands[defender] = ('Island' if response == 'counter' else 'Swamp' if response == 'destroy'
-                       else 'Plains' if tactic in ('before_attack', 'wait_for_opponent')
-                       else rng.choice(('Swamp', 'Mountain')) if family == 'removal' else 'Mountain')
     bodies = [[], []]
-    bodies[attacker] = rng.choices(BODIES[lands[attacker]], k=rng.choice((1, 2)) if family == 'removal' else 1)
+    spells = [[], []]
+    number = rng.choice((1, 2)) if family == 'removal' else 1
+    bodies[attacker] = [c.name for c in rng.sample(spell_bodies(max_cost=5), number)]
     if tactic in ('before_attack', 'wait_for_opponent'):
-        bodies[defender] = [rng.choice(TAPPERS)]
-    elif response == 'counter':
-        bodies[defender] = [rng.choice(('Vantress Transmuter', 'Daring Thunder-Thief', 'Landscape Painter'))]
+        bodies[defender] = [rng.choice(spell_candidates('tap_creature')).name]
     elif family == 'stack' or rng.randrange(4):
-        bodies[defender] = [rng.choice(BODIES[lands[defender]])]
-    hands = [list(cards) for cards in bodies]
+        bodies[defender] = [rng.choice(spell_bodies(max_cost=5)).name]
     if family == 'stack' or tactic == 'offensive_pump':
-        hands[attacker].append(rng.choice(PUMP))
+        spells[attacker].append(rng.choice(spell_candidates('combat_pump')).name)
     if family in ('stack', 'removal'):
-        answers = (('Negate', 'Cancel') if response == 'counter' else ('Murder', 'Stab')
-                   if lands[defender] == 'Swamp' else BURN)
-        hands[defender].append(rng.choice(answers))
+        role = rng.choice(('combat_burn', 'destroy', 'exile')) if family == 'removal' else {
+            'damage': 'combat_burn', 'counter': 'counter', 'destroy': 'destroy'}[response]
+        spells[defender].append(rng.choice(spell_candidates(role)).name)
+    hands = [b + s for b, s in zip(bodies, spells)]
+    lands = [mana_sources(cs, fallback=rng.choice(LANDS)) for cs in hands]
     # Build life pressure with actual prior attacks. Twins use the same turn,
     # decks, and development schedule, changing only how much damage is allowed.
     floor = rng.choice((1, 3, 6, 10, 15, 20))
@@ -89,7 +79,8 @@ def generate_spell_setup(runtime, seed, family, *, variant='base'):
             actor, step = raw['actor'], raw['step']
             actions = raw['actions']
             objs = {o['id']: o for o in raw['objects']}
-            all_ready = all(len(board(raw, f'P{i}')) == len(cards) for i, cards in enumerate(bodies))
+            all_ready = all(set(cards) <= {o['name'] for o in board(raw, f'P{i}')}
+                            for i, cards in enumerate(bodies))
             if all_ready and ready_turn is None:
                 ready_turn = raw['turn']
             ready = (ready_turn is not None and raw['turn'] >= ready_turn + 3 + extra_turns
@@ -99,25 +90,32 @@ def generate_spell_setup(runtime, seed, family, *, variant='base'):
                         and step == 'End' and not raw['stack']):
                     break
                 if raw['active'] == offense:
-                    if tactic == 'before_attack' and actor == defense and step == 'BeginCombat':
+                    if tactic == 'before_attack' and actor == defense and step == 'BeginCombat' and not raw['stack']:
                         break
-                    if family == 'removal' and actor == defense and step == 'Attackers':
+                    if family == 'removal' and actor == defense and step == 'Attackers' and not raw['stack']:
                         break
-                    if tactic == 'offensive_pump' and actor == offense and step == 'Blockers':
+                    if tactic == 'offensive_pump' and actor == offense and step == 'Blockers' and not raw['stack']:
                         break
                     if family == 'stack' and actor == defense and raw['stack'] and step == 'Blockers':
-                        break
+                        pump = raw['stack'][-1]
+                        attackers = {o['id'] for o in board(raw, offense) if o['attacking']}
+                        if (pump['source']['card'] in spells[attacker] and
+                                any(_target_card(t) in attackers for t in pump['targets'])):
+                            break
             if raw['decision'] == 'pay_costs':
                 move = AUTO_PAY
             elif raw['decision'] == 'priority':
-                move = _choose(actions, 'PlayLand')
+                sources = [o['name'] for o in objs.values() if o['controller'] == actor
+                           and o['zone'] == 'Battlefield' and o['name'] in BASIC_LANDS]
+                move = min((a for a in actions if a['kind'] == 'PlayLand'),
+                           key=lambda a: sources.count(objs[a['card']]['name']), default=None)
                 if not move:
                     move = next((a for a in actions if a['kind'] == 'AnnounceCast'
                                  and objs[a['card']]['name'] in bodies[int(actor[-1])]), None)
                 if (not move and ready and family == 'stack' and raw['active'] == offense
                         and actor == offense and step == 'Blockers' and not raw['stack']):
                     move = next((a for a in actions if a['kind'] == 'AnnounceCast'
-                                 and objs[a['card']]['name'] in PUMP), None)
+                                 and objs[a['card']]['name'] in spells[attacker]), None)
                 move = move or _choose(actions, 'Pass')
             elif raw['decision'] == 'targets':
                 attackers = {o['id'] for o in board(raw, offense) if o['attacking']}
@@ -136,6 +134,8 @@ def generate_spell_setup(runtime, seed, family, *, variant='base'):
                 move = _choose(actions, 'Block', 'FinishBlockers') if ready else _choose(actions, 'FinishBlockers')
             else:
                 move = _choose(actions, 'Keep', 'FinishOpeningHand', 'Discard')
+            if move is None:
+                move = setup_choice(raw)
             if move is None:
                 raise SetupRejected(f'Unsupported spell setup stage {raw["decision"]} at {step}')
             setup.actions.append(move)
@@ -167,7 +167,81 @@ _SKIP = {'Concede', 'TapMana', 'AnnounceMana', 'CancelAttackers', 'CancelBlocks'
 MECHANICAL_ACTIONS = frozenset(_SKIP)
 _PLAY = {'Pass', 'AnnounceCast', 'AnnounceActivate', 'Activate', 'ChooseTarget',
          'FinishTargets', 'Attack', 'Block', 'FinishAttackers', 'FinishBlockers',
-         'OrderTrigger', 'ChooseTrigger', 'AssignDamage', 'FinishDamageAssignment'}
+         'OrderTrigger', 'ChooseTrigger', 'ChooseOptional', 'AssignDamage', 'FinishDamageAssignment'}
+
+
+# Older admitted corpora used a narrower closed-board search. Their witnesses
+# and node counts must remain reproducible when verifying a stored record.
+MENU_VERSION = 2
+_MENU_VERSION = ContextVar('tactical_menu_version', default=MENU_VERSION)
+
+
+@contextmanager
+def menu_version(version):
+    if version not in (1, MENU_VERSION):
+        raise ValueError(f'Unsupported tactical menu version {version}')
+    token = _MENU_VERSION.set(version)
+    try:
+        yield
+    finally:
+        _MENU_VERSION.reset(token)
+
+
+def legacy_menu():
+    return _MENU_VERSION.get() == 1
+
+
+@lru_cache(maxsize=None)
+def _mana_profile(name):
+    if name in BASIC_LANDS:
+        return True, frozenset()
+    try:
+        card = named_card(name)
+    except KeyError:
+        # Tokens do not supply an independently certified mana ability.
+        return False, frozenset()
+    text = card.oracle_text.lower()
+    mana_lines = [line.strip(' ()') for line in text.splitlines() if re.search(r'\badd\b', line)]
+    simple = bool(mana_lines) and all(re.fullmatch(
+        r'\{t\}: add (?:\{[wubrgc]\}(?: or \{[wubrgc]\})?|one mana of any color)\.', line)
+        for line in mana_lines)
+    # Check trigger conditions before the comma. An ETB that instructs its
+    # controller to tap something has already triggered independently.
+    text = re.sub(r'\([^()]*\)', '', text)
+    triggers = re.findall(r'\bwhen(?:ever)? ([^,.\n]+)', text)
+    relevant = [t for t in triggers if re.search(r'\b(?:taps?|becomes? tapped)\b', t)]
+    sensitive = set()
+    if any('permanent' in t or 'for mana' in t for t in relevant):
+        sensitive.update(('land', 'creature', 'artifact'))
+    for kind in ('land', 'creature', 'artifact'):
+        if (any(kind in t for t in relevant) or re.search(r'\b(?:un)?tapped (?:permanents?|' + kind + r's?)\b', text)
+                or (kind == 'creature' and re.search(r'\b(?:attacks?|blocks?) (?:each combat |this turn )?if able', text))):
+            sensitive.add(kind)
+    return simple, frozenset(sensitive)
+
+
+def _check_priority_funding(raw):
+    mana = [a for a in raw['actions'] if a['kind'] in ('AnnounceMana', 'TapMana')]
+    if not mana:
+        return
+    objects = {o['id']: o for o in raw['objects'] if o['zone'] == 'Battlefield'}
+    source_kinds = set()
+    for a in mana:
+        source = objects.get(a.get('card'))
+        if source is None or not _mana_profile(source['name'])[0]:
+            raise _Ungraded('Priority mana ability has an unverified cost or effect')
+        source_kinds.update(k for mask, k in ((1, 'creature'), (2, 'land'), (16, 'artifact'))
+                            if source['kinds'] & mask)
+    if any(_mana_profile(o['name'])[1] & source_kinds for o in objects.values()):
+        raise _Ungraded('Voluntarily tapping a mana source can affect the position')
+
+
+def _basic_copy(view, move):
+    if move['kind'] == 'PlayLand':
+        land = next((o for o in view['objects'] if o['id'] == move.get('card')), None)
+        if land and land['name'] in BASIC_LANDS and land['zone'] == 'Hand':
+            return 'PlayLand', land['name']
+    return None
 
 
 def _moves(raw, extra_action_kinds=()):
@@ -179,15 +253,17 @@ def _moves(raw, extra_action_kinds=()):
             raise _Ungraded('Unsupported damage assignment domain')
         return [dict(kind='AssignDamage', target=domain['target'], amount=i)
                 for i in range(domain['minimum'], domain['maximum'] + 1)]
+    legacy = legacy_menu()
+    if not legacy and raw['decision'] == 'priority':
+        _check_priority_funding(raw)
     result = []
     for a in raw['actions']:
         kind = a['kind']
         if kind in _SKIP:
             continue
-        if kind == 'PlayLand' and kind not in extra_action_kinds:
-            # Only encountered while crossing into the next opponent's combat.
-            # The opponent has a hand and library of basic lands and no usable
-            # nonmana ability; extra lands cannot affect this combat.
+        if kind == 'PlayLand':
+            if not legacy or kind in extra_action_kinds:
+                result.append(a)
             continue
         if kind not in _PLAY and kind not in extra_action_kinds:
             raise _Ungraded(f'Unsupported strategic menu action {kind}')
@@ -264,6 +340,8 @@ def solve_spell(game, raw, *, max_nodes=6000, stop=None, score=_score, extra_act
             # Each family that opts in proves the equivalence in its closed
             # card pool. Every interchangeable candidate retains its own label.
             group = equivalent(view, move) if equivalent is not None else None
+            if group is None and not legacy_menu():
+                group = _basic_copy(view, move)
             if group is not None and group in interchangeable:
                 children.append(interchangeable[group])
                 continue

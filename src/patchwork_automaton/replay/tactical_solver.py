@@ -7,11 +7,15 @@ the horizon. Each accepted next pick has an equally good completed line.
 from dataclasses import dataclass, replace
 
 from .combat_declarations import DECLARATIONS
-from .tactical_setup import BASIC_LANDS, COMBAT_CREATURES, actor_view, apply_action
+from .tactical_setup import BASIC_LANDS, COMBAT_CREATURES, LEGACY_COMBAT_CREATURES, actor_view, apply_action
 
 
 class _Ungraded(Exception):
     pass
+
+
+class _UnfinishableBlockDraft(Exception):
+    """Every extension of the current block selections requires a cancellation."""
 
 
 @dataclass(frozen=True)
@@ -53,9 +57,9 @@ def _actions(raw):
     if decision in DECLARATIONS:
         finish, cancel, _ = DECLARATIONS[decision]
         pick = 'Attack' if decision == 'attackers' else 'Block'
-        if not any(a['kind'] == finish for a in actions):
-            # A missing finish can mean a constraint, or a synthetic finish in
-            # the production menu. Neither is a plain free declaration.
+        if decision == 'attackers' and not any(a['kind'] == finish for a in actions):
+            # The production attacker menu can synthesize a retry/submit here.
+            # A blocker draft instead exposes only its native extensions.
             raise _Ungraded('constrained_declaration')
         if any(a['kind'] not in (finish, pick, cancel) for a in actions):
             raise _Ungraded('unsupported_defender_or_declaration')
@@ -71,9 +75,8 @@ def _actions(raw):
     names = {obj['id']: obj['name'] for obj in raw['objects']}
     if decision == 'priority':
         _check_hand(raw)
-        # These creatures have only combat keywords. Changing the number of
-        # basic lands, or floating otherwise unspendable mana, cannot change
-        # damage, creatures, or life. Never pass over a spell/activated ability.
+        # The closed-combat catalogue excludes effects of extra lands or
+        # floating mana. All meaningful priority choices must still be graded.
         for action in actions:
             if action['kind'] == 'Pass':
                 continue
@@ -102,7 +105,8 @@ def _payoff(raw, actor):
 
 
 def _past_damage(raw):
-    return raw['step'] in ('EndCombat', 'Main2', 'End', 'Cleanup')
+    return (raw['step'] in ('EndCombat', 'Main2', 'End', 'Cleanup') and not raw['stack']
+            and not raw.get('resolving') and not raw.get('waiting_triggers'))
 
 
 class _CombatSearch:
@@ -117,6 +121,10 @@ class _CombatSearch:
         self.accepted = []
         self.attackers = {a['card'] for a in raw['actions'] if a['kind'] == 'Attack'}
         self.attackers.update(d['card'] for d in raw['attack_declarations'])
+        # ETB effects and conditional abilities on newer catalogue entries can
+        # distinguish two states with the same visible surviving creature stats.
+        # Preserve the proven transposition only on the original passive cards.
+        self.cache_postcombat = all(c['name'] in LEGACY_COMBAT_CREATURES for c in _creatures(raw))
         self.postcombat = {}
 
     def _category(self, raw, line):
@@ -155,7 +163,8 @@ class _CombatSearch:
         # the active seat has priority and no prior pass at this boundary.
         cache_key = None
         first_end = raw['turn'] == self.root_turn and _past_damage(raw)
-        if first_end and raw['step'] in ('EndCombat', 'Main2') and raw['actor'] == raw['active'] and raw['decision'] == 'priority':
+        if (self.cache_postcombat and first_end and raw['step'] in ('EndCombat', 'Main2') and
+                raw['actor'] == raw['active'] and raw['decision'] == 'priority'):
             creatures = _creatures(raw)
             cache_key = (raw['step'], tuple(p['life'] for p in raw['players']),
                          tuple((c['id'], c['power'], c['toughness'], c['tapped'], c['summoning_sick'],
@@ -164,6 +173,8 @@ class _CombatSearch:
                 return self.postcombat[cache_key]
         actions = _actions(raw)
         if not actions:
+            if raw['decision'] == 'blockers' and raw['blocks']:
+                raise _UnfinishableBlockDraft
             raise _Ungraded('empty_strategic_menu')
         original_alpha, original_beta = alpha, beta
         maximizing = raw['actor'] == self.actor
@@ -172,11 +183,19 @@ class _CombatSearch:
             if self.nodes >= self.max_nodes:
                 raise _Ungraded('search_budget')
             self.nodes += 1
-            if len(actions) == 1:
-                child = self.solve(game, apply_action(game, raw, action), alpha, beta)
-            else:
-                with game.clone() as branch:
-                    child = self.solve(branch, apply_action(branch, raw, action), alpha, beta)
+            try:
+                if len(actions) == 1:
+                    child = self.solve(game, apply_action(game, raw, action), alpha, beta)
+                else:
+                    with game.clone() as branch:
+                        child = self.solve(branch, apply_action(branch, raw, action), alpha, beta)
+            except _UnfinishableBlockDraft:
+                if action['kind'] != 'Block':
+                    raise _Ungraded('no_complete_block_declaration')
+                # Menace permits a first Block pick that cannot be submitted
+                # until a second creature joins. Keep an incompletable pick
+                # in the graded menu, but it cannot start an accepted line.
+                continue
             if (raw['turn'] == self.root_turn and raw['decision'] == self.root_decision
                     and action['kind'] == DECLARATIONS[self.root_decision][0]):
                 child = replace(child, categories=frozenset(self._category(raw, child)))
@@ -191,6 +210,8 @@ class _CombatSearch:
                 if alpha is not None and child.score < alpha:
                     break
                 beta = child.score if beta is None else min(beta, child.score)
+        if not options:
+            raise _UnfinishableBlockDraft
         best = (max if maximizing else min)(c.score for _, c in options)
         optimal = [(a, c) for a, c in options if c.score == best]
         action, child = optimal[0]
@@ -230,6 +251,8 @@ def solve_combat(game, observation=None, *, max_nodes=6000, horizon='return_atta
         _check_hand(game.observe('P1' if raw['actor'] == 'P0' else 'P0'))
         with game.clone() as branch:
             line = search.solve(branch, raw)
+    except _UnfinishableBlockDraft:
+        return dict(status='ungraded', reason='no_complete_block_declaration', labels=[], nodes=search.nodes)
     except _Ungraded as error:
         return dict(status='ungraded', reason=str(error), labels=[], nodes=search.nodes)
     witness, labels = [], []
@@ -243,3 +266,27 @@ def solve_combat(game, observation=None, *, max_nodes=6000, horizon='return_atta
                 objective='minimax_terminal_then_creature_power_plus_toughness_then_life_difference',
                 score=list(line.score), offered_actions=_actions(raw), accepted_actions=search.accepted,
                 categories=sorted(line.categories), labels=labels, witness=witness, nodes=search.nodes)
+
+
+def sample_combat(game, raw, horizon, max_nodes, select):
+    """Play a sampled line within the same boundaries and menus as exact search."""
+    actor = raw['actor']
+    last_turn = raw['turn'] + (horizon == 'return_attack')
+    witness = []
+    while not raw['outcome'] and not (raw['turn'] == last_turn and _past_damage(raw)):
+        if len(witness) >= max_nodes or raw['turn'] > last_turn:
+            raise ValueError('Sampled combat exceeded the verified horizon')
+        try:
+            moves = _actions(raw)
+        except _Ungraded as error:
+            # A policy can enter a branch pruned by the exact minimax search.
+            return dict(status='ungraded', reason=str(error), witness=witness)
+        if not moves and raw['decision'] == 'blockers' and raw['blocks']:
+            return dict(status='incomplete', failure='unfinishable_block_draft',
+                        failed_actor=raw['actor'], witness=witness)
+        if not moves:
+            raise ValueError('Sampled combat reached an empty strategic menu')
+        move = moves[0] if len(moves) == 1 else select(raw, moves)
+        witness.append(move)
+        raw = apply_action(game, raw, move)
+    return dict(status='sampled', score=list(_payoff(raw, actor).score), witness=witness, native_outcome=raw['outcome'])

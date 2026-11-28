@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import random
 
-from .tactical_setup import AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, _CREATURES_BY_LAND, _setup_attack, apply_action, open_game, opening_decks
-from .tactical_spells import _score, _target_card, solve_spell
+from .tactical_card_roles import LANDS, choose_card, creature_names, mana_sources
+from .tactical_setup import (
+    AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, _setup_attack, apply_action, open_game, opening_decks, setup_choice,
+)
+from .tactical_spells import _score, _target_card, legacy_menu, solve_spell
 
 FAMILIES = ('library_clock', 'hand_disruption', 'graveyard', 'bounce')
-_DRAW = {'Combat Tutorial': 'Island', 'Cost of Brilliance': 'Swamp', 'Quick Study': 'Island', 'Divination': 'Island'}
-_DISRUPTION = ('Pilfer', 'Duress')
 
 
 def _pick(actions, *kinds):
@@ -18,12 +19,12 @@ def _pick(actions, *kinds):
 def _recipe(rng, family, seat, start):
     actor = f'P{seat}'
     if family == 'library_clock':
-        spell = rng.choice(tuple(_DRAW))
+        spell = choose_card(rng, 'draw', min_cost=2, max_cost=6)
         palettes = [['Island'], ['Island']]
-        palettes[seat] = [_DRAW[spell]]
+        palettes[seat] = list(spell.lands) or ['Island']
         hands = [[], []]
-        hands[seat] = [spell]
-        cost = 3
+        hands[seat] = [spell.name]
+        cost = spell.mana_value
         # The starting seat skips its first draw. Set actual library sizes
         # independently so either player can be a draw step away from decking.
         target_turn = 2 * (cost - 1) + (1 if start == actor else 2)
@@ -33,24 +34,24 @@ def _recipe(rng, family, seat, start):
             turns = (target_turn + int(first)) // 2
             draws = turns - int(first)
             sizes.append(max(8, 7 + draws + rng.randrange(5)))
-        return hands, palettes, sizes, spell, []
-    spell = rng.choice(_DISRUPTION)
+        return hands, palettes, sizes, spell.name, []
+    spell = choose_card(rng, 'disruption', max_cost=4)
+    own_land = rng.choice(spell.lands or LANDS)
+    body = rng.choice(creature_names(own_land, max_cost=4))
     hands = [[], []]
-    palettes = [['Mountain'], ['Mountain']]
-    palettes[seat] = ['Swamp']
-    body = rng.choice(('Highborn Vampire', 'Hullcarver', 'Squirrelanoids'))
-    hands[seat] = [spell, body]
-    # The opponent can cast both spells next turn. Some hands have redundant
-    # damage or creatures, others have a sweeper and a deployable threat.
-    spells = ['Pyroclasm', rng.choice(('Divination', 'Lightning Strike',
-                                      'Goblin Piker' if spell != 'Duress' else 'Shock'))]
-    if spell != 'Duress' and rng.random() < .5:
-        spells[0] = rng.choice(('Lightning Strike', 'Hill Giant', 'Swab Goblin'))
-    if rng.random() < .25:
-        spells.append(rng.choice(spells))
-    hands[1-seat] = spells
-    if 'Divination' in spells:
-        palettes[1-seat].append('Island')
+    hands[seat] = [spell.name, body]
+    enemy_land = rng.choice(LANDS)
+    # Include competing noncreature spells even if the disruption restricts
+    # what can be discarded. Native targeting checks its actual restrictions.
+    cards = [choose_card(rng, 'damage', max_cost=4).name,
+             choose_card(rng, rng.choice(('sweeper', 'draw', 'removal')), max_cost=5).name]
+    if rng.randrange(2):
+        cards.append(rng.choice(creature_names(enemy_land, max_cost=4, closed=False)))
+    if rng.randrange(4) == 0:
+        cards.append(rng.choice(cards))
+    hands[1-seat] = cards
+    palettes = [mana_sources(hand, fallback=enemy_land) for hand in hands]
+    spell = spell.name
     return hands, palettes, [22,22], spell, [body]
 
 
@@ -106,6 +107,7 @@ def generate_zone_setup(runtime, seed, family):
                              and a['target'] == {'Player': other}), None)
             move = move or _pick(actions,'Keep','FinishOpeningHand','FinishAttackers','FinishBlockers','Pass',
                                  'FinishTargets','Discard')
+            move = move or setup_choice(raw)
             if move is None:
                 raise SetupRejected(f'Unsupported {family} setup at {raw["decision"]}: '
                                     + ','.join(sorted({a['kind'] for a in actions})))
@@ -126,6 +128,10 @@ def generate_zone_setup(runtime, seed, family):
 def solve_zone(game, raw, family, *, max_nodes=6000, select_action=None):
     if family not in FAMILIES:
         raise ValueError(f'Unknown zone family {family}')
+    decisions = {'bounce': 'targets', 'graveyard': 'targets', 'hand_disruption': 'revealed_discard',
+                 'library_clock': 'priority'}
+    if not legacy_menu() and raw['decision'] != decisions[family]:
+        return dict(status='ungraded', reason='missing zone decision', nodes=0)
     turn = raw['turn']
     if family == 'library_clock':
         # Include the next draw step of each player. In surviving nonterminal
@@ -162,6 +168,8 @@ def solve_zone(game, raw, family, *, max_nodes=6000, select_action=None):
         objects = {obj['id']: obj for obj in raw['objects']}
         categories = set()
         for action in result['accepted_actions']:
+            if not legacy_menu() and family in ('bounce', 'graveyard') and _target_card(action) not in objects:
+                return dict(status='ungraded', reason='zone root has non-object target', nodes=result['nodes'])
             if family == 'bounce':
                 target = objects[_target_card(action)]
                 categories.add('return own creature' if target['controller'] == raw['actor']
@@ -174,15 +182,15 @@ def solve_zone(game, raw, family, *, max_nodes=6000, select_action=None):
                 card = objects[action['object']['card']]
                 categories.add('discard creature' if card['kinds'] & 1 else 'discard spell')
             else:
-                categories.add('hold draw spell' if action['kind'] == 'Pass' else 'cast draw spell')
+                if not legacy_menu() and action['kind'] not in ('Pass', 'AnnounceCast'):
+                    categories.add(action['kind'])
+                else:
+                    categories.add('hold draw spell' if action['kind'] == 'Pass' else 'cast draw spell')
         result['categories'] = sorted(categories)
         if family == 'hand_disruption':
             # Teach only the current revealed prompt; memory belongs to the engine.
             result['labels'] = [row for row in result['labels'] if not row['prefix']]
     return result
-
-
-_REANIMATE = {'Zombify': 'Swamp', 'Evil Reawakened': 'Swamp', 'Emerge from the Cocoon': 'Plains'}
 
 
 def _generate_zone_targets(runtime, seed, family):
@@ -196,23 +204,28 @@ def _generate_zone_targets(runtime, seed, family):
     bodies = [[], []]
     reactive = family == 'bounce' and bool(rng.randrange(2))
     if family == 'graveyard':
-        spell = rng.choice(tuple(_REANIMATE))
-        palettes[side] = [_REANIMATE[spell]]
-        # Natural cleanup discards put two distinct targets in the graveyard.
-        bodies[side] = [rng.choice(('Highborn Vampire','Hill Giant','Ordinary Bear')),
-                        rng.choice(("Healer's Hawk",'Shrike Force','Leonin Skyhunter','Thornweald Archer'))]
+        source = choose_card(rng, 'reanimate', max_cost=6)
+        spell = source.name
+        palettes[side] = list(source.lands) or [rng.choice(LANDS)]
+        # Cleanup can put an off-color creature in the graveyard.
+        bodies[side] = [rng.choice(creature_names(None, min_power=3, exclude=('flying', 'reach'), closed=False)),
+                        rng.choice(creature_names(None, require=(rng.choice(('flying','reach')),), closed=False))]
     else:
-        spell = rng.choice(('Unsummon','Bounce Off'))
-        role_land = rng.choice(('Mountain','Swamp','Forest','Plains'))
-        palettes[side] = ['Island',role_land]
-        bodies[side] = rng.sample(_CREATURES_BY_LAND[role_land], k=rng.randint(1,2))
-    opposed_land = 'Mountain' if reactive else rng.choice(tuple(_CREATURES_BY_LAND))
-    palettes[other] = [opposed_land]
-    bodies[other] = rng.sample(_CREATURES_BY_LAND[opposed_land],k=rng.randint(1,2))
+        source = choose_card(rng, 'bounce', max_cost=4)
+        spell = source.name
+        role_land = rng.choice(LANDS)
+        palettes[side] = list(dict.fromkeys((*source.lands, role_land)))
+        bodies[side] = rng.sample(creature_names(role_land, max_cost=5), k=rng.randint(1,2))
+    burn = choose_card(rng, 'damage', max_cost=4) if reactive else None
+    if burn and 'Instant' not in burn.type_line:
+        raise SetupRejected('Reactive damage needs instant timing')
+    opposed_land = rng.choice(burn.lands if burn and burn.lands else LANDS)
+    palettes[other] = list(dict.fromkeys([opposed_land, *(burn.lands if burn else ())]))
+    bodies[other] = rng.sample(creature_names(opposed_land, max_cost=5), k=rng.randint(1,2))
     hands = [cards.copy() for cards in bodies]
     hands[side].append(spell)
-    if reactive:
-        hands[other].append('Lightning Strike')
+    if burn:
+        hands[other].append(burn.name)
     engine_seed = rng.getrandbits(64)
     decks = opening_decks(runtime,engine_seed,start,hands,palettes)
     setup = Setup(engine_seed,start,decks,[],dict(family=family,source=spell,
@@ -266,7 +279,7 @@ def _generate_zone_targets(runtime, seed, family):
                 if family=='bounce' and raw['turn']==attack_turn and raw['step']=='Attackers':
                     if reactive and here==other and not raw['stack']:
                         move = next((a for a in actions if a['kind']=='AnnounceCast'
-                                     and by_id[a['card']]['name']=='Lightning Strike'),None)
+                                     and by_id[a['card']]['name']==burn.name),None)
                     if here==side and (bool(raw['stack']) if reactive else not raw['stack']):
                         move = strategic
                 if move and move == strategic:
@@ -287,6 +300,7 @@ def _generate_zone_targets(runtime, seed, family):
                 choices = [a for a in actions if a['kind']=='ChooseTarget' and _target_card(a) in {o['id'] for o in mine}]
                 move = max(choices,key=lambda a: (by_id[_target_card(a)]['toughness']<=3,by_id[_target_card(a)]['power']),default=None)
             move = move or _pick(actions,'Keep','FinishOpeningHand','FinishAttackers','FinishBlockers','FinishTargets','Pass')
+            move = move or setup_choice(raw)
             if move is None:
                 raise SetupRejected(f'Unsupported {family} setup menu {raw["decision"]}')
             setup.actions.append(move)

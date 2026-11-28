@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 
 from patchwork_automaton.replay.tactical_openings import (
-    BODIES, develop, opening_scores, redraw_value, samples, solve_opening,
+    BODIES, develop, opening_scores, redraw_value, samples, solve_opening, standard_opening_bodies,
 )
 from patchwork_automaton.replay.tactical_setup import Setup, apply_action, open_game, opening_decks, replay_setup
 
@@ -15,7 +15,9 @@ RUNTIME = Path(os.environ.get('TACTICAL_RUNTIME', '.local/control-runtime/runtim
 class OpeningTests(unittest.TestCase):
     @unittest.skipUnless((RUNTIME / 'librustmage.so').exists(), 'requires the pinned Direct runtime')
     def test_one_matching_source_pays_every_declared_turn_two_body(self):
-        for color, pool in BODIES.items():
+        rows = standard_opening_bodies()
+        self.assertGreater(sum(len(cards) for _, cards in rows), 200)
+        for color, pool in rows:
             off_color = next(other for other in BODIES if other != color)
             for name, cost in pool:
                 decks = opening_decks(RUNTIME, 71, 'P0', [[name, color], []], [off_color, off_color])
@@ -60,6 +62,16 @@ class OpeningTests(unittest.TestCase):
         hand = tuple(sorted(['Grizzly Bears'] * 5 + ['Mountain'] * 2))
         self.assertEqual(opening_scores(hand, 1, 'mulligan')['Keep'],
                          (Fraction(weighted_hits, 53 * mass), 7))
+
+    def test_different_numbers_of_hidden_card_names_do_not_reweight_colors(self):
+        hand = ('Mountain',) * 7
+        pool = (('Forest', (('F1', 1),)), ('Mountain', (('M1', 2), ('M2', 4))),
+                ('Island', (('I1', 1), ('I2', 4))))
+        # Eight interchangeable green creatures have the same development
+        # distribution as one. The probability of choosing Forest stays fixed.
+        larger = (('Forest', tuple((f'F{i}', 1) for i in range(8))), *pool[1:])
+        self.assertEqual(opening_scores(hand, 2, 'mulligan', pool),
+                         opening_scores(hand, 2, 'mulligan', larger))
 
     def test_redraw_shortcut_matches_every_bottom_and_draw(self):
         counts = (4, 3, 3, 2)

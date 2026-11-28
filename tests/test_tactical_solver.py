@@ -5,7 +5,7 @@ import unittest
 
 from examples.verify_tactical_scenarios import _check_witness
 from patchwork_automaton.replay.tactical_setup import AUTO_PAY, Setup, apply_action, open_game, opening_decks, replay_setup
-from patchwork_automaton.replay.tactical_solver import solve_combat
+from patchwork_automaton.replay.tactical_solver import sample_combat, solve_combat
 
 
 RUNTIME = Path(os.environ.get('TACTICAL_RUNTIME', '.local/control-runtime/runtime'))
@@ -69,6 +69,42 @@ class CombatTests(unittest.TestCase):
             later = solve_combat(game, raw, horizon='return_attack')
             self.assertEqual([names[a['card']] for a in now['accepted_actions']], ['Piranha Fly'])
             self.assertEqual(later['accepted_actions'], [{'kind': 'FinishAttackers'}])
+
+    def test_menace_allows_a_two_blocker_declaration_in_either_order(self):
+        setup = position([['Molten-Core Maestro'], ['Hill Giant', 'Hill Giant']],
+                         ['Mountain', 'Mountain'], decision='blockers', turn=15)
+        with replay_setup(RUNTIME, setup) as (game, raw):
+            result = solve_combat(game, raw, horizon='current_combat')
+            self.assertEqual(result['status'], 'verified')
+            self.assertEqual(result['categories'], ['combine_blocks', 'win_block'])
+            legal_blocks = [a for a in raw['actions'] if a['kind'] == 'Block']
+            self.assertEqual(result['accepted_actions'], legal_blocks)
+            self.assertEqual(len(legal_blocks), 2)
+            _check_witness(game, raw, result)
+
+    def test_return_score_includes_the_native_death_trigger(self):
+        setup = position([['Grasping Longneck'], ['Ordinary Bear']],
+                         ['Forest', 'Forest'], decision='blockers', turn=13)
+        with replay_setup(RUNTIME, setup) as (game, raw):
+            result = solve_combat(game, raw, horizon='current_combat')
+            self.assertEqual(result['status'], 'verified')
+            after = _check_witness(game, raw, result)
+            self.assertEqual(after['players'][0]['life'], raw['players'][0]['life'] + 2)
+            self.assertFalse(after['stack'])
+
+    def test_incompletable_menace_draft_is_a_negative_choice(self):
+        setup = position([['Molten-Core Maestro'], ['Hill Giant']],
+                         ['Mountain', 'Mountain'], decision='blockers', turn=13)
+        with replay_setup(RUNTIME, setup) as (game, raw):
+            exact = solve_combat(game, raw, horizon='current_combat')
+            self.assertEqual(exact['status'], 'verified')
+            self.assertEqual(exact['accepted_actions'], [{'kind': 'FinishBlockers'}])
+            self.assertEqual({m['kind'] for m in exact['labels'][0]['graded_actions']}, {'Block', 'FinishBlockers'})
+            def choose_block(_, moves):
+                return next(a for a in moves if a['kind'] == 'Block')
+            sampled = sample_combat(game, raw, 'current_combat', 100, choose_block)
+            self.assertEqual(sampled['failure'], 'unfinishable_block_draft')
+            self.assertEqual(sampled['failed_actor'], raw['actor'])
 
     def test_budget_failure_has_no_partial_labels_and_preserves_original(self):
         setup = position([['Savannah Lions'], ['Savannah Lions']], ['Plains', 'Plains'], decision='attackers')
