@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Curriculum progress · Hartford</title>
+<style>
+:root{--ink:#172c28;--dim:#53665f;--light:#eef2ef;--paper:#f3f5f1;--white:#fff;--line:#d7e0d9;--brand:#097459;--forest:#123e35;--lime:#a9eeb5;--amber:#915600;--red:#a63630;--mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:Inter,"Instrument Sans",system-ui,sans-serif;font-size:16px;line-height:1.45;font-variant-numeric:tabular-nums}
+main{max-width:1220px;margin:auto;padding:28px clamp(16px,4vw,60px) 38px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(30px,4vw,48px);line-height:1.15;letter-spacing:-.055em;font-weight:630}
+h2{font-size:19px;line-height:1.25;letter-spacing:-.045em;font-weight:640}h3{font-size:16px;font-weight:650}
+.topline{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);padding-bottom:18px}
+.brand{display:inline-flex;align-items:center;gap:10px;font-size:15px;font-weight:680;letter-spacing:-.03em}
+.mark{height:21px;width:24px;display:flex;align-items:flex-end;gap:2px}.mark i{display:block;width:5px;background:var(--brand);border-radius:1px}.mark i:nth-child(1){height:9px}.mark i:nth-child(2){height:14px}.mark i:nth-child(3){height:20px}.mark i:nth-child(4){height:13px}
+.sync{display:flex;align-items:center;justify-content:flex-end;gap:12px;color:var(--dim);font-size:12px}.refresh{background:#fff;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font:inherit;font-weight:620;cursor:pointer}.refresh:hover{background:var(--light)}.refresh:disabled{cursor:wait;color:var(--dim)}
+.intro{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;margin:27px 0 21px}
+.eyebrow,.label{font-family:var(--mono);font-size:11px;line-height:1.3;letter-spacing:.065em;text-transform:uppercase;color:var(--dim)}
+.intro .eyebrow{margin-bottom:6px}.identity{color:var(--dim);overflow-wrap:anywhere;font:11px/1.4 var(--mono);margin-top:7px}
+.status{display:inline-flex;align-items:center;gap:7px;padding:5px 10px;border-radius:20px;font-size:12px;font-weight:640;background:#e3ebe5;color:var(--dim);white-space:nowrap}
+.status::before{content:"";width:7px;height:7px;background:currentColor;border-radius:50%}.status[data-tone=live]{background:#d8eddd;color:#066446}.status[data-tone=warn]{background:#f7ead2;color:#835210}.status[data-tone=bad]{background:#f8ded8;color:#942d25}
+.notice{padding:11px 14px;background:#fff4da;color:#704902;border:1px solid #dfc783;border-radius:7px;margin:0 0 13px;overflow-wrap:anywhere}
+.notice[data-tone=bad]{background:#fce9e4;border-color:#e8b9af;color:#882820}[hidden]{display:none!important}
+.hero{background:var(--forest);color:#f4fff8;border-radius:12px;padding:clamp(20px,3.4vw,35px);display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,.75fr);gap:15px 35px;align-items:end}
+.hero .label{color:#a8c7b8}.hero h2{font:590 clamp(25px,3.1vw,37px)/1.12 Inter,"Instrument Sans",system-ui,sans-serif;letter-spacing:-.055em;margin-top:8px}
+.hero-detail{color:#d2e5d8;margin-top:9px;overflow-wrap:anywhere}.amount{display:flex;align-items:baseline;gap:7px;justify-content:flex-end}.amount strong{font-size:clamp(30px,3.8vw,49px);font-weight:570;line-height:1;letter-spacing:-.055em}.amount span{color:#c3ddcd;font-size:clamp(15px,1.7vw,22px)}.amount-unit{text-align:right;color:#c3ddcd;margin-top:6px;font-size:12px}
+.hero .meter{grid-column:1/-1;height:8px;background:#34594d;margin-top:3px}.meter{overflow:hidden;background:#e4ece5;height:5px;border-radius:100px;} .meter i{display:block;height:100%;border-radius:inherit;background:var(--brand);transition:width .35s ease}.hero .meter i{background:var(--lime)}
+.stage-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(85px,1fr));gap:7px;margin:11px 0 20px}
+.step{padding:7px 3px 7px 10px;border-left:3px solid #cfd9d1;font-size:14px;color:#607068;overflow-wrap:anywhere}.step[data-state=complete]{color:#316e52;border-color:#79b992}.step[data-state=running]{background:#e2eee5;color:#124d39;border-color:var(--brand);font-weight:680}.step[data-state=failed]{color:var(--red);border-color:var(--red)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:15px;align-items:start}.card{border:1px solid var(--line);background:var(--white);border-radius:10px;min-width:0;padding:20px 21px}
+.card-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:14px}.meta{color:var(--dim);font-size:12px;text-align:right}
+.lineitem{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:3px 9px;padding:8px 0;border-top:1px solid var(--line)}.lineitem:first-child{border-top:0;padding-top:0}.lineitem strong{font-size:15px;font-weight:600}.lineitem .readout{font:14px/1.4 var(--mono);text-align:right;color:var(--ink)}.lineitem .meter{grid-column:1/-1;height:4px;margin:3px 0}.lineitem .note{grid-column:1/-1;font-size:12px;color:var(--dim)}
+details{margin-top:13px;padding-top:12px;border-top:1px solid var(--line)}summary{cursor:pointer;font-size:14px;font-weight:630;color:var(--brand)}summary:focus-visible,button:focus-visible{outline:2px solid var(--brand);outline-offset:3px}.table-scroll{max-height:320px;overflow:auto;margin-top:8px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{padding:5px 4px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}th{font-weight:640;color:var(--dim);background:#fff;position:sticky;top:0}td:first-child,th:first-child{text-align:left}td:first-child{white-space:normal}
+.muted{color:var(--dim);font-size:12px}.arm{padding:10px 0;border-top:1px solid var(--line)}.arm:first-child{padding-top:0;border:0}.arm-title{display:flex;justify-content:space-between;align-items:baseline;gap:8px}.arm-title span{font:14px var(--mono)}.arm .meter{margin:6px 0}.metrics{display:flex;gap:5px 14px;flex-wrap:wrap;margin-top:6px;font-size:14px;color:var(--dim)}.metrics b{color:var(--ink);font-weight:640}
+.rl-card{grid-column:1/-1}.rl-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:25px;align-items:start}.rl-number{font-size:clamp(23px,3vw,34px);font-weight:600;letter-spacing:-.06em;margin:4px 0 1px}.rl-number small{font-size:.55em;color:var(--dim);letter-spacing:-.03em}.rl-primary .meter{margin:10px 0}.rl-parts{display:grid;grid-template-columns:repeat(3,1fr);gap:15px}.part{border-left:2px solid var(--line);padding-left:11px}.part .quantity{margin:5px 0 3px;font:15px var(--mono)}.part p{color:var(--dim);font-size:14px}.rl-extra{border-top:1px solid var(--line);padding-top:10px;margin-top:14px;color:var(--dim);font-size:12px}.empty{padding:4px 0;color:var(--dim);font-size:13px}
+footer{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:15px;color:var(--dim);font-size:11px}footer time{font-family:var(--mono)}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:750px){.grid{grid-template-columns:1fr}.rl-layout{grid-template-columns:1fr}.card{padding:17px}.hero{grid-template-columns:1fr auto;gap:14px}.intro{margin-top:24px}.sync{gap:7px}.rl-parts{gap:9px}.stage-strip{gap:3px;grid-template-columns:repeat(3,1fr)}}
+@media(max-width:480px){main{padding-top:18px}.topline{padding-bottom:13px}.intro{align-items:flex-start}.eyebrow{font-size:10px}.hero{grid-template-columns:1fr}.amount{justify-content:flex-start}.amount-unit{text-align:left;margin:0}.hero .numbers{display:flex;gap:7px;align-items:baseline}.rl-parts{grid-template-columns:1fr}.part{display:grid;grid-template-columns:1fr auto;gap:3px 8px}.part p{grid-column:1/-1}.part .quantity{margin:0}.stage-strip{margin-bottom:12px}.sync{font-size:11px}.brand{font-size:14px}.identity{font-size:10px}.status{font-size:11px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<header class="topline"><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Hartford</div><div class="sync"><span id="sync">Connecting…</span><button class="refresh" id="refresh" type="button">Refresh</button></div></header>
+<div class="intro"><div><h1>Curriculum progress</h1><div class="identity" id="identity" hidden></div></div><span id="health" class="status" role="status">Connecting</span></div>
+<div id="notice" class="notice" role="status" hidden></div>
+<section class="hero" aria-label="Current phase"><div><div class="label">Current phase</div><h2 id="phase">Reading experiment status…</h2><p class="hero-detail" id="phase-detail" hidden></p></div><div class="numbers" id="phase-numbers" hidden><div class="amount" id="phase-amount"></div><div class="amount-unit" id="phase-unit"></div></div><div class="meter" id="phase-meter" hidden></div></section>
+<div class="stage-strip" id="stages" role="list" aria-label="Experiment stages"></div>
+<div class="grid">
+<section class="card"><header class="card-head"><h2>Procedural corpus</h2><span class="meta" id="corpus-meta"></span></header><div id="corpus"><p class="empty">Waiting for corpus counts.</p></div><details id="family-detail" hidden><summary id="family-summary">Routine breakdown</summary><div class="table-scroll" id="families"></div></details></section>
+<section class="card"><header class="card-head"><h2>Supervised training</h2><span class="meta" id="supervised-meta"></span></header><div id="arms"><p class="empty">Waiting for training status.</p></div><div class="muted" id="selection" hidden></div></section>
+<section class="card rl-card"><header class="card-head"><h2>Reinforcement learning</h2><span class="meta" id="rounds"></span></header><div id="rl"><p class="empty">Waiting for the game schedule.</p></div><div class="rl-extra" id="rl-extra" hidden></div></section>
+</div>
+<footer><span id="freshness">Updates automatically every 15 seconds.</span><span>Snapshot <time id="snapshot">pending</time></span></footer>
+</main>
+<script>
+'use strict';
+const get = id => document.getElementById(id);
+const number = value => typeof value === 'number' && Number.isFinite(value);
+const fmt = value => number(value) ? value.toLocaleString() : '—';
+const percent = value => (value * 100).toLocaleString(undefined,{maximumFractionDigits:1}) + '%';
+function el(tag, className, value) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (value !== undefined && value !== null) node.textContent = String(value);
+  return node;
+}
+function set(id, value) {
+  const node = get(id);
+  node.textContent = value || '';
+  node.hidden = !value;
+}
+function bar(done, total, label, node = el('div','meter')) {
+  const known = number(done) && number(total) && total > 0;
+  node.replaceChildren();
+  node.hidden = !known;
+  if (known) {
+    const fill = el('i');
+    fill.style.width = Math.min(100, Math.max(0, done / total * 100)) + '%';
+    node.append(fill);
+    node.setAttribute('role','progressbar');
+    node.setAttribute('aria-label',label);
+    node.setAttribute('aria-valuemin','0');
+    node.setAttribute('aria-valuemax',String(total));
+    node.setAttribute('aria-valuenow',String(done));
+  }
+  return node;
+}
+function line(label, done, total, note) {
+  const row = el('div','lineitem');
+  row.append(el('strong','',label), el('span','readout',fmt(done) + ' / ' + fmt(total)), bar(done,total,label));
+  if (note) row.append(el('span','note',note));
+  return row;
+}
+function word(value) {
+  return typeof value === 'string' ? value.replaceAll('_',' ').replace(/^./, c => c.toUpperCase()) : '';
+}
+function scalar(value) {
+  return number(value) ? value.toLocaleString(undefined,{maximumFractionDigits:4}) : null;
+}
+function date(value) {
+  if (!value) return null;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+function time(value) {
+  return date(value)?.toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZoneName:'short'}) || 'unknown';
+}
+function metrics(node, items) {
+  const group = el('div','metrics');
+  for (const [label,value] of items) {
+    if (value === null || value === undefined) continue;
+    const item = el('span');
+    item.append(label + ' ',el('b','',value));
+    group.append(item);
+  }
+  if (group.childElementCount) node.append(group);
+}
+function checkpointMetrics(value) {
+  return [['Replay cross-entropy',scalar(value.replay_ce)],['Accepted-action probability (family mean)',number(value.tactical_macro) ? percent(value.tactical_macro) : null],
+          ['General routines',number(value.general_macro) ? percent(value.general_macro) : null],
+          ['Combo routines',number(value.combo_macro) ? percent(value.combo_macro) : null]];
+}
+function renderStages(stages) {
+  const strip = get('stages');
+  strip.replaceChildren();
+  for (const stage of stages) {
+    const label = stage.label || word(stage.id), status = stage.status || 'unknown';
+    const short = {imitation:'Imitation',curriculum:'Curriculum',packing:'Native packing',supervised:'Supervised',ppo:'PPO'};
+    const step = el('div','step',short[stage.id] || label);
+    step.setAttribute('role','listitem');
+    step.dataset.state = status === 'completed' ? 'complete' : status;
+    step.title = label + ' · ' + word(status);
+    step.setAttribute('aria-label',step.title);
+    if (status === 'running') step.setAttribute('aria-current','step');
+    strip.append(step);
+  }
+}
+function renderCorpus(data, packing) {
+  const host = get('corpus');
+  host.replaceChildren();
+  set('corpus-meta',number(data.families) ? fmt(data.families) + ' routines' : '');
+  for (const [key,label] of [['training','Training'],['validation','Validation'],['test','Test']]) {
+    host.append(line(label, data.counts?.[key], data.targets?.[key]));
+  }
+  const notes = [];
+  if (number(packing.atomic_labels)) notes.push(fmt(packing.atomic_labels) + ' decision labels');
+  if (number(packing.shards)) notes.push(fmt(packing.shards) + ' shards');
+  host.append(line('Native replay & packing', packing.parents, packing.parents_total, notes.join(' · ')));
+  const values = Object.entries({decision_cards:'Decision-relevant cards',combat_cards:'Combat creatures',train_packages:'Training combo packages',test_packages:'Test combo packages'})
+    .filter(([key]) => number(data.diversity?.[key]));
+  get('family-detail').hidden = values.length === 0;
+  if (values.length) {
+    set('family-summary','Card & package diversity');
+    const table = el('table'), body = el('tbody');
+    table.setAttribute('aria-label','Corpus diversity');
+    for (const [key,label] of values) {
+      const row = el('tr');
+      row.append(el('td','',label),el('td','',fmt(data.diversity[key])));
+      body.append(row);
+    }
+    table.append(body);
+    get('families').replaceChildren(table);
+  }
+}
+function renderSupervised(data) {
+  const host = get('arms');
+  host.replaceChildren();
+  if (number(data.updates_target)) set('supervised-meta',fmt(data.updates_target) + ' updates per arm');
+  else set('supervised-meta','');
+  for (const [id,label] of [['replay-only','Replay-only control'],['mixed','Replay + curriculum']]) {
+    const arm = data.arms?.[id] || {}, section = el('div','arm'), heading = el('div','arm-title');
+    heading.append(el('h3','',label),el('span','',fmt(arm.updates) + ' / ' + fmt(arm.target ?? data.updates_target)));
+    section.append(heading,bar(arm.updates,arm.target ?? data.updates_target,label + ' updates'));
+    const checks = arm.checkpoints || [], check = checks[checks.length-1];
+    if (number(arm.loss)) metrics(section,[['Training loss',scalar(arm.loss)]]);
+    if (check) {
+      const val = el('div','');
+      val.append(el('div','muted','Validation · Update ' + fmt(check.update)));
+      metrics(val,checkpointMetrics(check));
+      section.append(val);
+    }
+    host.append(section);
+  }
+  if (data.baseline && typeof data.baseline === 'object') {
+    const base = el('details'), group = el('div');
+    metrics(group,checkpointMetrics(data.baseline));
+    if (group.childElementCount) {
+      base.append(el('summary','','Imitation baseline'),group);
+      host.append(base);
+    }
+  }
+  const selected = data.selected, choice = get('selection');
+  choice.replaceChildren();
+  choice.hidden = !selected && data.selection_status !== 'blocked';
+  if (!selected && data.selection_status === 'blocked') choice.textContent = data.reason || 'Checkpoint selection blocked.';
+  if (selected) {
+    const name = el('strong','','Selected mixed checkpoint · Update ' + fmt(selected.update));
+    choice.append(name);
+    metrics(choice,[['Replay cross-entropy',scalar(selected.replay_ce)],['Accepted-action probability (family mean)',number(selected.tactical_macro) ? percent(selected.tactical_macro) : null],
+      ['Gain vs. control',number(selected.gain_over_control) ? (selected.gain_over_control*100).toFixed(1)+' pp' : null],
+      ['Gain vs. imitation',number(selected.gain_over_imitation) ? (selected.gain_over_imitation*100).toFixed(1)+' pp' : null]]);
+    if (selected.sha256) {
+      const hash = el('div','identity',String(selected.sha256).slice(0,12));
+      hash.title = selected.sha256;
+      choice.append(hash);
+    }
+  }
+}
+function renderRL(data) {
+  const host = get('rl');
+  host.replaceChildren();
+  const buckets = [
+    ['Training',data.training_games,data.training_games_total,'Games used for PPO updates.'],
+    ['Mirror holdout',data.holdout_games,data.holdout_games_total,'Games held out from updates.'],
+    ['Reserved endpoint',data.endpoint_games,data.endpoint_games_total,'Final evaluation against frozen imitation.']
+  ];
+  const sum = index => buckets.every(entry => number(entry[index])) ? buckets.reduce((n,b) => n+b[index],0) : null;
+  const done = sum(1), total = sum(2);
+  const layout = el('div','rl-layout'), main = el('div','rl-primary'), n = el('div','rl-number');
+  main.append(el('div','label','Unique scheduled games'));
+  n.append(fmt(done)+' ',el('small','','/ '+fmt(total)));
+  main.append(n,bar(done,total,'Unique scheduled games'));
+  set('rounds',number(data.rounds_total) ? fmt(data.completed_rounds) + ' / ' + fmt(data.rounds_total) + ' rounds complete' : '');
+  if (number(data.round) && data.round > (data.completed_rounds ?? 0)) main.append(el('span','muted','Current round '+fmt(data.round)));
+  const parts = el('div','rl-parts');
+  for (const [label,count,target,description] of buckets) {
+    const part = el('div','part');
+    part.append(el('h3','',label),el('div','quantity',fmt(count)+' / '+fmt(target)),el('p','',description));
+    parts.append(part);
+  }
+  layout.append(main,parts);
+  host.append(layout);
+  const detail = [];
+  for (const [key,label] of [['primary','Primary diagnostic games'],['secondary','Supplemental diagnostic games']]) {
+    const d = data.diagnostics?.[key];
+    if (number(d?.completed) && number(d?.total) && d.total > 0) detail.push(label+' '+fmt(d.completed)+' / '+fmt(d.total));
+  }
+  const coverage = data.diagnostics?.coverage || {};
+  for (const [count,target,label] of [[coverage.rule_demonstrated_families,coverage.families,'reward families demonstrated'],[coverage.rule_demonstrated_variants,coverage.variants,'reward variants demonstrated']]) {
+    if (number(count) && number(target)) detail.push(fmt(count)+' / '+fmt(target)+' '+label);
+  }
+  if (number(data.monitoring_games) && data.monitoring_games > 0) detail.push(fmt(data.monitoring_games)+' interim evaluation replays');
+  set('rl-extra',detail.join(' · '));
+}
+let lastGood = null, fetchError = '', polling = false;
+function renderHealth() {
+  const run = lastGood?.run || {}, chip = get('health');
+  const status = run.status || 'unknown', notices = [];
+  let label = word(status), tone = 'neutral';
+  if (status === 'failed' || run.error) { label = 'Failed'; tone = 'bad'; }
+  else if (status === 'running' || status === 'active') { label = 'Running'; tone = 'live'; }
+  else if (status === 'complete' || status === 'completed') { label = 'Complete'; tone = 'live'; }
+  if (run.stale) { notices.push('The latest experiment evidence is stale.'); if (tone !== 'bad') { label = 'Stale'; tone = 'warn'; } }
+  if (run.error) notices.push(String(run.error));
+  if (fetchError) {
+    notices.push(fetchError + (lastGood ? ' Showing the last successful snapshot from '+time(lastGood.observed_at)+'.' : ' Waiting for a successful snapshot.'));
+    label = lastGood ? 'Disconnected' : 'Unavailable';
+    tone = tone === 'bad' ? 'bad' : 'warn';
+  }
+  if (!lastGood && !fetchError) label = 'Connecting';
+  chip.textContent = label;
+  chip.dataset.tone = tone;
+  get('notice').dataset.tone = tone;
+  set('notice',notices.join(' '));
+  const ts = date(lastGood?.observed_at);
+  if (ts) {
+    get('snapshot').dateTime = ts.toISOString();
+    get('snapshot').textContent = time(ts);
+  }
+  let age = 'Connecting…';
+  if (fetchError) age = 'Refresh failed';
+  else if (ts) {
+    const secs = Math.max(0,Math.round((Date.now()-ts.getTime())/1000));
+    age = secs < 60 ? 'Read '+secs+'s ago' : 'Read '+Math.floor(secs/60)+'m ago';
+  }
+  get('sync').textContent = polling ? 'Refreshing…' : age;
+}
+function render(data) {
+  const run = data.run, stages = data.stages;
+  const stage = stages.find(s => s.id === run.stage) || stages.find(s => s.status === 'running' || s.status === 'failed');
+  const progress = run.phase_progress || stage || {}, phase = word(run.phase || '');
+  set('identity',run.name);
+  const complete = ['complete','completed'].includes(run.status);
+  get('phase').textContent = complete ? 'Experiment complete' : progress.label || phase || stage?.label || 'Awaiting stage evidence';
+  const phaseNotes = {
+    diagnostic_primary:'These games verify reward coverage for the selected checkpoint before PPO training.',
+    diagnostic_supplement:'Checking reward rules that still need a native game witness.',
+    diagnostic_report:'Counting reward rules demonstrated across completed diagnostic games.',
+    frozen_evaluation:data.ppo?.round === 50 ? 'Evaluating the final policy on reserved deals against frozen imitation.' : 'Replaying reserved deals against frozen imitation at an intermediate checkpoint.'
+  };
+  const detail = phaseNotes[run.phase] || (typeof stage?.detail === 'string' ? stage.detail.trim() : '');
+  set('phase-detail',detail.toLowerCase() === get('phase').textContent.toLowerCase() ? '' : detail);
+  get('phase-numbers').hidden = !number(progress.completed) && !number(progress.total);
+  const amt = get('phase-amount');
+  amt.replaceChildren(el('strong','',fmt(progress.completed)));
+  if (number(progress.total)) amt.append(el('span','','/ '+fmt(progress.total)));
+  const unit = [progress.unit,number(progress.completed) && progress.total>0 ? percent(progress.completed/progress.total) : ''].filter(Boolean);
+  set('phase-unit',unit.join(' · '));
+  bar(progress.completed,progress.total,get('phase').textContent,get('phase-meter'));
+  renderStages(stages);
+  renderCorpus(data.curriculum || {},data.packing || {});
+  renderSupervised(data.supervised || {});
+  renderRL(data.ppo || {});
+  set('freshness',data.latest_event_at ? 'Latest experiment activity '+time(data.latest_event_at)+' · Refreshes every 15s' : 'Refreshes every 15 seconds.');
+}
+async function refresh() {
+  if (polling) return;
+  polling = true;
+  get('refresh').disabled = true;
+  renderHealth();
+  const controller = new AbortController(), deadline = setTimeout(() => controller.abort(),10000);
+  try {
+    const response = await fetch('./status.json',{cache:'no-store',signal:controller.signal});
+    if (!response.ok) throw new Error('Status request returned HTTP '+response.status+'.');
+    const data = await response.json();
+    if (!data?.run || !Array.isArray(data.stages) || !date(data.observed_at)) throw new Error('The status response is incomplete.');
+    render(data);
+    lastGood = data;
+    fetchError = '';
+  } catch (error) {
+    fetchError = error.name === 'AbortError' ? 'Status request timed out.' : error instanceof TypeError ? 'The status service could not be reached.' : String(error.message);
+    if (!lastGood) get('phase').textContent = 'Waiting for experiment status';
+  } finally {
+    clearTimeout(deadline);
+    polling = false;
+    get('refresh').disabled = false;
+    renderHealth();
+  }
+}
+get('refresh').addEventListener('click',refresh);
+document.addEventListener('visibilitychange',() => { if (!document.hidden) refresh(); });
+setInterval(() => { if (!document.hidden) refresh(); },15000);
+setInterval(renderHealth,1000);
+refresh();
+</script>
+</body>
+</html>
