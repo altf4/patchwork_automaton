@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import random
+from functools import lru_cache
 
-from .tactical_card_roles import LANDS, choose_card, creature_names, mana_sources
+from .tactical_card_roles import LANDS, choose_card, creature_names, mana_sources, named_card, role_cards
+from .tactical_standard_pool import standard_combat_pool
 from .tactical_setup import (
     AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, _setup_attack, apply_action, open_game, opening_decks, setup_choice,
 )
@@ -14,6 +16,51 @@ FAMILIES = ('library_clock', 'hand_disruption', 'graveyard', 'bounce')
 
 def _pick(actions, *kinds):
     return next((a for k in kinds for a in actions if a['kind'] == k), None)
+
+
+@lru_cache(maxsize=1)
+def _clock_creatures():
+    # Combat damage must be able to compete with the upcoming draw steps.
+    # Once deployed, these creatures have only intrinsic combat abilities.
+    return tuple(c for c in standard_combat_pool() if c.passive
+                 and c.combat_profile in ('intrinsic', 'casting or hand ability')
+                 and 1 <= c.mana_value <= 4 and c.power >= 1 and 'defender' not in c.combat_keywords)
+
+
+def _clock_context(rng, hands, palettes, spell_name, seat, start):
+    spell = named_card(spell_name)
+    context = rng.choice(('opposing attacker', 'own attacker', 'both boards', 'competing draw spells'))
+    bodies = []
+    turns = spell.mana_value
+    if context == 'competing draw spells':
+        choices = [c for c in role_cards('draw') if c.name != spell_name and 2 <= c.mana_value <= 6
+                   and len(set(c.lands + spell.lands)) <= 2]
+        other = rng.choice(choices)
+        hands[seat].append(other.name)
+        turns = max(turns, other.mana_value)
+    else:
+        sides = (seat, 1-seat) if context == 'both boards' else (
+            seat if context == 'own attacker' else 1-seat,)
+        for side in sides:
+            candidates = [c for c in _clock_creatures() if c.name not in bodies
+                          and (side != seat or len(set(c.lands + spell.lands)) <= 2)]
+            body = rng.choice(candidates)
+            hands[side].append(body.name)
+            bodies.append(body.name)
+            turns = max(turns, body.mana_value + 1)
+        turns += rng.choice((0, 1, 2, 4))
+    for side, hand in enumerate(hands):
+        palettes[side] = mana_sources(hand, fallback=palettes[side][0])
+    target_turn = 2 * (turns - 1) + (1 if start == f'P{seat}' else 2)
+    sizes = []
+    for side in (0, 1):
+        first = start == f'P{side}'
+        draws = (target_turn + int(first)) // 2 - int(first)
+        # Sample around the draw-two/draw-three lethality boundary. Occasionally
+        # both libraries have enough time for combat or life loss to decide the line.
+        remaining = rng.choice((0, 1, 2, 2, 3, 3, 4, 5, 6))
+        sizes.append(max(8, 7 + draws + remaining))
+    return sizes, bodies, target_turn, context
 
 
 def _recipe(rng, family, seat, start):
@@ -65,6 +112,11 @@ def generate_zone_setup(runtime, seed, family):
     actor = f'P{seat}'
     start = rng.choice(('P0', 'P1'))
     hands, palettes, sizes, spell, bodies = _recipe(rng, family, seat, start)
+    target_turn = 0
+    context = None
+    # Keep one quarter of the original empty-board races, including their native shuffle.
+    if family == 'library_clock' and seed % 4:
+        sizes, bodies, target_turn, context = _clock_context(rng, hands, palettes, spell, seat, start)
     engine_seed = rng.getrandbits(64)
     setup = Setup(engine_seed, start, opening_decks(runtime, engine_seed, start, hands, palettes, size=sizes),
                   [], dict(family=family, source=spell, roles=sorted(sum(hands, []))))
@@ -94,13 +146,19 @@ def generate_zone_setup(runtime, seed, family):
                     move = min(lands, key=lambda a: owned.count(by_id[a['card']]['name']))
                 if move is None:
                     move = next((a for a in casts if by_id[a['card']]['name'] in bodies),None)
-            if is_own_main and raw['step'] == 'Main2' and raw['actor'] == actor and strategic:
+            if is_own_main and raw['step'] == 'Main2' and raw['actor'] == actor and strategic and raw['turn'] >= target_turn:
                 if family == 'library_clock':
+                    if context and (any(not any(o['name'] == name and o['zone'] == 'Battlefield' for o in by_id.values())
+                                        for name in bodies)
+                            or (context == 'competing draw spells' and len(casts) < 2)):
+                        raise SetupRejected('Library clock did not deploy the competing threat or draw options')
                     break
                 if not any(o['zone'] == 'Hand' and o['name'] in bodies for o in by_id.values()) and len(mine) >= 4:
                     move = strategic
             if raw['decision'] == 'pay_costs' and raw.get('payment_request'):
                 move = AUTO_PAY
+            if context and bodies and raw['decision'] == 'attackers':
+                move = _setup_attack(raw, actions, 1)
             if move is None:
                 other = 'P1' if here == 0 else 'P0'
                 move = next((a for a in actions if a['kind'] == 'ChooseTarget'
@@ -122,6 +180,8 @@ def generate_zone_setup(runtime, seed, family):
             if sizes[seat] != sizes[1-seat]:
                 structure = 'short-own-library' if sizes[seat] < sizes[1-seat] else 'short-opposing-library'
         setup.tags.update(structure=structure, libraries=sizes)
+        if context:
+            setup.tags['library_context'] = context
     return setup
 
 
