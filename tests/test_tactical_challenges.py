@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from patchwork_automaton.replay.tactical_challenges import (
-    balanced_corpus, flip_evidence, verify_challenge,
+    _candidate, balanced_corpus, flip_evidence, verify_challenge,
 )
 from patchwork_automaton.replay.tactical_setup import SetupRejected, generate_combat, replay_setup
 from patchwork_automaton.replay.tactical_solver import solve_combat
@@ -15,6 +15,23 @@ NATIVE = (RUNTIME / 'librustmage.so').exists()
 
 
 class ChallengeTests(unittest.TestCase):
+    @unittest.skipUnless(NATIVE, 'requires the pinned Direct runtime')
+    def test_equipment_admission_requires_the_complete_priority_menu(self):
+        def candidate(seed):
+            return _candidate(RUNTIME, 'equipment', seed, None, 'coverage',
+                              dict(training=1, validation=1, test=1), set(),
+                              dict(max_nodes=6000, horizon='return_attack'))
+
+        # Two real proposals require a land drop before the offered re-equip
+        # can be paid. A third grants a fully funded re-equip at the same prefix.
+        for seed in (17658939460690239108, 3439375531154067362):
+            with self.subTest(seed=seed), self.assertRaisesRegex(SetupRejected, 'complete strategic policy menu'):
+                candidate(seed)
+        row, = candidate(11791063018976959122)
+        first = row['solution']['labels'][0]
+        self.assertEqual(first['decision'], 'priority')
+        self.assertIn('AnnounceActivate', {a['kind'] for a in first['graded_actions']})
+
     def test_life_only_pair_requires_disjoint_legal_root_actions(self):
         a, b = {'kind': 'FinishAttackers'}, {'kind': 'Attack', 'card': 6}
         high = dict(players=[dict(life=16), dict(life=10)], revision=12, actor='P1', decision='attackers')
