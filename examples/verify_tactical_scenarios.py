@@ -50,7 +50,8 @@ def verify(manifest_path, runtime):
         raise ValueError('Dataset records checksum mismatch')
     if file_hash(manifest_path.parent / 'coverage.json') != manifest['coverage_sha256']:
         raise ValueError('Dataset coverage checksum mismatch')
-    validator = RecordValidator()
+    from patchwork_automaton.replay.tactical_holdout import holdout_from_manifest
+    validator = RecordValidator(holdout_from_manifest(manifest))
     with records_path.open() as stream:
         for index, line in enumerate(stream, start=1):
             record = json.loads(line)

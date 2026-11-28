@@ -1,22 +1,41 @@
 """Native target, mode and sacrifice choices, graded through stack resolution."""
+from functools import lru_cache
 import random
+import re
 
-from .tactical_setup import AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, _CREATURES_BY_LAND, _setup_attack, apply_action, open_game, opening_decks
-from .tactical_spells import _choose, _moves, _target_card, board, solve_spell
+from .tactical_setup import AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, _setup_attack, apply_action, open_game, opening_decks, setup_choice
+from .tactical_card_roles import LANDS, choose_card, creature_names, mana_sources, named_card, role_cards
+from .tactical_standard_pool import standard_combat_pool
+from .tactical_spells import legacy_menu, _choose, _moves, _target_card, board, solve_spell
 
 
 FAMILIES = ('anthem', 'sacrifice', 'modes', 'second_spell')
-_ANTHEMS = {
-    'Anthem of Champions': ('Forest', 'Plains'),
-    "Warleader's Call": ('Plains', 'Mountain'),
-    'Empyrean Eagle': ('Island', 'Plains'),
-}
-_SACRIFICE = {
-    'Reckless Lackey': 'Mountain',
-    'Fanatical Firebrand': 'Mountain',
-    'Living Lectern': 'Island',
-    'Illvoi Galeblade': 'Island',
-}
+@lru_cache(maxsize=None)
+def _role_names(role):
+    return frozenset(c.name for c in role_cards(role))
+
+
+def _bodies(rng, lands, count, *, max_cost=5):
+    pool = sorted({name for land in lands for name in creature_names(land, max_cost=max_cost)})
+    return rng.sample(pool, count)
+
+
+@lru_cache(maxsize=None)
+def _choices(role):
+    if role == 'modal':
+        return tuple(c for c in role_cards(role) if c.mana_value <= 5 and 'Choose one' in c.oracle_text
+                     and re.search(r'• [^\n]*(?:target creature|target artifact|target enchantment)', c.oracle_text.lower()))
+    if role == 'sacrifice':
+        return tuple(c for c in role_cards('self_sacrifice') if c.mana_value <= 5 and any(
+            'sacrifice' in line and ':' in line and 'only as a sorcery' not in line
+            and re.search(r'draw|deal|gain|put a|create|return', line.split(':', 1)[-1])
+            for line in c.oracle_text.lower().splitlines()))
+    if role == 'end_step_trick':
+        return tuple(c for c in role_cards('trick') if c.mana_value <= 3 and 'until end of turn' in c.oracle_text
+                     and 'target creature' in c.oracle_text.lower() and 'choose ' not in c.oracle_text.lower())
+    if role == 'payoff':
+        return tuple(c for c in role_cards('second_spell') if 'Creature' in c.type_line and c.mana_value <= 6)
+    raise ValueError(role)
 
 
 def generate_exchange(runtime, seed, family):
@@ -31,48 +50,48 @@ def generate_exchange(runtime, seed, family):
     permanents = [[], []]
     lands = [[], []]
     if family == 'sacrifice':
-        outlet = rng.choice(tuple(_SACRIFICE))
-        color = _SACRIFICE[outlet]
-        lands[side] = [color]
-        permanents[side] = [outlet, rng.choice(_CREATURES_BY_LAND[color])]
-        lands[other] = [rng.choice(('Swamp', 'Plains'))]
-        permanents[other] = rng.sample(_CREATURES_BY_LAND[lands[other][0]], k=rng.randint(0, 2))
-        spell = ('Murder' if lands[other] == ['Swamp'] else rng.choice(('Angelic Edict', 'Swords to Plowshares')))
+        outlet = rng.choice(_choices('sacrifice'))
+        color = rng.choice(outlet.lands or LANDS)
+        permanents[side] = [outlet.name, *_bodies(rng, (color,), 1)]
+        removal = choose_card(rng, 'removal', max_cost=5)
+        defense_color = rng.choice(removal.lands or LANDS)
+        permanents[other] = _bodies(rng, (defense_color,), rng.randint(0, 2))
+        spell = removal.name
         target_name = rng.choice(permanents[side])
         caster = other
     else:
         caster = side
-        use_anthem = family == 'anthem' or rng.choice((True, False))
-        if use_anthem:
-            anthem = rng.choice(tuple(_ANTHEMS))
-            lands[other] = list(_ANTHEMS[anthem])
-            permanents[other].append(anthem)
-            for _ in range(rng.randint(1, 3)):
-                color = rng.choice(lands[other])
-                permanents[other].append(rng.choice(_CREATURES_BY_LAND[color]))
-            if family == 'modes':
-                # This modal spell has both a flyer and an enchantment target.
-                if anthem == 'Empyrean Eagle':
-                    permanents[other].append('Anthem of Champions')
-                    lands[other].append('Forest')
-                elif not any(c in ("Healer's Hawk", 'Leonin Skyhunter') for c in permanents[other]):
-                    permanents[other].append("Healer's Hawk")
-                lands[side], spell = ['Forest'], 'Pawpatch Formation'
-            else:
-                lands[side] = ['Plains']
-                spell = rng.choice(('Get Lost', 'Stroke of Midnight'))
+        anthem = choose_card(rng, 'anthem', max_cost=6)
+        color = rng.choice(anthem.lands or LANDS)
+        if family == 'anthem':
+            permanents[other] = [anthem.name, *_bodies(rng, (color,), rng.randint(1, 3))]
+            # Match the removal's legal type to the permanent that boosts the team.
+            legal_types = [kind.lower() for kind in ('Creature', 'Enchantment', 'Artifact') if kind in anthem.type_line]
+            removals = [c for c in role_cards('removal') if c.mana_value <= 6 and (
+                'nonland permanent' in c.oracle_text.lower() or
+                any(kind in c.oracle_text.lower() for kind in legal_types))]
+            spell = rng.choice(removals).name
         else:
-            spell = 'Abrade'
-            lands[side] = ['Mountain']
-            color = rng.choice(tuple(_CREATURES_BY_LAND))
-            lands[other] = [color]
-            permanents[other] = [rng.choice(_CREATURES_BY_LAND[color]),
-                                 rng.choice(('Gleaming Barrier', 'Walking Sarcophagus', 'Iron Giant'))]
+            spell = rng.choice(_choices('modal')).name
+            # Offer both a creature and another permanent the spell can affect.
+            permanents[other] = [anthem.name, *_bodies(rng, (color,), rng.randint(1, 2))]
+            if 'target artifact' in named_card(spell).oracle_text.lower():
+                artifacts = [c for c in standard_combat_pool() if c.passive and 'Artifact' in c.type_line
+                             and c.mana_value <= 5]
+                permanents[other].append(rng.choice(artifacts).name)
+            elif 'flying' in named_card(spell).oracle_text.lower():
+                permanents[other].append(rng.choice(creature_names(max_cost=4, require=('flying',))))
+    # All colors come from the cards chosen for their tactical roles.
     hands = [list(cards) for cards in permanents]
     hands[caster].append(spell)
+    lands = [mana_sources(hand, fallback=rng.choice(LANDS)) for hand in hands]
     start = rng.choice(('P0', 'P1'))
     setup = Setup(seed, start, opening_decks(runtime, seed, start, hands, lands), [],
                   dict(family=family, roles=hands, spell=spell))
+    if family == 'sacrifice':
+        setup.tags['outlet'] = outlet.name
+    elif family == 'anthem':
+        setup.tags['team_bonus'] = anthem.name
     window = rng.choice(('Main1', 'Main2'))
     announced = False
     with open_game(runtime, setup) as (game, raw):
@@ -84,7 +103,10 @@ def generate_exchange(runtime, seed, family):
             decision = raw['decision']
             objects = {o['id']: o for o in raw['objects']}
             if announced:
-                if family == 'anthem' and decision == 'targets' and len(opts) > 2:
+                if family == 'anthem' and decision == 'targets':
+                    targets = {objects[card]['name'] for a in opts if (card := _target_card(a)) in objects}
+                    if anthem.name not in targets or not (targets - {anthem.name}):
+                        raise SetupRejected('Boosting permanent and alternative must both be legal targets')
                     return setup
                 if family == 'modes' and any('Mode' in a['kind'] for a in opts):
                     return setup
@@ -110,10 +132,14 @@ def generate_exchange(runtime, seed, family):
             elif decision == 'targets' and family == 'sacrifice' and announced:
                 ids = {o['id'] for o in board(raw, responder) if o['name'] == target_name}
                 move = next((a for a in opts if _target_card(a) in ids), None)
+                if move is None:
+                    raise SetupRejected('The removal cannot target the intended permanent')
             elif decision == 'discard':
                 move = next((a for a in opts if a['kind'] == 'Discard' and objects[a['card']]['name'] in BASIC_LANDS), None)
             else:
-                move = _choose(opts, 'Keep', 'FinishOpeningHand', 'FinishAttackers', 'FinishBlockers', 'Pass')
+                move = _choose(opts, 'Keep', 'FinishOpeningHand', 'FinishAttackers', 'FinishBlockers', 'Pass',
+                               'FinishTargets', 'ChooseTarget', 'PutTrigger', 'FinishQueue', 'ScryTop', 'FinishScry')
+            move = move or setup_choice(raw)
             if move is None:
                 raise SetupRejected(f'Unsupported {family} setup decision {decision}')
             setup.actions.append(move)
@@ -121,40 +147,27 @@ def generate_exchange(runtime, seed, family):
     raise SetupRejected(f'Could not reach the {family} decision')
 
 
-_SECOND_PAYOFFS = {
-    'Devoted Duelist': ('Mountain',), 'Hearthborn Battler': ('Mountain',),
-    'Cori Mountain Stalwart': ('Mountain', 'Plains'), 'Sunstar Lightsmith': ('Plains',),
-    'Illvoi Operative': ('Island',), 'Razzle-Dazzler': ('Island',),
-    'Wingblade Disciple': ('Island',),
-}
-_END_STEP_TRICKS = {
-    'Mountain': ('Sure Strike', 'Bulk Up'),
-    'Forest': ('Giant Growth', 'Titanic Growth', 'Blossoming Defense'),
-    'Island': ('Jump', 'Shore Up', 'Dive Down'),
-}
-
-
 def _second_spell(runtime, seed):
     rng = random.Random(seed)
     side = rng.randrange(2)
     other = 1 - side
     actor = f'P{side}'
-    payoff = rng.choice(tuple(_SECOND_PAYOFFS))
-    trick_color = rng.choice(tuple(_END_STEP_TRICKS))
-    colors = list(dict.fromkeys((*_SECOND_PAYOFFS[payoff], trick_color)))
+    payoff = rng.choice(_choices('payoff')).name
+    trick = rng.choice(_choices('end_step_trick'))
+    colors = mana_sources([payoff, trick.name], fallback=rng.choice(LANDS))
     payoffs = [payoff]
-    alternatives = [name for name, sources in _SECOND_PAYOFFS.items()
-                    if name != payoff and set(sources) <= set(colors)]
+    alternatives = [c.name for c in _choices('payoff') if c.name != payoff and set(c.lands) <= set(colors)]
     if alternatives and rng.randrange(5) == 0:
         payoffs.append(rng.choice(alternatives))
-    tricks = rng.sample(_END_STEP_TRICKS[trick_color], k=1 + int(rng.randrange(4) == 0))
+    tricks = [trick.name]
+    extras = [c.name for c in _choices('end_step_trick') if c.name != trick.name and set(c.lands) <= set(colors)]
+    if extras and rng.randrange(4) == 0:
+        tricks.append(rng.choice(extras))
     prior_casts = rng.choice((0, 0, 1, 1, 1, 2))
-    body_pool = [c for land in colors for c in _CREATURES_BY_LAND[land]]
-    n_bodies = min(len(body_pool), max(prior_casts, rng.choice((1, 1, 2, 3))))
-    bodies = rng.sample(body_pool, k=n_bodies)
-    early, later = bodies[:n_bodies - prior_casts], bodies[n_bodies - prior_casts:]
-    enemy_land = rng.choice(tuple(_CREATURES_BY_LAND))
-    enemies = rng.sample(_CREATURES_BY_LAND[enemy_land], k=rng.choice((0, 1, 1, 2)))
+    bodies = _bodies(rng, colors, max(prior_casts, rng.choice((1, 1, 2, 3))), max_cost=3)
+    early, later = bodies[:len(bodies) - prior_casts], bodies[len(bodies) - prior_casts:]
+    enemy_land = rng.choice(LANDS)
+    enemies = _bodies(rng, (enemy_land,), rng.choice((0, 1, 1, 2)), max_cost=4)
     hands, lands = [[], []], [[], []]
     hands[side], lands[side] = [*payoffs, *bodies, *tricks], colors
     hands[other], lands[other] = enemies, [enemy_land]
@@ -205,6 +218,7 @@ def _second_spell(runtime, seed):
                 move = next((a for a in opts if _target_card(a) in own), None)
             move = move or _choose(opts, 'Keep', 'FinishOpeningHand', 'FinishAttackers', 'FinishBlockers',
                                    'FinishTargets', 'ChooseTarget', 'PutTrigger', 'ChooseTrigger', 'OrderTrigger', 'FinishQueue')
+            move = move or setup_choice(raw)
             if move is None:
                 raise SetupRejected(f'Unsupported second-spell setup stage {raw["decision"]}')
             raw = apply_action(game, raw, move)
@@ -237,7 +251,7 @@ def solve_exchange(family, game, raw, *, max_nodes=6000, select_action=None):
         return view['decision'] == 'priority' and not view['stack'] and not view.get('resolving')
 
     def moves(view, extra):
-        if family == 'sacrifice' and view['decision'] == 'priority':
+        if legacy_menu() and family == 'sacrifice' and view['decision'] == 'priority':
             # Lackey creates a Treasure as its last effect. The only remaining
             # friendly hand cards are basics and the outlet is in the graveyard.
             # Floating mana cannot change the resolution of the pending removal.
@@ -258,7 +272,7 @@ def solve_exchange(family, game, raw, *, max_nodes=6000, select_action=None):
                                     if family == 'second_spell' else
                                     'resolve stack, maximize surviving creature stat differential, hand differential, then life differential'))
     if result['status'] == 'verified' and family == 'anthem':
-        anthem_ids = {o['id'] for o in raw['objects'] if o['name'] in _ANTHEMS}
+        anthem_ids = {o['id'] for o in raw['objects'] if o['name'] in _role_names('anthem')}
         result['categories'] = sorted({'remove_anthem' if _target_card(a) in anthem_ids else 'remove_other'
                                        for a in result['accepted_actions']})
     elif result['status'] == 'verified' and family == 'modes':

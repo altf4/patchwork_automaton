@@ -8,7 +8,11 @@ from pathlib import Path
 import random
 from tempfile import TemporaryDirectory
 
+from .tactical_card_roles import named_card
+from .tactical_combat_roles import MATCHUPS
+from .tactical_standard_pool import standard_pool_provenance, standard_role_cards
 from .tactical_coverage import DiversityAudit
+from .tactical_holdout import card_holdout
 from .tactical_turn_choices import FAMILIES as TURN_FAMILIES, generate_turn_choice, solve_turn_choice
 from .tactical_stack_choices import FAMILIES as STACK_CHOICE_FAMILIES, generate_stack_choice, solve_stack_choice
 from .tactical_commitment import FAMILIES as COMMITMENT_FAMILIES, generate_commitment, solve_commitment
@@ -22,7 +26,7 @@ from .tactical_resources import FAMILIES as RESOURCE_FAMILIES, generate_resource
 from .tactical_protection import generate_protection, solve_protection
 from .tactical_setup import SetupRejected, generate_combat, replay_setup
 from .tactical_solver import solve_combat
-from .tactical_spells import FAMILIES as SPELL_FAMILIES, generate_spell_setup, solve_spell
+from .tactical_spells import FAMILIES as SPELL_FAMILIES, MENU_VERSION, generate_spell_setup, menu_version, solve_spell
 
 VERSION = 1
 FAMILIES = (
@@ -201,6 +205,70 @@ def classify_variant(variant, base_view, view, base_solution, solution):
     return 'flip'
 
 
+def pin_card_pool(setup, runtime):
+    standard_role_cards(runtime)
+    validate_pool_cards(setup)
+    setup.tags['card_pool_sha256'] = standard_pool_provenance()['pool_sha256']
+    setup.tags['tactical_menu_version'] = MENU_VERSION
+
+
+def validate_pool_cards(setup):
+    for name in {n for deck in setup.decks for n in deck}:
+        try:
+            named_card(name)
+        except KeyError as exc:
+            raise SetupRejected(f'Card outside pinned RustMage Standard catalogue: {name}') from exc
+
+
+def parent_id(family, seed, decision, setup):
+    key = [VERSION, family, seed, decision]
+    if 'card_pool_sha256' in setup.tags:
+        key.extend([setup.tags['card_pool_sha256'], setup.tags.get('combat_matchup'), setup.tags.get('challenge')])
+    if 'tactical_menu_version' in setup.tags:
+        key.append(setup.tags['tactical_menu_version'])
+    return digest(key)
+
+
+def decision_card_roles(raw, setup):
+    """Measure which cards actually provide the choice, separately from board filler."""
+    roles = defaultdict(set)
+    objects = {obj['id']: obj for obj in raw['objects']}
+    for action in raw['actions']:
+        kind = action['kind']
+        if kind in ('AnnounceCast', 'AnnounceActivate', 'Activate', 'AnnounceExile', 'PlayLand', 'Bottom', 'Attack', 'AttackPlaneswalker', 'Block'):
+            obj = objects.get(action.get('card', action.get('blocker')))
+            if obj:
+                roles[kind].add(obj['name'])
+        if kind == 'ChooseTarget':
+            target = action.get('target', {})
+            for field in ('Card', 'Permanent', 'Creature', 'Planeswalker'):
+                obj = objects.get(target.get(field))
+                if obj:
+                    roles['legal target'].add(obj['name'])
+        if kind == 'Block' and (attacker := objects.get(action.get('attacker'))):
+            roles['attacker to block'].add(attacker['name'])
+    for label in ('announcing', 'resolving', 'stack', 'waiting_triggers'):
+        entries = raw.get(label)
+        if entries is None:
+            continue
+        for entry in entries if isinstance(entries, list) else [entries]:
+            name = (entry.get('source') or {}).get('card')
+            if isinstance(name, str):
+                role = 'waiting trigger source' if label == 'waiting_triggers' else 'source on stack'
+                roles[role].add(name)
+    # Named strategic roles explicitly chosen by the generator can be absent
+    # from the immediate action (e.g. a visible payoff for a second spell).
+    for key in ('source', 'producer', 'public_payoff', 'payoff', 'permanent', 'equipment', 'spell',
+                'resource', 'exiled', 'outlet', 'selection_source', 'interaction', 'landfall_payoff',
+                'mana_creature', 'development_payoff', 'tapped_land', 'team_bonus', 'protection_threat'):
+        name = setup.tags.get(key)
+        if isinstance(name, str):
+            roles[key].add(name)
+    if raw['decision'] in ('mulligan', 'bottom'):
+        roles['opening hand'].update(o['name'] for o in objects.values() if o['zone'] == 'Hand' and o['owner'] == raw['actor'])
+    return {key: sorted(names) for key, names in sorted(roles.items()) if names}
+
+
 def describe_position(raw, setup):
     """Group tactical structures independently of concrete role-card identities."""
     actor = raw['actor']
@@ -238,7 +306,14 @@ def describe_position(raw, setup):
         mana = sorted((o['name'] in basics, o['tapped']) for o in visible
                       if o['controller'] == actor and o['zone'] == 'Battlefield' and o['kinds'] & 2)
         structure.extend([hand, mana])
-    return dict(shape=shape, structure_group=digest(structure), card_group=digest(role_cards), roles=role_cards)
+    info = dict(shape=shape, structure_group=digest(structure), card_group=digest(role_cards), roles=role_cards)
+    if 'card_pool_sha256' in setup.tags:
+        info['decision_card_roles'] = decision_card_roles(raw, setup)
+    if family == 'combat' and 'card_pool_sha256' in setup.tags:
+        cards = [named_card(o['name']) for o in creatures if not o.get('token')]
+        info['combat_creatures'] = [dict(name=c.name, power=c.power, toughness=c.toughness,
+                                         abilities=sorted(c.combat_keywords)) for c in cards]
+    return info
 
 
 def partition_and_axis(structure_group, card_group):
@@ -262,14 +337,23 @@ def partition_for(structure_group, card_group):
     return partition_and_axis(structure_group, card_group)[0]
 
 
+def position_partition(meta, holdout=None):
+    part, axis = partition_and_axis(meta['structure_group'], meta['card_group'])
+    if holdout is None:
+        return part, axis
+    return holdout.combine(part, axis, meta['roles'])
+
+
 class RecordValidator:
     """Recompute native identity, holdout membership and relationships at admission."""
 
-    def __init__(self):
+    def __init__(self, holdout=None):
+        self.holdout = holdout
         self.parents = {}
         self.signatures = {}
         self.variants = set()
         self.counts = Counter()
+        self.pool_hashes = set()
         self.base = None
 
     def check(self, record, setup, raw, solution):
@@ -277,11 +361,19 @@ class RecordValidator:
         variant = record['variant']
         decision = raw['decision'] if family == 'combat' else None
         if (family != setup.tags['family'] or
-                parent != digest([VERSION, family, record['generator_seed'], decision])):
+                parent != parent_id(family, record['generator_seed'], decision, setup)):
             raise ValueError('Native setup, generator seed, family or parent differs')
+        self.pool_hashes.add(setup.tags.get('card_pool_sha256'))
+        if 'card_pool_sha256' in setup.tags:
+            if setup.tags['card_pool_sha256'] != standard_pool_provenance()['pool_sha256']:
+                raise ValueError('Tactical Standard catalogue differs')
+            validate_pool_cards(setup)
         meta = describe_position(raw, setup)
-        if (canonical(meta) != canonical(record['diversity']) or part not in PARTITIONS or
-                partition_for(meta['structure_group'], meta['card_group']) != part):
+        expected_part, axis = position_partition(meta, self.holdout)
+        if ((self.holdout is not None and record.get('holdout_axis') != axis)
+                or (self.holdout is None and 'holdout_axis' in record)):
+            raise ValueError('Card identity holdout axis differs from the verified native position')
+        if canonical(meta) != canonical(record['diversity']) or part not in PARTITIONS or expected_part != part:
             raise ValueError('Replay disagrees with diversity or held-out partition assignment')
         sig = position_signature(raw)
         if sig != record['position_signature'] or self.signatures.setdefault(sig, parent) != parent:
@@ -301,12 +393,27 @@ class RecordValidator:
         self.counts[family] += 1
 
     def check_size(self, manifest):
+        if manifest.get('card_identity_holdout') != (self.holdout.receipt if self.holdout else None):
+            raise ValueError('Card identity holdout receipt differs from verified records')
+        pool = manifest.get('card_pool')
+        if ((pool is not None and pool != standard_pool_provenance()) or
+                self.pool_hashes != {pool['pool_sha256'] if pool else None}):
+            raise ValueError('Manifest and generated positions use different card pools')
+        if pool and any(manifest['runtime'][key] != pool[key] for key in ('revision', 'catalogue_sha256')):
+            raise ValueError('Tactical Standard snapshot and replay runtime do not match')
         if (not self.counts or len(self.parents) != manifest['independent_parents'] or
                 sum(self.counts.values()) != manifest['records']):
             raise ValueError('Dataset size differs from manifest')
 
 
 def grade(family, game, raw, *, max_nodes, horizon, select_action=None, setup=None, runtime=None):
+    version = setup.tags.get('tactical_menu_version', 1) if setup is not None else MENU_VERSION
+    with menu_version(version):
+        return _grade(family, game, raw, max_nodes=max_nodes, horizon=horizon,
+                      select_action=select_action, setup=setup, runtime=runtime)
+
+
+def _grade(family, game, raw, *, max_nodes, horizon, select_action, setup, runtime):
     options = dict(max_nodes=max_nodes)
     if select_action is not None:
         options['select_action'] = select_action
@@ -341,7 +448,7 @@ def grade(family, game, raw, *, max_nodes, horizon, select_action=None, setup=No
     raise ValueError(f'Unknown family {family}')
 
 
-def build_setup(runtime, seed, family, decision, variant):
+def build_setup(runtime, seed, family, decision, variant, combat_matchup=None):
     if family in TURN_FAMILIES:
         return generate_turn_choice(runtime, seed, family)
     if family in STACK_CHOICE_FAMILIES:
@@ -359,7 +466,7 @@ def build_setup(runtime, seed, family, decision, variant):
     if family in ZONE_FAMILIES:
         return generate_zone_setup(runtime, seed, family)
     if family == 'combat':
-        return generate_combat(runtime, seed, decision=decision, variant=variant)
+        return generate_combat(runtime, seed, decision=decision, variant=variant, matchup=combat_matchup)
     if family in PLANNING_FAMILIES:
         return generate_planning(runtime, seed, family)
     if family in RESOURCE_FAMILIES:
@@ -370,10 +477,13 @@ def build_setup(runtime, seed, family, decision, variant):
 
 
 def generate_dataset(runtime, output, *, family='combat', seed=42, count=100, max_nodes=6000,
-                     horizon='return_attack', variants=(), partition='all', max_attempts=None):
+                     horizon='return_attack', variants=(), partition='all', max_attempts=None, combat_matchup=None,
+                     holdout_card_seed=None):
     """Publish a complete collection atomically at a fresh destination."""
     if family not in (*FAMILIES, 'all') or partition not in (*PARTITIONS, 'all'):
         raise ValueError('Unknown family or partition')
+    if combat_matchup is not None and (family != 'combat' or combat_matchup not in MATCHUPS):
+        raise ValueError('Choose a supported matchup with the combat family')
     if count < 1 or max_nodes < 1 or (max_attempts is not None and max_attempts < 1):
         raise ValueError('Counts and search budget must be positive')
     if horizon not in ('return_attack','current_combat'):
@@ -390,6 +500,8 @@ def generate_dataset(runtime, output, *, family='combat', seed=42, count=100, ma
     stages, reasons, parts, cells, shapes, cards = (Counter() for _ in range(6))
     training_cells = Counter()
     audit = DiversityAudit()
+    holdout = card_holdout(holdout_card_seed)
+    holdout_axes = Counter()
     signatures = {}
     parent_counts = defaultdict(int)
     records = 0
@@ -410,17 +522,18 @@ def generate_dataset(runtime, output, *, family='combat', seed=42, count=100, ma
                 name = next_seed.choice(pool)
                 native_seed = next_seed.getrandbits(64)
                 decision = next_seed.choice(('attackers','blockers')) if name == 'combat' else None
-                parent = digest([VERSION, name, native_seed, decision])
                 stages[name + '/proposed'] += 1
                 partition_name = None
                 base_view = base_solution = None
                 for variant in ('base', *(variants if name in ('combat', *SPELL_FAMILIES) else ())):
                     try:
-                        setup = build_setup(runtime, native_seed, name, decision, variant)
+                        setup = build_setup(runtime, native_seed, name, decision, variant, combat_matchup)
+                        pin_card_pool(setup, runtime)
+                        parent = parent_id(name, native_seed, decision, setup)
                         with replay_setup(runtime, setup) as (game, raw):
                             meta = describe_position(raw, setup)
                             sig = position_signature(raw)
-                            candidate_partition = partition_for(meta['structure_group'], meta['card_group'])
+                            candidate_partition, axis = position_partition(meta, holdout)
                             if variant == 'base':
                                 stages[name + '/reached'] += 1
                                 shapes[f"{name}/{meta['shape']}/reached"] += 1
@@ -452,6 +565,11 @@ def generate_dataset(runtime, output, *, family='combat', seed=42, count=100, ma
                             if freq > average and random.Random(parent).random() > (average + 1) / (freq + 1):
                                 reasons[name + '/base/coverage sampling'] += 1
                                 break
+                        if partition_name == 'training' and attempt % 4:
+                            chance = audit.training_acceptance(name, meta['decision_card_roles'])
+                            if random.Random('cards-' + parent).random() > chance:
+                                reasons[name + '/base/card prevalence sampling'] += 1
+                                break
                         if partition_name == 'training':
                             training_cells.update(cells_here)
                         cells.update(cells_here)
@@ -473,6 +591,10 @@ def generate_dataset(runtime, output, *, family='combat', seed=42, count=100, ma
                     row = dict(family=name, parent_id=parent, generator_seed=native_seed,
                                variant=variant, pair_kind=pair_kind, partition=partition_name,
                                position_signature=sig, diversity=meta, setup=setup.to_dict(), solution=solution)
+                    if holdout is not None:
+                        row['holdout_axis'] = axis
+                        if variant == 'base':
+                            holdout_axes[f'{partition_name}/{axis}'] += 1
                     audit.add(row)
                     writer.write(canonical(row) + '\n')
                     records += 1
@@ -481,11 +603,16 @@ def generate_dataset(runtime, output, *, family='combat', seed=42, count=100, ma
         coverage = dict(stages=stages, rejection_reasons=reasons, independent_parents_by_partition=parts,
                         strategic_answer_by_structure=cells, training_answer_by_structure=training_cells,
                         structure_counts=shapes, card_parent_counts=cards, diversity=audit.report())
+        if holdout is not None:
+            coverage['parents_by_holdout_axis'] = holdout_axes
         (stage / 'coverage.json').write_text(json.dumps(coverage, indent=2, sort_keys=True) + '\n')
         manifest = dict(version=VERSION, runtime=runtime_info, seed=seed, family=family, independent_parents=parents,
                         records=records, records_file='puzzles.jsonl', records_sha256=file_hash(stage/'puzzles.jsonl'),
                         coverage_sha256=file_hash(stage/'coverage.json'), solver=dict(max_nodes=max_nodes,horizon=horizon),
-                        variants=list(variants), partition=partition)
+                        variants=list(variants), partition=partition, combat_matchup=combat_matchup,
+                        card_pool=standard_pool_provenance())
+        if holdout is not None:
+            manifest['card_identity_holdout'] = holdout.receipt
         (stage / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
         # mkdir is an exclusive claim even when two generators finish concurrently.
         output.mkdir()

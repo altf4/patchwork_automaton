@@ -25,10 +25,10 @@ class TacticalSetupTests(unittest.TestCase):
                 self.assertCountEqual([card for card in decks[i] if card not in BASIC_LANDS], hand)
 
     def test_replay_keeps_the_private_menu_and_both_siblings(self):
-        generated = generate_combat(RUNTIME, 3)
+        generated = generate_combat(RUNTIME, 1)
         restored = Setup.from_dict(generated.to_dict())
-        swap = generate_combat(RUNTIME, 3, variant='seat_swap')
-        pressure = generate_combat(RUNTIME, 3, variant='pressure')
+        swap = generate_combat(RUNTIME, 1, variant='seat_swap')
+        pressure = generate_combat(RUNTIME, 1, variant='pressure')
         with replay_setup(RUNTIME, generated) as (_, original):
             for setup in (restored, pressure, swap):
                 with replay_setup(RUNTIME, setup) as (game, raw):

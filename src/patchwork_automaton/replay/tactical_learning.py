@@ -240,7 +240,7 @@ def score_groups(rows, field):
             for key, group in sorted(groups.items())}
 
 
-def summarize(scores):
+def summarize(scores, *, individual_card_holdout=False):
     groups = defaultdict(list)
     for row in scores:
         groups[(row['partition'], row['family'])].append(row)
@@ -248,7 +248,11 @@ def summarize(scores):
     for (part, family), rows in groups.items():
         weights = [m['weight'] for m in rows]
         axis_scores = score_groups(rows, 'holdout_axis')
-        for axis in (('neither',) if part == 'training' else ('structure_only', 'card_combination_only', 'both')):
+        axes = ('neither',) if part == 'training' else ('structure_only', 'card_combination_only', 'both')
+        if individual_card_holdout and part != 'training':
+            from .tactical_holdout import IDENTITY_AXES
+            axes += IDENTITY_AXES
+        for axis in axes:
             axis_scores.setdefault(axis, dict(independent_parents=0, informative_prefixes=0, accepted_probability=None))
         roots = defaultdict(dict)
         for m in rows:
@@ -288,12 +292,14 @@ def load_actor(checkpoint, expected_sha256, runtime, *, verify_encoder=False):
 
 def prepare(manifest_path, checkpoint, output, runtime, policy_sha, *, score_partitions=('validation',),
             temperature=.5, verify_encoder=False):
-    from .tactical_dataset import VERSION as GENERATOR_VERSION, RecordValidator, partition_and_axis, runtime_fingerprint
+    from .tactical_dataset import VERSION as GENERATOR_VERSION, RecordValidator, position_partition, runtime_fingerprint
+    from .tactical_holdout import holdout_from_manifest
     if manifest_path.is_dir():
         manifest_path = manifest_path / 'manifest.json'
     if not np.isfinite(temperature) or temperature <= 0 or set(score_partitions) - set(PARTITIONS):
         raise ValueError('Invalid scoring temperature or partitions')
     manifest = json.loads(manifest_path.read_bytes())
+    holdout = holdout_from_manifest(manifest)
     if manifest['version'] != GENERATOR_VERSION or digest(manifest_path.parent / 'coverage.json') != manifest['coverage_sha256']:
         raise ValueError('Unsupported generator version or coverage checksum mismatch')
     source = (manifest_path.parent / manifest['records_file']).resolve(strict=True)
@@ -316,7 +322,7 @@ def prepare(manifest_path, checkpoint, output, runtime, policy_sha, *, score_par
         scores, shards, observable = [], [], {}
         pending = {p: [] for p in PARTITIONS}
         indifferent = Counter()
-        validator = RecordValidator()
+        validator = RecordValidator(holdout)
         with source.open('rb') as puzzles, (root / 'scores.jsonl').open('w') as stream:
             def flush(part):
                 rows = pending[part]
@@ -337,7 +343,7 @@ def prepare(manifest_path, checkpoint, output, runtime, policy_sha, *, score_par
                     puzzle = json.loads(puzzles.readline())
                     if puzzle['variant'] == 'base':
                         meta = puzzle['diversity']
-                        _, parent_axis = partition_and_axis(meta['structure_group'], meta['card_group'])
+                        _, parent_axis = position_partition(meta, holdout)
                     if parent_axis is None:
                         raise ValueError('Expected a base parent with a valid partition reservation')
                     for atom, metadata in labeled_rows(encoder, runtime, puzzle, manifest['solver'], validator):
@@ -368,7 +374,9 @@ def prepare(manifest_path, checkpoint, output, runtime, policy_sha, *, score_par
                       distinct_encoded_decisions=len(observable),
                       score_temperature=temperature, scored_partitions=list(score_partitions),
                       score_scope='Parent-weighted verified witness decisions, summing complete accepted decoder paths for X',
-                      scores=summarize(scores))
+                      scores=summarize(scores, individual_card_holdout=holdout is not None))
+        if holdout is not None:
+            result['card_identity_holdout'] = holdout.receipt
         atomic_json(root / 'dataset.json', result)
         root.rename(output)
     return result

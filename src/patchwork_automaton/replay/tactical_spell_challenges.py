@@ -1,31 +1,13 @@
 """Reach paired spell prompts by changing one point of prior combat damage."""
 import random
 
-from .tactical_setup import AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, apply_action, open_game, opening_decks
+from .tactical_card_roles import LANDS, mana_sources
+from .tactical_spell_roles import burn_amount, pump_amount, spell_bodies, spell_candidates
+from .tactical_setup import AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, apply_action, open_game, opening_decks, setup_choice
 from .tactical_spells import _choose, _target_card, board
 
 
 FAMILIES = ('stack', 'removal', 'timing')
-
-# These roles have no activated, triggered, lifelink, or double-strike ability.
-# The stack exercise uses threats which all three damage spells can kill.
-_SMALL = (
-    ('Goblin Piker', 'Mountain'), ('Swab Goblin', 'Mountain'),
-    ('Savannah Lions', 'Plains'), ('Leonin Skyhunter', 'Plains'),
-    ('Grizzly Bears', 'Forest'), ('Bear Cub', 'Forest'),
-)
-_LARGE = (
-    ('Hill Giant', 'Mountain'), ('Skyraker Giant', 'Mountain'),
-    ('Magnigoth Sentry', 'Forest'), ('Colossadactyl', 'Forest'),
-    ('Highborn Vampire', 'Swamp'), ('Daring Thunder-Thief', 'Island'),
-)
-_UNIT = (('Ankle Biter', 'Forest'), ('Squirrelanoids', 'Swamp'), ('Dragon Sniper', 'Forest'))
-_TWO = tuple(role for role in _SMALL if role[0] != 'Leonin Skyhunter')
-_PUMPS = (('Giant Growth', 'Forest', 3), ('Titanic Growth', 'Forest', 4),
-          ('Sure Strike', 'Mountain', 3), ('Adamant Will', 'Plains', 2))
-_BURN = (('Shock', 'Mountain', 2), ('Lightning Strike', 'Mountain', 3), ('Lightning Bolt', 'Mountain', 3))
-_REMOVAL = ('Get Lost', 'Stroke of Midnight', 'Swords to Plowshares')
-
 
 def generate_spell_challenge(runtime, seed, family, variant):
     if family not in FAMILIES or variant not in ('base', 'pressure'):
@@ -35,44 +17,37 @@ def generate_spell_challenge(runtime, seed, family, variant):
     defending = 1 - attacking
     offense, defense = f'P{attacking}', f'P{defending}'
     start = rng.choice((offense, defense))
-    threat, color = rng.choice(_SMALL if family == 'stack' else _SMALL + _LARGE)
-    bodies, spells, colors = [[], []], [[], []], [[], []]
-
-    def add_body(side, role):
-        name, color = role
-        bodies[side].append(name)
-        colors[side].append(color)
-
-    add_body(attacking, (threat, color))
+    bodies, spells = [[], []], [[], []]
+    if family in ('stack', 'timing'):
+        pump = rng.choice([c for c in spell_candidates('pump') if 'lifelink' not in c.oracle_text.lower()])
+        spells[attacking].append(pump.name)
+        increase = pump_amount(pump)
+    if family == 'stack':
+        burn = rng.choice(spell_candidates('burn_any'))
+        spells[defending].append(burn.name)
+        burn_damage = burn_amount(burn)
+    if family == 'removal':
+        spells[defending].append(rng.choice(spell_candidates('compensated_removal')).name)
+    candidates = spell_bodies(single_hit=True, max_cost=5, max_toughness=burn_damage if family == 'stack' else 8)
+    threat = rng.choice(candidates).name
+    bodies[attacking].append(threat)
     pressure_source = defending if family == 'stack' else attacking
-    one = rng.choice(_UNIT)
-    add_body(pressure_source, one)
-    # Both branches declare one grounded attacker on the last preparation
-    # combat. Matching the number of native actions even preserves the IDs of
-    # the in-progress cast and stack entries at the two target prompts.
-    two = next((role for role in _TWO if role[0] in bodies[pressure_source]), None)
-    if two is None:
-        two = rng.choice(_TWO)
-        add_body(pressure_source, two)
+    # Identical native declaration counts preserve stack/attempt IDs. Last
+    # attackers inflict one or two points to cross a lethal boundary.
+    hitters = []
+    for power in (1, 2):
+        choices = [c.name for c in spell_bodies(min_power=power, max_power=power,
+                                                 max_cost=5, single_hit=True)]
+        field = [name for name in bodies[pressure_source] if name in choices]
+        name = field[0] if field else rng.choice(choices)
+        if not field:
+            bodies[pressure_source].append(name)
+        hitters.append(name)
     if rng.randrange(2):
         side = rng.randrange(2)
-        spare = [role for role in _SMALL + _LARGE if role[0] not in bodies[side]]
-        add_body(side, rng.choice(spare))
-    if family in ('timing', 'stack'):
-        pump, color, increase = rng.choice(_PUMPS)
-        spells[attacking].append(pump)
-        colors[attacking].append(color)
-    if family == 'stack':
-        burn, color, burn_damage = rng.choice(_BURN)
-        spells[defending].append(burn)
-        colors[defending].append(color)
-    elif family == 'removal':
-        spells[defending].append(rng.choice(_REMOVAL))
-        colors[defending].append('Plains')
-    # An empty defending board needs only basic lands, in any color.
-    for seat, palette in enumerate(colors):
-        colors[seat] = list(dict.fromkeys(palette)) or [rng.choice(sorted(BASIC_LANDS))]
-    hands = [a + b for a, b in zip(bodies, spells)]
+        bodies[side].append(rng.choice([c.name for c in candidates if c.name not in bodies[side]]))
+    hands = [b + s for b, s in zip(bodies, spells)]
+    colors = [mana_sources(cards, fallback=rng.choice(LANDS)) for cards in hands]
     engine_seed = rng.getrandbits(64)
     setup = Setup(engine_seed, start, opening_decks(runtime, engine_seed, start, hands, colors, size=40), [],
                   dict(family=family, roles=hands, offense=offense, variant=variant))
@@ -144,7 +119,7 @@ def generate_spell_challenge(runtime, seed, family, variant):
                         capacity -= sum(objs[e['card']]['power'] for e in raw['attack_declarations'])
                         move = next((a for a in attacks if objs[a['card']]['power'] <= capacity), None)
                     elif turn == last_hit and not raw['attack_declarations']:
-                        hitter = one[0] if extra_point else two[0]
+                        hitter = hitters[0] if extra_point else hitters[1]
                         move = next((a for a in attacks if objs[a['card']]['name'] == hitter), None)
                 move = move or _choose(opts, 'FinishAttackers')
             elif decision == 'targets':
@@ -154,6 +129,8 @@ def generate_spell_challenge(runtime, seed, family, variant):
                 move = next((a for a in opts if a['kind'] == 'Discard' and objs[a['card']]['name'] in BASIC_LANDS), None)
             else:
                 move = _choose(opts, 'Keep', 'FinishOpeningHand', 'FinishBlockers')
+            if move is None:
+                move = setup_choice(raw)
             if move is None:
                 raise SetupRejected(f'Unsupported {family} challenge preparation prompt {decision}')
             raw = apply_action(game, raw, move)

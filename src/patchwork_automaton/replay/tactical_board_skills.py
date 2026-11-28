@@ -1,21 +1,49 @@
 """Native equipment allocation and player-versus-planeswalker combat drills."""
+from functools import lru_cache
 import random
+import re
 
 from .tactical_setup import (
-    AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, _CREATURES_BY_LAND, _setup_attack,
-    apply_action, open_game, opening_decks,
+    AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, _setup_attack,
+    apply_action, open_game, opening_decks, setup_choice,
 )
-from .tactical_spells import _choose, _moves, board, solve_spell
+from .tactical_spells import _choose, _moves, board, legacy_menu, solve_spell
+from .tactical_card_roles import LANDS, creature_names, mana_sources, named_card
+from .tactical_standard_pool import standard_role_cards
 
 FAMILIES = ('equipment', 'planeswalker')
-# Casting plus equip mana. Each has equip {2}, so one more basic land
-# after the committed equip cannot fund a second move before this combat.
-_GEAR = {'Fireshrieker': 5, 'Basilisk Collar': 3, "Pirate's Cutlass": 5}
-_WALKERS = {
-    'Plains': ('Ajani, Caller of the Pride', 'Ajani, Outland Chaperone'),
-    'Mountain': ('Chandra, Torch of Defiance', 'Chandra, Spark Hunter'),
-    'Forest': ('Vivien Reid',),
-}
+
+
+@lru_cache(maxsize=1)
+def equipment_costs():
+    """Casting and equip cost for Equipment with one generic equip ability.
+
+    This bounded family permits unconditional creature bonuses and inert static
+    abilities. Re-equipping after the first activation must cost two or more.
+    """
+    costs = {}
+    for card in standard_role_cards():
+        if not card.ordinary_cost or card.layout != 'normal' or 'Equipment' not in card.type_line:
+            continue
+        lines = [s.strip() for s in re.sub(r'\([^()]*\)', '', card.oracle_text.lower()).splitlines() if s.strip()]
+        equip = [m for line in lines if (m := re.fullmatch(r'equip \{(\d+)\}\.?', line))]
+        if (len(equip) != 1 or int(equip[0][1]) < 2 or not any(l.startswith('equipped creature ') for l in lines)
+                or not all(l.startswith(('equipped creature ', 'equip {', 'when this equipment enters, attach it to target '))
+                           or l == 'indestructible' for l in lines)
+                or any('"' in l or ':' in l for l in lines)):
+            continue
+        costs[card.name] = card.mana_value + int(equip[0][1])
+    return costs
+
+
+@lru_cache(maxsize=1)
+def defending_walkers():
+    # A walker whose text consists of loyalty abilities supplies a legal
+    # attack destination without injecting an instant-speed defending action.
+    return tuple(c.name for c in standard_role_cards()
+                 if c.layout == 'normal' and c.ordinary_cost and 'Planeswalker' in c.type_line
+                 and all(re.match(r'^[+−-]?(?:[0-9]+|X):|^•', line)
+                         for line in c.oracle_text.splitlines() if line.strip()))
 
 
 def generate_board_skill(runtime, seed, family):
@@ -27,18 +55,16 @@ def generate_board_skill(runtime, seed, family):
     side = f'P{seat}'
     equip = family == 'equipment'
     controller = seat if equip else other
-    artifact_or_walker = rng.choice(tuple(_GEAR)) if equip else None
-    lands = [rng.choice(tuple(_CREATURES_BY_LAND)) for _ in range(2)]
-    if not equip:
-        lands[other] = rng.choice(tuple(_WALKERS))
-        artifact_or_walker = rng.choice(_WALKERS[lands[other]])
+    artifact_or_walker = rng.choice(tuple(equipment_costs()) if equip else defending_walkers())
+    lands = [rng.choice(LANDS) for _ in range(2)]
     hands = [[], []]
-    # Two different recipients make an equip target meaningful. For a walker,
-    # one or two attackers can split damage across two defending objects.
-    hands[seat] = rng.sample(_CREATURES_BY_LAND[lands[seat]], rng.choice((1, 2)) if not equip else 2)
-    hands[other] = rng.sample(_CREATURES_BY_LAND[lands[other]], rng.choice((0, 1)))
+    for i in range(2):
+        pool = creature_names(lands[i], min_power=1, max_cost=5, exclude=('defender',))
+        count = (2 if equip else rng.randint(1, 2)) if i == seat else rng.randrange(2)
+        hands[i] = rng.sample(pool, count)
     bodies = [list(cards) for cards in hands]
     hands[controller].append(artifact_or_walker)
+    lands = [mana_sources(hand, fallback=color) for hand, color in zip(hands, lands)]
     start = rng.choice(('P0', 'P1'))
     setup = Setup(seed, start, opening_decks(runtime, seed, start, hands, lands), [], dict(
         family=family, roles=hands, permanent=artifact_or_walker,
@@ -58,20 +84,23 @@ def generate_board_skill(runtime, seed, family):
             established = all(len(board(raw, f'P{i}')) == len(bodies[i]) for i in range(2))
             permanent = next((o for o in objects.values() if o['name'] == artifact_or_walker
                               and o['zone'] == 'Battlefield'), None)
-            if target_turn is None and established and (equip and len(attacker_lands) >= _GEAR[artifact_or_walker] or permanent):
+            if target_turn is None and established and (equip and len(attacker_lands) >= equipment_costs()[artifact_or_walker] or permanent):
                 target_turn = raw['turn'] + 2 + int(raw['active'] != side) + extra_turns
             at_root_turn = raw['turn'] == target_turn
             if at_root_turn and not equip and raw['decision'] == 'attackers':
                 if any(a['kind'] == 'AttackPlaneswalker' for a in opts):
                     return setup
             if at_root_turn and equip and raw['decision'] == 'targets':
-                if sum(a['kind'] == 'ChooseTarget' for a in opts) >= 2:
+                entry = raw.get('announcing') or {}
+                if (entry.get('kind') == {'ActivatedAbility': {'ability': 0}} and
+                        entry['source']['card'] == artifact_or_walker and
+                        sum(a['kind'] == 'ChooseTarget' for a in opts) >= 2):
                     return setup
             decision = raw['decision']
             if decision == 'pay_costs':
                 move = AUTO_PAY
             elif decision == 'priority':
-                can_land = not equip or owner != seat or len(attacker_lands) < _GEAR[artifact_or_walker]
+                can_land = not equip or owner != seat or len(attacker_lands) < equipment_costs()[artifact_or_walker]
                 move = _choose(opts, 'PlayLand') if can_land else None
                 cast = [a for a in opts if a['kind'] == 'AnnounceCast']
                 if move is None:
@@ -89,6 +118,7 @@ def generate_board_skill(runtime, seed, family):
                              and objects[a['card']]['name'] in BASIC_LANDS), None)
             else:
                 move = _choose(opts, 'Keep', 'FinishOpeningHand', 'FinishBlockers')
+            move = move or setup_choice(raw)
             if move is None:
                 raise SetupRejected(f'Unsupported {family} setup decision {decision}')
             raw = apply_action(game, raw, move)
@@ -98,21 +128,28 @@ def generate_board_skill(runtime, seed, family):
 
 def _equipment_moves(view, extra_action_kinds):
     moves = _moves(view, extra_action_kinds)
-    if view['decision'] != 'priority':
+    if view['decision'] != 'priority' or not any(a['kind'] == 'AnnounceActivate' for a in moves):
         return moves
-    # All three supported artifacts have only one equip ability costing {2}.
-    # Only basic lands fund it, and no floating, conditional, or nonland mana
-    # source occurs in the generated position. A bare AnnounceActivate proposal
-    # can still be offered after every mana source was spent. With zero mana
-    # even an available land drop yields at most one, so the attempt cannot
-    # resolve before this combat. Other actions retain their normal grading.
+    # The native menu can offer an activation before checking its cost.
+    # Count floating mana and untapped basics at this particular decision.
     objects = {obj['id']: obj for obj in view['objects']}
     mana = sum(view['players'][int(view['actor'][1])]['mana'])
     mana += sum(not obj['tapped'] for obj in objects.values() if obj['zone'] == 'Battlefield'
                 and obj['controller'] == view['actor'] and obj['name'] in BASIC_LANDS)
+    if not legacy_menu():
+        # An unfamiliar permanent could produce mana or reduce the equip cost.
+        allowed = set(creature_names()) | equipment_costs().keys() | BASIC_LANDS
+        if all(obj['name'] in allowed for obj in objects.values() if obj['zone'] == 'Battlefield'):
+            def affordable(a):
+                if a['kind'] != 'AnnounceActivate' or a['ability'] != 0:
+                    return True
+                name = objects[a['card']]['name']
+                return name not in equipment_costs() or equipment_costs()[name] - named_card(name).mana_value <= mana
+            return [a for a in moves if affordable(a)]
+        return moves
     if mana == 0:
         return [a for a in moves if not (a['kind'] == 'AnnounceActivate'
-                and objects[a['card']]['name'] in _GEAR and a['ability'] == 0)]
+                and objects[a['card']]['name'] in equipment_costs() and a['ability'] == 0)]
     return moves
 
 

@@ -1,28 +1,14 @@
 """Protect creatures from a pending removal spell using a generated native position."""
 import random
 
-from .tactical_setup import AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, apply_action, open_game, opening_decks
+from .tactical_card_roles import LANDS, mana_sources
+from .tactical_spell_roles import spell_bodies, spell_candidates
+from .tactical_setup import AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, apply_action, open_game, opening_decks, setup_choice
 from .tactical_spells import _choose, _target_card, board, solve_spell
 
 
-# Some protectors also modify toughness. RustMage determines whether that
-# matters against damage, independently of the hexproof/indestructible keyword.
-_PROTECTION = {
-    'Plains': ('Adamant Will', 'Take Up the Shield'),
-    'Forest': ('Snakeskin Veil', 'Blossoming Defense'),
-    'Island': ('Dive Down', 'Shore Up'),
-}
-_THREATS = {
-    'targeted_exile': ('Plains', ('Swords to Plowshares', 'Angelic Edict')),
-    'destroy_all': ('Plains', ('Day of Judgment', 'Fumigate')),
-    'damage_all': ('Mountain', ('Pyroclasm',)),
-    'targeted_destroy': ('Swamp', ('Murder',)),
-}
-_BODIES = {
-    'Plains': ('Savannah Lions', 'Leonin Skyhunter', 'Brightblade Stoat'),
-    'Forest': ('Grizzly Bears', 'Bear Cub', 'Magnigoth Sentry'),
-    'Island': ('Piranha Fly', 'Daring Thunder-Thief'),
-}
+_THREAT_ROLE = {'targeted_exile': 'targeted_exile', 'destroy_all': 'destroy_all',
+                'damage_all': 'damage_all', 'targeted_destroy': 'destroy'}
 
 
 def generate_protection(runtime, seed):
@@ -30,19 +16,16 @@ def generate_protection(runtime, seed):
     seat = rng.randrange(2)
     actor = f'P{seat}'
     other = f'P{1 - seat}'
-    threat_type = rng.choice(tuple(_THREATS))
-    threat_color, names = _THREATS[threat_type]
-    threat = rng.choice(names)
-    colors = rng.sample(list(_PROTECTION), k=rng.choice((1, 2)))
-    protectors = [rng.choice(_PROTECTION[color]) for color in colors]
-    bodies = [rng.choice(_BODIES[rng.choice(colors)]) for _ in range(rng.randint(1, 2))]
+    threat_type = rng.choice(tuple(_THREAT_ROLE))
+    threat = rng.choice(spell_candidates(_THREAT_ROLE[threat_type])).name
+    protectors = [c.name for c in rng.sample(spell_candidates('protect'), rng.choice((1, 2)))]
+    bodies = [c.name for c in rng.sample(spell_bodies(max_cost=5), rng.randint(1, 2))]
     hands = [[], []]
     hands[seat], hands[1 - seat] = bodies + protectors, [threat]
-    lands = [[], []]
-    lands[seat], lands[1 - seat] = colors, [threat_color]
+    lands = [mana_sources(cards, fallback=rng.choice(LANDS)) for cards in hands]
     start = rng.choice((actor, other))
     setup = Setup(seed, start, opening_decks(runtime, seed, start, hands, lands), [], dict(
-        family='protection', threat=threat_type, roles=hands, board_size=len(bodies),
+        family='protection', threat=threat_type, protection_threat=threat, roles=hands, board_size=len(bodies),
     ))
     window = rng.choice(('Main1', 'Main2'))
     threat_announced = False
@@ -53,6 +36,7 @@ def generate_protection(runtime, seed):
             choices, decision = raw['actions'], raw['decision']
             objects = {o['id']: o for o in raw['objects']}
             if (threat_announced and decision == 'priority' and raw['actor'] == actor and raw['stack']
+                    and raw['stack'][-1]['source']['card'] == threat
                     and any(a['kind'] == 'AnnounceCast' and objects[a['card']]['name'] in protectors
                             for a in choices)):
                 return setup
@@ -67,7 +51,7 @@ def generate_protection(runtime, seed):
                 if move is None and raw['actor'] == actor:
                     move = next((a for a in choices if a['kind'] == 'AnnounceCast'
                                  and objects[a['card']]['name'] in bodies), None)
-                ready = (len(board(raw, actor)) == len(bodies) and
+                ready = (set(bodies) <= {o['name'] for o in board(raw, actor)} and
                          sum(o['zone'] == 'Battlefield' and o['controller'] == actor and not o['tapped']
                              and o['name'] in BASIC_LANDS for o in objects.values()) >= 4)
                 if (move is None and ready and raw['actor'] == other and raw['active'] == other
@@ -84,6 +68,8 @@ def generate_protection(runtime, seed):
                 move = next((a for a in choices if a['kind'] == 'Discard' and objects[a['card']]['name'] in BASIC_LANDS), None)
             else:
                 move = _choose(choices, 'Keep', 'FinishOpeningHand', 'FinishAttackers', 'FinishBlockers')
+            if move is None:
+                move = setup_choice(raw)
             if move is None:
                 raise SetupRejected(f'Unsupported protection setup decision {decision}')
             raw = apply_action(game, raw, move)

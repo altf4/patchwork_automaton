@@ -10,22 +10,22 @@ import random
 from ..backends.rustmage import load_binding
 from .auto_payment import SpellPaymentController
 from .runtime_227 import RUNTIME_SCHEMA
+from .tactical_card_roles import LANDS
+from .tactical_combat_roles import sample_combatants
+from .tactical_standard_pool import standard_combat_pool, standard_pool_provenance
 
-# All combat abilities on these creatures are passive. This allows counterfactual
-# combat search to pass priority while the players hold only basic lands.
-_CREATURES_BY_LAND = {
-    'Plains': ('Savannah Lions', "Bishop's Soldier", "Healer's Hawk", 'Leonin Skyhunter',
-               'Brightblade Stoat', 'Shrike Force'),
-    'Island': ('Piranha Fly', 'Daring Thunder-Thief'),
-    'Swamp': ('Highborn Vampire', 'Squirrelanoids', 'Hullcarver'),
-    'Mountain': ('Goblin Piker', 'Hill Giant', 'Swab Goblin', 'Brazen Scourge',
-                 'Skyraker Giant', 'Raging Redcap'),
-    'Forest': ('Grizzly Bears', 'Bear Cub', 'Jibbirik Omnivore', 'Ankle Biter',
-               'Ordinary Bear', 'Magnigoth Sentry', 'Colossadactyl', 'Dragon Sniper',
-               'Thornweald Archer'),
-}
-BASIC_LANDS = frozenset(_CREATURES_BY_LAND)
-COMBAT_CREATURES = frozenset(name for cards in _CREATURES_BY_LAND.values() for name in cards)
+# The original generator used these cards. Its stored witnesses depend on
+# the original search/cache behavior, including cards outside Standard.
+LEGACY_COMBAT_CREATURES = frozenset((
+    'Savannah Lions', "Bishop's Soldier", "Healer's Hawk", 'Leonin Skyhunter',
+    'Brightblade Stoat', 'Shrike Force', 'Piranha Fly', 'Daring Thunder-Thief',
+    'Highborn Vampire', 'Squirrelanoids', 'Hullcarver', 'Goblin Piker', 'Hill Giant',
+    'Swab Goblin', 'Brazen Scourge', 'Skyraker Giant', 'Raging Redcap', 'Grizzly Bears',
+    'Bear Cub', 'Jibbirik Omnivore', 'Ankle Biter', 'Ordinary Bear', 'Magnigoth Sentry',
+    'Colossadactyl', 'Dragon Sniper', 'Thornweald Archer',
+))
+BASIC_LANDS = frozenset(LANDS)
+COMBAT_CREATURES = LEGACY_COMBAT_CREATURES | {c.name for c in standard_combat_pool() if c.passive}
 AUTO_PAY = {'kind': 'AutoPayMana'}
 
 
@@ -150,38 +150,9 @@ def opening_decks(runtime, engine_seed, starting_player, hands, land_names, *, s
     return decks
 
 
-def _sample_creatures(rng, count):
-    # Mixing colors within one seat is independent of the opposing board and
-    # context. A flyer or double striker need not always belong to one deck.
-    lands = rng.sample(list(_CREATURES_BY_LAND), k=rng.randint(1, min(2, count)))
-    pool = [name for land in lands for name in _CREATURES_BY_LAND[land]]
-    return rng.choices(pool, k=count), lands
-
-
-def _race_hands(rng, focus, purpose):
-    # A large attacker can force a small blocker to trade for life. Several
-    # small attackers can collectively get past a larger blocker. These are
-    # proposals only; the native solver checks both sides of each threshold.
-    small = ('Goblin Piker', 'Swab Goblin', 'Bear Cub', 'Grizzly Bears', 'Savannah Lions',
-             'Leonin Skyhunter', 'Piranha Fly', 'Ankle Biter')
-    large = ('Hill Giant', 'Magnigoth Sentry', 'Skyraker Giant', 'Highborn Vampire',
-             'Brazen Scourge', 'Jibbirik Omnivore', 'Ordinary Bear', 'Daring Thunder-Thief',
-             'Colossadactyl')
-    if purpose == 'blockers':
-        offense = rng.choices(large, k=rng.choice((1, 1, 2)))
-        defense = rng.choices(small, k=rng.choice((1, 1, 2)))
-    else:
-        offense = rng.choices(small, k=rng.choice((2, 2, 3)))
-        defense = rng.choices(large, k=rng.choice((1, 1, 2)))
-    hands = (offense, defense) if focus == 0 else (defense, offense)
-    palettes = [[land for land, pool in _CREATURES_BY_LAND.items() if any(c in pool for c in hand)]
-                for hand in hands]
-    return hands, palettes
-
-
 def _field(raw):
     return [obj for obj in raw['objects']
-            if obj['zone'] == 'Battlefield' and obj['name'] in COMBAT_CREATURES]
+            if obj['zone'] == 'Battlefield' and obj['kinds'] & 1]
 
 
 def _setup_attack(raw, actions, floor, *, avoid_lifelink=False):
@@ -201,6 +172,27 @@ def _setup_attack(raw, actions, floor, *, avoid_lifelink=False):
     return min(legal, key=lambda a: by_id[a['card']]['name'], default=None)
 
 
+def setup_choice(raw):
+    """Finish incidental setup prompts, using only offered native actions.
+
+    These choices put the example into position. They are replayed in the
+    saved prefix and receive no policy labels.
+    """
+    if raw['decision'] in ('priority', 'attackers', 'blockers', 'pay_costs'):
+        return None
+    offered = raw['actions']
+    for kind in ('FinishTargets', 'DeclineTarget', 'FinishQueue', 'FinishLibrarySelection',
+                 'FinishSearch', 'FinishGraveyardReturn', 'Pass'):
+        action = next((a for a in offered if a['kind'] == kind), None)
+        if action is not None:
+            return action
+    for a in offered:
+        if (a['kind'] not in ('Concede', 'BackUp', 'Mulligan')
+                and not a['kind'].startswith(('Cancel', 'Undo', 'Reset'))):
+            return a
+    return None
+
+
 def _develop(raw, ordered_lands):
     actions = raw['actions']
     if raw['decision'] == 'pay_costs' and raw.get('payment_request') is not None:
@@ -218,10 +210,20 @@ def _develop(raw, ordered_lands):
                     key=lambda a: by_id[a['card']]['name'], default=None)
         if spell is not None:
             return spell
-    for kind in ('Keep', 'FinishOpeningHand', 'FinishAttackers', 'FinishBlockers', 'Pass', 'Discard'):
+    if raw['decision'] == 'discard':
+        basics = {o['id'] for o in raw['objects'] if o['name'] in BASIC_LANDS}
+        land = next((a for a in actions if a['kind'] == 'Discard' and a['card'] in basics), None)
+        if land:
+            return land
+    for kind in ('Keep', 'FinishOpeningHand', 'FinishAttackers', 'FinishBlockers', 'Pass',
+                 'FinishTargets', 'ChooseTarget', 'FinishQueue', 'PutTrigger', 'ChooseTrigger',
+                 'ChooseOptional', 'Discard'):
         action = next((a for a in actions if a['kind'] == kind), None)
         if action:
             return action
+    incidental = setup_choice(raw)
+    if incidental is not None:
+        return incidental
     raise SetupRejected(f"Unsupported setup decision {raw['decision']}")
 
 
@@ -258,7 +260,7 @@ def _combat_tags(raw):
     )
 
 
-def generate_combat(runtime, seed, *, decision=None, variant='base', controlled_race=False):
+def generate_combat(runtime, seed, *, decision=None, variant='base', controlled_race=False, matchup=None):
     """Generate one independently sampled, legally reached combat declaration.
 
     Before the root both players deploy all creatures from their hands. Their
@@ -273,11 +275,8 @@ def generate_combat(runtime, seed, *, decision=None, variant='base', controlled_
     purpose = decision or rng.choice(('attackers', 'blockers'))
     focus = rng.randrange(2)
     starting = rng.randrange(2)
-    sizes = [rng.randint(1, 3), rng.randint(1, 3)]
-    hands, palettes = zip(*(_sample_creatures(rng, n) for n in sizes))
-    if controlled_race:
-        hands, palettes = _race_hands(rng, focus, purpose)
-        sizes = [len(hand) for hand in hands]
+    standard_combat_pool(runtime)
+    hands, palettes, matchup = sample_combatants(rng, focus, purpose, matchup=matchup, controlled_race=controlled_race)
     engine_seed = rng.getrandbits(64)
     floors = [rng.choice((1, 2, 4, 6, 10, 15, 20)) for _ in range(2)]
     extra_cycles = rng.choice((0, 0, 1, 2, 3, 4, 5))
@@ -294,18 +293,23 @@ def generate_combat(runtime, seed, *, decision=None, variant='base', controlled_
     elif variant == 'seat_swap':
         focus, starting = 1 - focus, 1 - starting
         hands, palettes = hands[::-1], palettes[::-1]
-        sizes.reverse()
         floors.reverse()
     starting_player = f'P{starting}'
     decks = opening_decks(runtime, engine_seed, starting_player, hands, palettes)
     setup = Setup(engine_seed, starting_player, decks, [],
-                  {'family': 'combat', 'decision': purpose, 'variant': variant})
+                  {'family': 'combat', 'decision': purpose, 'variant': variant,
+                   'combat_matchup': matchup, 'card_pool_sha256': standard_pool_provenance()['pool_sha256']})
+    expected = [sorted(hand) for hand in hands]
     target_turn = None
     chosen_attacks = None
     with open_game(runtime, setup) as (game, raw):
-        while raw.get('outcome') is None and raw['turn'] <= 35:
+        for _ in range(2200):
+            if raw.get('outcome') is not None or raw['turn'] > 48:
+                break
             turn = raw['turn']
-            if target_turn is None and raw['decision'] == 'attackers' and len(_field(raw)) == sum(sizes):
+            if (target_turn is None and raw['decision'] == 'attackers'
+                    and all(sorted(o['name'] for o in _field(raw) if o['controller'] == f'P{i}') == names
+                            for i, names in enumerate(expected))):
                 # Give each seat an untap after a full board has been established.
                 target_turn = turn + 2 + int(raw['active'] != f'P{focus}') + 2 * extra_cycles
             if target_turn is not None and turn > target_turn:

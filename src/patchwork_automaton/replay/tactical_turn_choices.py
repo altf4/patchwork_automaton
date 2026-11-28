@@ -1,19 +1,32 @@
 """Grade main-phase deployment and assignment of overlapping removal spells."""
+from functools import lru_cache
 import random
+import re
 
-from .tactical_setup import AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, _setup_attack, apply_action, open_game, opening_decks
+from .tactical_setup import AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, _setup_attack, apply_action, open_game, opening_decks, setup_choice
 from .tactical_spells import _choose, _score, board, solve_spell
+from .tactical_card_roles import LANDS, creature_names, named_card, mana_sources, role_cards
+from .tactical_spell_roles import burn_amount, spell_candidates
 
 
 FAMILIES = ('combat_development', 'answer_allocation')
-_BURN = ('Shock', 'Lightning Strike', 'Lightning Bolt')
-_BROAD = ('Swords to Plowshares', 'Murder')
-_SMALL = {'Mountain': ('Goblin Piker', 'Swab Goblin'), 'Plains': ('Savannah Lions', 'Leonin Skyhunter'),
-          'Forest': ('Grizzly Bears', 'Bear Cub'), 'Island': ('Piranha Fly',)}
-_LARGE = {'Forest': ('Magnigoth Sentry', 'Colossadactyl'), 'Mountain': ('Fire Elemental',)}
-# All ordinary two-drops are cheap enough to compete with a trick on two
-# untapped lands. The hasty body can compete with a trick on three.
-_BODIES = {'Mountain': ('Goblin Piker', 'Swab Goblin'), 'Forest': ('Grizzly Bears', 'Bear Cub')}
+@lru_cache(maxsize=1)
+def team_bonuses():
+    """Pair a static lord or a team-wide entry buff with eligible attackers."""
+    pairs = []
+    for c in role_cards('anthem'):
+        if 'Creature' not in c.type_line or not 2 <= c.mana_value <= 5:
+            continue
+        rule = re.search(r'^(?:other (?:(\w+) )?creatures you control(?: with (flying))? get|when this creature enters, creatures you control get) \+\d+/\+\d+', c.oracle_text.lower(), re.M)
+        if rule is None:
+            continue
+        tribe, ability = rule.groups()
+        attackers = [n for n in creature_names(min_power=1, max_cost=3, exclude=('defender',))
+                     if (not tribe or tribe in named_card(n).type_line.lower().split())
+                     and (not ability or ability in named_card(n).combat_keywords)]
+        if attackers:
+            pairs.append((c.name, tuple(attackers)))
+    return tuple(pairs)
 
 
 def generate_turn_choice(runtime, seed, family):
@@ -26,42 +39,46 @@ def generate_turn_choice(runtime, seed, family):
     start = rng.choice((actor, other))
     deployed, lands = [[], []], [[], []]
     if family == 'combat_development':
-        color = rng.choice(('Mountain', 'Mountain', 'Forest'))
-        haste = color == 'Mountain' and rng.choice((True, False))
-        first, next_body = rng.sample(_BODIES[color], 2)
-        if haste:
-            next_body = 'Brazen Scourge'
-        held = [next_body, rng.choice(('Sure Strike', 'Bulk Up') if color == 'Mountain' else
-                                      ('Giant Growth', 'Titanic Growth'))]
+        tactic = rng.choice(('haste', 'team_bonus', 'ordinary', 'ordinary'))
+        if tactic == 'team_bonus':
+            next_body, recipients = rng.choice(team_bonuses())
+            first = rng.choice(recipients)
+        else:
+            bodies = creature_names(min_cost=2, max_cost=4, min_power=1,
+                                    require=('haste',) if tactic == 'haste' else (),
+                                    exclude=('defender',) if tactic == 'haste' else ('defender', 'haste'))
+            next_body = rng.choice(bodies)
+            first = rng.choice([n for n in creature_names(min_power=1, max_cost=3, exclude=('defender',))
+                                if n != next_body])
+        budget = named_card(next_body).mana_value
+        tricks = [c for c in spell_candidates('pump') if c.mana_value <= budget]
+        trick = rng.choice(tricks)
+        held = [next_body, trick.name]
         deployed[seat] = [first]
-        blockers = rng.choice((('Forest', 'Ordinary Bear'), ('Mountain', 'Hill Giant'),
-                               ('Forest', 'Magnigoth Sentry'), ('Forest', None)))
-        if blockers[1]:
-            deployed[1-seat].append(blockers[1])
-        lands[seat], lands[1-seat] = [color], [blockers[0]]
-        budget = 3 if haste else 2
-        lord_rng = random.Random(f'development-eagle-{seed}')
-        if lord_rng.randrange(4) == 0:
-            deployed[seat] = [lord_rng.choice(('Piranha Fly', "Healer's Hawk", 'Leonin Skyhunter'))]
-            held = ['Empyrean Eagle', 'Adamant Will']
-            lands[seat], budget = ['Plains', 'Island'], 3
+        if rng.randrange(4):
+            deployed[1-seat] = [rng.choice(creature_names(min_power=1, max_cost=5))]
+        # The root needs to fund either hand card. Charge incidental colors for
+        # the existing attacker before prioritizing the held cards' mana.
+        lands[seat] = mana_sources(held + [first], fallback=rng.choice(LANDS))
+        lands[1-seat] = mana_sources(deployed[1-seat], fallback=rng.choice(LANDS))
         attack_names = set()
     else:
-        small_color = rng.choice(tuple(_SMALL))
-        large_color = rng.choice(tuple(_LARGE))
-        small = rng.choice(_SMALL[small_color])
-        large = rng.choice(_LARGE[large_color])
+        burn = rng.choice(spell_candidates('burn_any'))
+        broad = rng.choice(spell_candidates('destroy') + spell_candidates('exile'))
+        damage = burn_amount(burn)
+        excluded = ('defender', 'hexproof', 'ward', 'indestructible')
+        small = rng.choice(creature_names(min_power=1, max_toughness=damage, max_cost=5, exclude=excluded))
+        large = rng.choice(creature_names(min_power=2, min_toughness=damage+1, max_cost=6, exclude=excluded))
         deployed[1-seat] = [small, large]
-        lands[1-seat] = list(dict.fromkeys((small_color, large_color)))
-        broad = rng.choice(_BROAD)
-        held = [rng.choice(_BURN), broad]
-        lands[seat] = ['Mountain', 'Plains' if broad == 'Swords to Plowshares' else 'Swamp']
+        held = [burn.name, broad.name]
+        lands[seat] = mana_sources(held, fallback='Mountain')
+        lands[1-seat] = mana_sources(deployed[1-seat], fallback=rng.choice(LANDS))
         attack_names = set(rng.choice(((small,), (large,), (small, large))))
         budget = None
     hands = [list(cs) for cs in deployed]
     hands[seat].extend(held)
     setup = Setup(seed, start, opening_decks(runtime, seed, start, hands, lands), [],
-                  dict(family=family, roles=hands))
+                  dict(family=family, roles=hands, held=held))
     target = rng.choice((15, 17, 19)) + int(active != start)
     floor = rng.choice((2, 6, 10, 20))
     with open_game(runtime, setup) as (game, raw):
@@ -105,13 +122,11 @@ def generate_turn_choice(runtime, seed, family):
                 if turn == target and family == 'answer_allocation':
                     move = next((a for a in menu if a['kind'] == 'Attack' and objs[a['card']]['name'] in attack_names), None)
                 elif turn < target and mover == active:
-                    # Fire Elemental also has plain combat text; unlike the
-                    # reviewed _setup_attack pool it is not a shared combat role.
-                    choices = [a for a in menu if a['kind'] == 'Attack' and objs[a['card']]['name'] != 'Fire Elemental']
-                    move = _setup_attack(raw, choices, floor)
+                    move = _setup_attack(raw, menu, floor)
             elif raw['decision'] == 'discard':
                 move = next((a for a in menu if a['kind'] == 'Discard' and objs[a['card']]['name'] in BASIC_LANDS), None)
             move = move or _choose(menu, 'Pass', 'Keep', 'FinishOpeningHand', 'FinishAttackers', 'FinishBlockers')
+            move = move or setup_choice(raw)
             if move is None:
                 raise SetupRejected(f'Unsupported {family} preparation prompt {raw["decision"]}')
             raw = apply_action(game, raw, move)
@@ -136,6 +151,8 @@ def solve_turn_choice(family, game, raw, *, max_nodes=6000, select_action=None):
             terminal, _, life, hand = _score(view, player)
             if view['outcome']:
                 return terminal, 0, 0, 0
+            if any(o['name'] not in permanent_stats for side in ('P0','P1') for o in board(view, side)):
+                raise SetupRejected('Additional creature outside the starting printed-stat objective')
             material = sum(permanent_stats[o['name']] * (1 if o['controller'] == player else -1)
                            for o in view['objects'] if o['zone'] == 'Battlefield' and o['kinds'] & 1)
             return terminal, material, life, hand
@@ -161,7 +178,8 @@ def solve_turn_choice(family, game, raw, *, max_nodes=6000, select_action=None):
                 return a['kind']
             name = names[a['card']]
             if family == 'answer_allocation':
-                return 'use_burn' if name in _BURN else 'use_flexible_answer'
+                # Historical freeform records also contain Lightning Bolt.
+                return 'use_burn' if name in {c.name for c in spell_candidates('burn_any')} or name == 'Lightning Bolt' else 'use_flexible_answer'
             return 'develop' if name in permanent_stats else 'pump'
         result['categories'] = sorted({category(a) for a in result['accepted_actions']})
     return result

@@ -7,17 +7,18 @@ from collections import Counter
 from fractions import Fraction
 from functools import lru_cache
 from itertools import combinations, permutations, product
-from math import comb, prod
+from math import comb, lcm, prod
 import random
+import re
 
-from .tactical_setup import Setup, SetupRejected, apply_action, open_game
+from .tactical_setup import BASIC_LANDS, Setup, SetupRejected, apply_action, open_game
+from .tactical_standard_pool import standard_role_cards
 
 FAMILIES = ('mulligan', 'bottom')
 LAND_TOTALS = (19, 22, 25, 27)
 LAND_OFFSETS = range(-3, 4)
 CREATURE_OFFSETS = range(-4, 5)
-# Native single-pip creatures: (name, total cost). Each shell changes the
-# colors, early curve, role cards, land ratio, and distribution of each color.
+# Retained to replay the original published opening population and scores.
 BODIES = {
     'Forest': (('Ankle Biter',1), ('Bear Cub',2), ('Grizzly Bears',2)),
     'Mountain': (('Goblin Piker',2), ('Swab Goblin',2), ('Hill Giant',4)),
@@ -27,10 +28,47 @@ BODIES = {
 }
 
 
+
+@lru_cache(maxsize=1)
+def standard_opening_bodies():
+    """Single-pip creatures whose printed cost decides castability on an empty board.
+
+    An entry or combat effect may distinguish two creatures in a game. It
+    cannot affect whether the first such creature can be cast by turn two.
+    Cards with alternative or conditional casting rules fall outside this proof.
+    """
+    bodies = {land: [] for land in ('Forest', 'Mountain', 'Plains', 'Swamp', 'Island')}
+    for card in standard_role_cards():
+        if (card.layout != 'normal' or not card.ordinary_cost or 'Creature' not in card.type_line
+                or not re.fullmatch(r'(?:\{\d+\})?\{[WUBRG]\}', card.mana_cost)):
+            continue
+        rules = re.sub(r'\([^()]*\)', '', card.oracle_text)
+        # Only unconditional intrinsic keywords, triggered abilities operating
+        # after this creature enters play, and battlefield activated abilities.
+        # Every other static mechanic or alternative casting rule is excluded.
+        def ordinary_line(line):
+            line = line.strip().lower()
+            if not line:
+                return True
+            if line.startswith(('when ', 'whenever ', 'at the beginning of ')):
+                return ('from your hand' not in line and 'opening hand' not in line
+                        and 'cast this spell' not in line and 'cycling' not in line)
+            if ':' in line:
+                cost = line.split(':', 1)[0]
+                return ('{t}' in cost or 'sacrifice this' in cost) and 'from your hand' not in line
+            stripped = {word.strip().rstrip('.') for word in line.split(',')}
+            return stripped.issubset(set(card.combat_keywords))
+        if all(ordinary_line(line) for line in rules.splitlines()):
+            bodies[card.lands[0]].append((card.name, card.mana_value))
+    return tuple((color, tuple(sorted(cards))) for color, cards in bodies.items())
+
+
+
 def generate_opening(runtime, seed, family):
     rng = random.Random(seed)
-    colors = rng.sample(tuple(BODIES), 2)
-    creatures = [rng.choice(BODIES[c]) for c in colors]
+    pool = dict(standard_opening_bodies())
+    colors = rng.sample(tuple(pool), 2)
+    creatures = [rng.choice(pool[c]) for c in colors]
     if all(cost > 2 for _,cost in creatures):
         raise SetupRejected('No early development role in sampled curve')
     lands = rng.choice(LAND_TOTALS)
@@ -44,10 +82,10 @@ def generate_opening(runtime, seed, family):
     seat = rng.randrange(2)
     decks = [[], []]
     decks[seat] = deck
-    decks[1-seat] = [rng.choice(tuple(BODIES))] * 60
+    decks[1-seat] = [rng.choice(tuple(pool))] * 60
     actor = f'P{seat}'
     setup = Setup(seed, rng.choice(('P0','P1')), decks, [],
-                  dict(family=family, roles=names, structure=f'{lands} lands / {creatures[0][1]} and {creatures[1][1]} mana'))
+                  dict(family=family, roles=names, opening_population='standard', structure=f'{lands} lands / {creatures[0][1]} and {creatures[1][1]} mana'))
     with open_game(runtime, setup) as (game, raw):
         while True:
             if raw['actor'] == actor and raw['decision'] == family:
@@ -135,21 +173,42 @@ def _count_vectors():
 
 
 @lru_cache(maxsize=8192)
-def opening_scores(hand_names, draws, family):
-    """Exact posterior expectations for the visible seven cards on play/draw."""
+def opening_scores(hand_names, draws, family, population=None):
+    """Exact posterior expectations conditional on the visible hand and public card pool."""
+    pool = dict(population or BODIES)
     observed = Counter(hand_names)
+    color_pairs = tuple(permutations(pool, 2))
+    # The generator picks two colors uniformly, then one card uniformly within
+    # each color. Different pool sizes make the prior on card pairs unequal.
+    common = lcm(*(len(pool[a]) * len(pool[b]) for a, b in color_pairs))
     alternatives = Counter()
-    for colors in permutations(BODIES, 2):
-        for creatures in product(*(BODIES[c] for c in colors)):
-            names = (*colors, *(name for name, _ in creatures))
-            costs = tuple(cost for _, cost in creatures)
+    for colors in color_pairs:
+        if any(land in observed and land not in colors for land in pool):
+            continue
+        options = []
+        for color in colors:
+            visible = [(name, cost) for name, cost in pool[color] if name in observed]
+            if len(visible) > 1:
+                break
+            if visible:
+                name, cost = visible[0]
+                options.append([(name, min(cost, 3), 1)])
+            else:
+                # All hidden names of a given castable-turn class have the
+                # same development probability. Aggregate before enumeration.
+                by_cost = Counter(min(cost, 3) for _, cost in pool[color])
+                options.append([('', cost, n) for cost, n in by_cost.items()])
+        if len(options) != 2:
+            continue
+        prior = common // (len(pool[colors[0]]) * len(pool[colors[1]]))
+        for left, right in product(*options):
+            names = (*colors, left[0], right[0])
+            costs = left[1], right[1]
             if min(costs) > 2 or not observed.keys() <= set(names):
                 continue
-            # All ordered color pairs and role-card choices have equal prior
-            # probability. Several names may imply the same missing role.
             hand = tuple(observed[name] for name in names)
             bottom_names = tuple(name if n else '' for name, n in zip(names, hand))
-            alternatives[costs, hand, bottom_names] += 1
+            alternatives[costs, hand, bottom_names] += prior * left[2] * right[2]
     hits = Counter()
     mass = 0
     for counts in _count_vectors():
@@ -184,7 +243,8 @@ def solve_opening(game, raw, family, *, setup=None, select_action=None):
     if len(held) != 7 or raw['players'][int(actor[1])]['library_count'] != 53:
         raise SetupRejected('Expected a seven-card opening from a sixty-card deck')
     draws = 1 if raw['active'] == actor else 2
-    posterior = opening_scores(tuple(sorted(held.values())), draws, family)
+    population = standard_opening_bodies() if setup and setup.tags.get('opening_population') == 'standard' else None
+    posterior = opening_scores(tuple(sorted(held.values())), draws, family, population)
     menu = [a for a in raw['actions'] if a['kind'] != 'Concede']
     expected_kind = {'Keep', 'Mulligan'} if family == 'mulligan' else {'Bottom'}
     if {a['kind'] for a in menu} != expected_kind:
@@ -201,7 +261,7 @@ def solve_opening(game, raw, family, *, setup=None, select_action=None):
     if select_action:
         return dict(status='sampled', score=scores[menu.index(move)], witness=[move], native_outcome=None)
     labels = [dict(prefix=[], actor=actor, decision=family, graded_actions=menu, accepted_actions=accepted)]
-    categories = sorted({('bottom_land' if held[a['card']] in BODIES else 'bottom_spell')
+    categories = sorted({('bottom_land' if held[a['card']] in BASIC_LANDS else 'bottom_spell')
                          if a['kind'] == 'Bottom' else a['kind'] for a in accepted})
     return dict(status='verified', actor=actor, decision=family, offered_actions=menu,
                 accepted_actions=accepted, categories=categories, labels=labels if len(accepted)<len(menu) else [],

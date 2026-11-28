@@ -47,13 +47,13 @@ class ChallengeTests(unittest.TestCase):
     def test_controlled_pair_replays_exactly_one_changed_field(self):
         roots, solutions = [], []
         for variant in ('base', 'pressure'):
-            setup = generate_combat(RUNTIME, 4279681776113865742, decision='blockers',
+            setup = generate_combat(RUNTIME, 2, decision='blockers',
                                     variant=variant, controlled_race=True)
             with replay_setup(RUNTIME, setup) as (game, raw):
                 roots.append(raw)
                 solutions.append(solve_combat(game, raw, horizon='current_combat'))
         self.assertEqual(flip_evidence(*roots, *solutions),
-                         dict(player='P0', life=[17, 2], distinct_root_moves=2))
+                         dict(player='P1', life=[16, 4], distinct_root_moves=3))
 
     @unittest.skipUnless(NATIVE, 'requires the pinned Direct runtime')
     def test_impossible_quota_leaves_no_partial_output(self):

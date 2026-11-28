@@ -9,14 +9,37 @@ import unittest
 from patchwork_automaton.replay.tactical_dataset import FAMILIES, RecordValidator, generate_dataset, partition_for
 from patchwork_automaton.replay.tactical_openings import develop, generate_opening, samples, solve_opening
 from patchwork_automaton.replay.tactical_planning import generate_planning, solve_planning
-from patchwork_automaton.replay.tactical_selection import generate_selection, solve_selection
-from patchwork_automaton.replay.tactical_spells import generate_spell_setup, solve_spell
-from patchwork_automaton.replay.tactical_setup import replay_setup
+from patchwork_automaton.replay.tactical_selection import _resolve_draw, generate_selection, solve_selection
+from patchwork_automaton.replay.tactical_spells import _moves, _Ungraded, generate_spell_setup, menu_version, solve_spell
+from patchwork_automaton.replay.tactical_setup import apply_action, replay_setup
 
 RUNTIME = Path(os.environ.get('TACTICAL_RUNTIME', '.local/control-runtime/runtime'))
 
 
 class SamplingTests(unittest.TestCase):
+    def test_native_land_drops_and_priority_mana_side_effects(self):
+        passed = {'kind': 'Pass'}
+        land = {'kind': 'PlayLand', 'card': 2}
+        tap = {'kind': 'TapMana', 'card': 1}
+        basic = {'zone': 'Battlefield', 'id': 1, 'name': 'Forest', 'kinds': 2}
+        view = dict(decision='priority', actions=[passed, land, tap], objects=[basic])
+        self.assertEqual(_moves(view), [passed, land])
+        with menu_version(1):
+            self.assertEqual(_moves(view), [passed])
+        # Starting Town can buy colored mana for a life. That activation
+        # changes the winner in a one-life puzzle even without casting a spell.
+        costly = dict(view, objects=[dict(basic, name='Starting Town')],
+                      actions=[passed, dict(kind='AnnounceMana', card=1)])
+        with self.assertRaisesRegex(_Ungraded, 'unverified cost or effect'):
+            _moves(costly)
+        # An ability targeting tapped creatures cannot distinguish a tapped
+        # Forest. It can distinguish a tapped mana creature.
+        walker = {'zone': 'Battlefield', 'id': 3, 'name': 'Ajani, Outland Chaperone', 'kinds': 64}
+        self.assertEqual(_moves(dict(view, objects=[basic, walker])), [passed, land])
+        elf = dict(basic, name='Llanowar Elves', kinds=1)
+        with self.assertRaisesRegex(_Ungraded, 'tapping'):
+            _moves(dict(view, objects=[elf, walker]))
+
     def test_reserved_groups_and_conflicting_holdouts(self):
         self.assertEqual(partition_for('00000001','0000000e'), 'test')
         self.assertEqual(partition_for('00000015','00000008'), 'validation')
@@ -57,7 +80,7 @@ class TacticalIntegrationTests(unittest.TestCase):
 
     def test_payoff_before_land_and_land_before_payoff(self):
         outcomes=[]
-        for seed in (0,3):
+        for seed in (0,5):
             setup=generate_planning(RUNTIME,seed,'landfall')
             with replay_setup(RUNTIME,setup) as (g,r):
                 result=solve_planning(g,r,'landfall')
@@ -65,18 +88,19 @@ class TacticalIntegrationTests(unittest.TestCase):
         self.assertEqual(outcomes,[['PlayLand'],['AnnounceCast']])
 
     def test_wait_for_opponent_and_immediate_offensive_pump(self):
-        seen=set()
-        for i in range(12):
-            setup=generate_spell_setup(RUNTIME,i,'timing')
-            with replay_setup(RUNTIME,setup) as (game,raw):
-                result=solve_spell(game,raw)
-            if result['status']=='verified':
-                seen.add((setup.tags['tactic'],tuple(result['categories'])))
-        self.assertIn(('wait_for_opponent',('Pass',)),seen)
-        self.assertIn(('offensive_pump',('AnnounceCast',)),seen)
+        cases = ((5, 'wait_for_opponent', 'Pass'), (0, 'offensive_pump', 'AnnounceCast'),
+                 (9, 'before_attack', 'AnnounceActivate'))
+        for seed, tactic, expected in cases:
+            with self.subTest(tactic=tactic):
+                setup = generate_spell_setup(RUNTIME, seed, 'timing')
+                with replay_setup(RUNTIME, setup) as (game, raw):
+                    result = solve_spell(game, raw)
+                self.assertEqual(setup.tags['tactic'], tactic)
+                self.assertEqual(result['status'], 'verified')
+                self.assertEqual(result['categories'], [expected])
 
-    def test_mulligan_uses_own_deck_counts_only(self):
-        setup=generate_opening(RUNTIME,123,'mulligan')
+    def test_standard_mulligan_is_independent_of_hidden_card_order(self):
+        setup=generate_opening(RUNTIME,1,'mulligan')
         with replay_setup(RUNTIME,setup) as (game,raw):
             first=solve_opening(game,raw,'mulligan',setup=setup)
             reordered=deepcopy(setup)
@@ -86,9 +110,17 @@ class TacticalIntegrationTests(unittest.TestCase):
         self.assertIn(first['categories'][0], ('Keep','Mulligan'))
 
     def test_scry_for_a_native_legal_blocker(self):
-        for seed,expected in ((6,'Top'),(9,'Bottom')):
+        for seed,expected,window in ((4,'Top','End'),(41,'Bottom','End'),(2,'Graveyard','Main1')):
             setup=generate_selection(RUNTIME,seed,'playing_to_outs')
             with replay_setup(RUNTIME,setup) as (game,raw):
                 result=solve_selection(game,raw,'playing_to_outs',runtime=RUNTIME,setup=setup)
                 self.assertEqual(result['denominator'],raw['players'][int(raw['actor'][1])]['library_count']-1)
+                self.assertEqual(raw['step'], window)
+                top = next(a for a in raw['actions'] if a.get('destination') == 'Top')
+                with game.clone() as branch:
+                    after, card = _resolve_draw(branch, raw, top, apply_action)
+                self.assertEqual(after['turn'], raw['turn'] + int(window == 'End'))
+                self.assertEqual(after['active'], raw['actor'])
+                self.assertEqual(after['step'], 'Main1')
+                self.assertEqual(card['name'], raw['library_choice']['remaining'][0]['name'])
             self.assertEqual(result['categories'],[expected])

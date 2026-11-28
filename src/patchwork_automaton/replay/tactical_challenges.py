@@ -6,8 +6,10 @@ import random
 from tempfile import TemporaryDirectory
 
 from .tactical_coverage import DiversityAudit
+from .tactical_holdout import card_holdout
 from .tactical_dataset import (FAMILIES, PARTITIONS, VERSION, build_setup, canonical, describe_position,
-                               digest, file_hash, flip_evidence, grade, partition_for, position_signature, runtime_fingerprint)
+                               digest, file_hash, flip_evidence, grade, position_partition, position_signature, runtime_fingerprint, parent_id, pin_card_pool)
+from .tactical_standard_pool import standard_pool_provenance
 from .tactical_spell_challenges import FAMILIES as SPELL_FLIP_FAMILIES, generate_spell_challenge
 from .tactical_setup import Setup, SetupRejected, generate_combat, replay_setup
 
@@ -15,9 +17,8 @@ from .tactical_setup import Setup, SetupRejected, generate_combat, replay_setup
 FLIP_FAMILIES = ('combat', *SPELL_FLIP_FAMILIES)
 
 
-def _candidate(runtime, family, seed, decision, purpose, needed, seen, solver):
+def _candidate(runtime, family, seed, decision, purpose, needed, seen, solver, holdout=None):
     pair = purpose == 'flips'
-    parent = digest([VERSION, family, seed, decision])
     roots, rows = [], []
     for variant in (('base', 'pressure') if pair else ('base',)):
         if pair and family == 'combat':
@@ -26,9 +27,13 @@ def _candidate(runtime, family, seed, decision, purpose, needed, seen, solver):
             setup = generate_spell_challenge(runtime, seed, family, variant)
         else:
             setup = build_setup(runtime, seed, family, decision, variant)
+        if pair:
+            setup.tags['challenge'] = purpose
+        pin_card_pool(setup, runtime)
+        parent = parent_id(family, seed, decision, setup)
         with replay_setup(runtime, setup) as (game, raw):
             meta = describe_position(raw, setup)
-            part = partition_for(meta['structure_group'], meta['card_group'])
+            part, axis = position_partition(meta, holdout)
             if not needed.get(part) or (rows and part != rows[0]['partition']):
                 raise SetupRejected('partition quota already met or incompatible groups')
             signature = position_signature(raw)
@@ -42,17 +47,19 @@ def _candidate(runtime, family, seed, decision, purpose, needed, seen, solver):
                              variant=variant, pair_kind='base' if variant == 'base' else 'flip',
                              partition=part, position_signature=signature, diversity=meta,
                              setup=setup.to_dict(), solution=solution))
+            if holdout is not None:
+                rows[-1]['holdout_axis'] = axis
     if pair:
         rows[1]['flip_proof'] = flip_evidence(*roots, *(r['solution'] for r in rows))
     return rows
 
 
 def balanced_corpus(runtime, output, *, families, quotas, seed=42, purpose='coverage',
-                    max_nodes=6000, horizon='return_attack', max_attempts=None):
+                    max_nodes=6000, horizon='return_attack', max_attempts=None, holdout_card_seed=None):
     """Generate the same count per selected family for each requested split.
 
-    Assignment uses the existing frozen structural/card holdout rule. Candidate
-    admission uses only feasibility, native labels and the preset cell quotas.
+    Reserve structures, card combinations and any requested card identities.
+    Within training quotas, give less frequent decision sources more exposure.
     """
     families = tuple(families)
     if (not families or len(set(families)) != len(families) or not set(families) <= set(FAMILIES)
@@ -74,6 +81,8 @@ def balanced_corpus(runtime, output, *, families, quotas, seed=42, purpose='cove
     per_family_budget = max_attempts or max(600, sum(limits.values()) * (300 if purpose == 'flips' else 70))
     seen = set()
     audit = DiversityAudit()
+    holdout = card_holdout(holdout_card_seed)
+    holdout_axes = Counter()
     parents, proposals, rejected = Counter(), Counter(), Counter()
     cells = {part: Counter() for part in PARTITIONS}
     with TemporaryDirectory(prefix='.balanced-', dir=output.parent) as tmp:
@@ -89,13 +98,20 @@ def balanced_corpus(runtime, output, *, families, quotas, seed=42, purpose='cove
                     decision = rng.choice(('attackers', 'blockers')) if family == 'combat' else None
                     proposals[family] += 1
                     try:
-                        rows = _candidate(runtime, family, native_seed, decision, purpose, needed, seen, solver)
+                        rows = _candidate(runtime, family, native_seed, decision, purpose, needed, seen, solver, holdout)
                     except SetupRejected as error:
                         rejected[f'{family}/{error}'] += 1
                         continue
                     part = rows[0]['partition']
+                    if part == 'training' and proposals[family] % 4:
+                        probability = audit.training_acceptance(family, rows[0]['diversity']['decision_card_roles'])
+                        if random.Random('cards-' + rows[0]['parent_id']).random() > probability:
+                            rejected[f'{family}/card prevalence sampling'] += 1
+                            continue
                     needed[part] -= 1
                     parents[f'{family}/{part}'] += 1
+                    if holdout is not None:
+                        holdout_axes[f"{part}/{rows[0]['holdout_axis']}"] += 1
                     for row in rows:
                         audit.add(row)
                         seen.add(row['position_signature'])
@@ -108,14 +124,18 @@ def balanced_corpus(runtime, output, *, families, quotas, seed=42, purpose='cove
         coverage = dict(independent_parents_by_family_partition=parents, proposals=proposals,
                         rejected=rejected, answer_by_structure_by_partition=cells,
                         training_answer_by_structure=cells['training'], diversity=audit.report())
+        if holdout is not None:
+            coverage['parents_by_holdout_axis'] = holdout_axes
         (stage / 'coverage.json').write_text(json.dumps(coverage, indent=2, sort_keys=True) + '\n')
-        manifest = dict(version=VERSION, runtime=runtime_info, seed=seed, family='balanced',
+        manifest = dict(version=VERSION, runtime=runtime_info, card_pool=standard_pool_provenance(), seed=seed, family='balanced',
                         independent_parents=sum(parents.values()), records=len(seen), solver=solver,
                         records_file='puzzles.jsonl', records_sha256=file_hash(stage / 'puzzles.jsonl'),
                         coverage_sha256=file_hash(stage / 'coverage.json'),
                         variants=['pressure'] if purpose == 'flips' else [], partition='all',
                         challenge=dict(purpose=purpose, families=list(families), quotas=limits,
                                        max_proposals_per_family=per_family_budget))
+        if holdout is not None:
+            manifest['card_identity_holdout'] = holdout.receipt
         (stage / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
         output.mkdir()
         for name in ('puzzles.jsonl', 'coverage.json', 'manifest.json'):

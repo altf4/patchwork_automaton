@@ -14,6 +14,7 @@ def main():
     parser.add_argument('--purpose', choices=('coverage','flips'), default='coverage')
     for part in PARTITIONS:
         parser.add_argument('--' + part, type=int, default=0, help=f'Independent {part} parents per family')
+    parser.add_argument('--holdout-card-seed', type=int, help='Reserve individual nonbasic Standard identities for validation and test (5%% each)')
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--max-attempts', type=int, help='Maximum proposals per family')
     parser.add_argument('--max-nodes', type=int, default=6000)
@@ -23,7 +24,7 @@ def main():
     families = applicable if args.families == ['all'] else args.families
     result = balanced_corpus(args.runtime, args.output, families=families, purpose=args.purpose,
                              quotas={p:getattr(args,p) for p in PARTITIONS}, seed=args.seed,
-                             max_attempts=args.max_attempts, max_nodes=args.max_nodes, horizon=args.horizon)
+                             max_attempts=args.max_attempts, holdout_card_seed=args.holdout_card_seed, max_nodes=args.max_nodes, horizon=args.horizon)
     print(f"Wrote {result['independent_parents']} independent parents and {result['records']} records to {args.output}")
 
 

@@ -13,9 +13,9 @@ RUNTIME = Path(os.environ.get('TACTICAL_RUNTIME', '.local/control-runtime/runtim
 class CommitmentTests(unittest.TestCase):
     def test_visible_sweeper_and_batching_each_change_whether_to_add_a_creature(self):
         for family, seed, expected in [('sweeper_commitment', 0, 'Pass'),
-                                       ('sweeper_commitment', 6, 'AnnounceCast'),
-                                       ('spell_batching', 1, 'AnnounceCast'),
-                                       ('spell_batching', 5, 'Pass')]:
+                                       ('sweeper_commitment', 5, 'AnnounceCast'),
+                                       ('spell_batching', 79, 'AnnounceCast'),
+                                       ('spell_batching', 4, 'Pass')]:
             with self.subTest(family=family, seed=seed):
                 setup = generate_commitment(RUNTIME, seed, family)
                 with replay_setup(RUNTIME, setup) as (game, raw):

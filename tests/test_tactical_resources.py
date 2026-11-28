@@ -22,8 +22,8 @@ class ResourceTests(unittest.TestCase):
 
     def test_expiring_resource_and_more_valuable_hand_spell(self):
         self.check_decision('expiring', 0, 'AnnounceExile')
-        self.check_decision('expiring', 4, 'AnnounceCast')
+        self.check_decision('expiring', 411, 'AnnounceCast')
 
     def test_symmetry_cast_and_hold_with_real_sacrifices(self):
-        self.check_decision('symmetry', 4, 'AnnounceCast')
-        self.assertEqual(self.check_decision('symmetry', 2, 'Pass').tags['resource'], 'Deadly Brew')
+        self.check_decision('symmetry', 10, 'AnnounceCast')
+        self.assertEqual(self.check_decision('symmetry', 7, 'Pass').tags['resource'], 'Deadly Brew')

@@ -1,27 +1,41 @@
 """Creature commitment into a public sweeper and sequencing second-spell payoffs."""
+from functools import lru_cache
 import random
+import re
 
-from .tactical_setup import AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, apply_action, open_game, opening_decks
-from .tactical_spells import _choose, _moves, _score, board, solve_spell
+from .tactical_setup import AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, apply_action, open_game, opening_decks, setup_choice
+from .tactical_card_roles import LANDS, choose_card, creature_names, mana_sources, named_card, role_cards
+from .tactical_spells import legacy_menu, _choose, _moves, _score, board, solve_spell
 
 FAMILIES = ('sweeper_commitment', 'spell_batching')
-_SWEEPER = 'The Echoverse Fulcrum'
-_BODIES = {'Mountain': ('Goblin Piker', 'Swab Goblin', 'Brazen Scourge'),
-           'Plains': ('Savannah Lions', "Bishop's Soldier", 'Brightblade Stoat'),
-           'Island': ('Piranha Fly', 'Daring Thunder-Thief'),
-           'Forest': ('Grizzly Bears', 'Bear Cub', 'Magnigoth Sentry')}
-# These creatures replace a card or leave material after the visible sweeper.
-_RESILIENT = {'Mountain': ('Harried Spearguard',),
-              'Plains': ('Dwarven Castle Guard', 'Outlaw Medic'),
-              'Island': ('Buzz Bots', 'Summit Sentinel'),
-              'Forest': ('Pestbrood Sloth',)}
-# Each pair costs two mana. A late-main window can afford one or both.
-_PAIRS = {'Mountain': ('Goblin Piker', 'Swab Goblin'),
-          'Plains': ("Bishop's Soldier", 'Leonin Skyhunter'),
-          'Island': ('Piranha Fly', 'Kitesail Corsair')}
-_PAYOFFS = {'Mountain': ('Devoted Duelist', 'Hearthborn Battler'),
-            'Island': ('Illvoi Operative', 'Wingblade Disciple', 'Razzle-Dazzler'),
-            'Plains': ('Sunstar Lightsmith',)}
+@lru_cache(maxsize=None)
+def _public_sweepers():
+    # A sweep available from a public permanent must activate from the field.
+    return tuple(c for c in role_cards('public_sweeper') if any(
+        ':' in line and 'discard this card' not in line.lower() and
+        re.search(r'destroy all creatures|exile all creatures|damage to each creature', line.split(':', 1)[-1].lower())
+        for line in c.oracle_text.splitlines()))
+
+
+@lru_cache(maxsize=1)
+def _held_sweepers():
+    # A single edict leaves the owner's marginal creature alive whenever
+    # they can sacrifice another permanent. Require an actual mass effect.
+    return tuple(c for c in role_cards('sweeper') if c.mana_value <= 6 and
+                 re.search(r'(?:destroy|exile) all creatures|damage to (?:all|each) creatures?|all creatures get -',
+                           c.oracle_text.lower()))
+
+
+@lru_cache(maxsize=None)
+def _names(role):
+    return frozenset(c.name for c in role_cards(role))
+
+
+@lru_cache(maxsize=1)
+def _land_independent():
+    # Archived positions can contain the classic vanilla test creatures.
+    from .tactical_setup import LEGACY_COMBAT_CREATURES
+    return LEGACY_COMBAT_CREATURES | frozenset(creature_names())
 
 
 def generate_commitment(runtime, seed, family):
@@ -31,44 +45,63 @@ def generate_commitment(runtime, seed, family):
     learner = rng.randrange(2)
     other = 1 - learner
     focal = f'P{learner}'
-    colors = [rng.choice(tuple(_BODIES)) for _ in range(2)]
+    colors = [rng.choice(LANDS) for _ in range(2)]
     deployed, held = [[], []], []
     first_spell = None
     first_cast = False
+    color = colors[learner]
+    body_pool = creature_names(color, max_cost=4)
     if family == 'sweeper_commitment':
-        color = colors[learner]
-        # A haste creature can shorten the clock before the sorcery-speed sweep.
-        held = [rng.choice(('Brazen Scourge', 'Raging Redcap') if color == 'Mountain' else _BODIES[color])]
-        deployed[learner] = [rng.choice([c for c in _BODIES[color] if c != held[0]])]
-        resilience = random.Random(f'sweeper-resilience-{seed}')
-        if resilience.randrange(4) == 0:
-            held = [resilience.choice(_RESILIENT[color])]
-        deployed[other] = [_SWEEPER]
-        if rng.randrange(3) == 0:
-            deployed[other].append(rng.choice(_BODIES[colors[other]]))
-        opponent_land_goal = rng.choice((3, 5, 6))
-        root_step = rng.choice(('Main1', 'Main2'))
-    else:
-        color = colors[learner] = rng.choice(tuple(_PAIRS))
-        payoff = rng.choice(_PAYOFFS[color])
-        held = list(rng.sample(_PAIRS[color], 2))
-        if rng.choice((False, True)):
-            first_spell = {'Mountain':'Brazen Scourge', 'Plains':'Savannah Lions', 'Island':'Caelorna, Coral Tyrant'}[color]
-            if rng.randrange(3) == 0:
-                held.append(rng.choice(_PAIRS[color]))
-        deployed[learner] = [payoff]
+        held = [rng.choice(body_pool)]
+        deployed[learner] = [rng.choice([c for c in body_pool if c != held[0]])]
+        if rng.randrange(4) == 0:
+            held = [choose_card(rng, 'resilient', max_cost=5).name]
         if rng.randrange(2):
-            deployed[other] = [rng.choice(_BODIES[colors[other]])]
+            # The opponent's public permanent threatens a sweep next main.
+            sweeper = rng.choice(_public_sweepers()).name
+            deployed[other] = [sweeper]
+            opponent_land_goal = rng.choice((3, 5, 6))
+        else:
+            # With the sweep in our own visible hand there is also the option
+            # to clear their board first, and only then deploy the new threat.
+            sweeper = rng.choice(_held_sweepers()).name
+            held.append(sweeper)
+            deployed[other] = list(rng.sample(creature_names(colors[other], max_cost=4), rng.randint(1, 2)))
+            opponent_land_goal = 4
+        if rng.randrange(3) == 0:
+            deployed[other].append(rng.choice(creature_names(colors[other], max_cost=4)))
+        root_step = rng.choice(('Main1', 'Main2'))
+        public_payoff = sweeper
+    else:
+        options = [c for c in role_cards('second_spell') if 'Creature' in c.type_line and c.mana_value <= 5]
+        payoff = rng.choice(options)
+        color = rng.choice(payoff.lands or LANDS)
+        pairs = creature_names(color, min_cost=2, max_cost=2)
+        if rng.randrange(4):
+            # Focus this proposal on the payoff and the choice of when to cast.
+            # A quarter retains the full two-drop pool, including entry effects.
+            pairs = tuple(name for name in pairs if named_card(name).combat_profile in
+                          ('intrinsic', 'casting or hand ability'))
+        held = list(rng.sample(pairs, 2))
+        if rng.randrange(2):
+            first_spell = rng.choice(creature_names(color, max_cost=1) or creature_names(color, max_cost=2))
+            if rng.randrange(3) == 0:
+                held.append(rng.choice(pairs))
+        deployed[learner] = [payoff.name]
+        if rng.randrange(2):
+            deployed[other] = [rng.choice(creature_names(colors[other], max_cost=4))]
         opponent_land_goal = 4
         root_step = 'Main2'
+        public_payoff = payoff.name
     hands = [list(cs) for cs in deployed]
     hands[learner].extend(held)
     if first_spell:
         hands[learner].append(first_spell)
     start = rng.choice(('P0', 'P1'))
     seed_engine = rng.getrandbits(64)
-    setup = Setup(seed_engine, start, opening_decks(runtime, seed_engine, start, hands, colors), [],
-                  dict(family=family, roles=hands, public_payoff=deployed[learner][0] if family=='spell_batching' else _SWEEPER))
+    sources = [mana_sources(hand, fallback=colors[i]) for i, hand in enumerate(hands)]
+    setup = Setup(seed_engine, start, opening_decks(runtime, seed_engine, start, hands, sources), [],
+                  dict(family=family, roles=hands, public_payoff=public_payoff))
     leftover = rng.choice((2, 2, 4))
     extra = rng.choice((1, 3, 5, 7))
     floor = rng.choice((1, 2, 4, 8, 20))
@@ -95,10 +128,12 @@ def generate_commitment(runtime, seed, family):
             elif is_main:
                 plays = [a for a in menu if a['kind']=='PlayLand']
                 if plays and (seat == learner or len(lands) < opponent_land_goal):
-                    move = plays[0]
+                    move = min(plays, key=lambda a: sum(o['name'] == objects[a['card']]['name'] for o in lands))
                 casts = [a for a in menu if a['kind']=='AnnounceCast']
-                if due and raw['step'] == root_step and move is None and any(objects[a['card']]['name'] in held for a in casts):
-                    return setup
+                available = {objects[a['card']]['name'] for a in casts}
+                if due and raw['step'] == root_step and move is None and available.intersection(held):
+                    if family != 'sweeper_commitment' or public_payoff not in held or set(held) <= available:
+                        return setup
                 if due and first_spell and not first_cast and raw['step']=='Main1' and move is None:
                     move = next((a for a in casts if objects[a['card']]['name']==first_spell), None)
                     if move:
@@ -115,7 +150,9 @@ def generate_commitment(runtime, seed, family):
             elif raw['decision'] in ('discard', 'effect_discard'):
                 move = next((a for a in menu if a['kind'] in ('Discard','ChooseDiscard','ChooseHandCard','DiscardCard','EffectDiscard')
                              and (a.get('card') in objects and objects[a['card']]['name'] in BASIC_LANDS)), None)
-            move = move or _choose(menu, 'Keep','FinishOpeningHand','FinishAttackers','FinishBlockers','Pass','FinishTargets')
+            move = move or _choose(menu, 'Keep', 'FinishOpeningHand', 'FinishAttackers', 'FinishBlockers', 'Pass',
+                                   'FinishTargets', 'ChooseTarget', 'PutTrigger', 'FinishQueue', 'ScryTop', 'FinishScry')
+            move = move or setup_choice(raw)
             if move is None:
                 raise SetupRejected(f'Unsupported commitment setup prompt {raw["decision"]}')
             setup.actions.append(move)
@@ -134,11 +171,15 @@ def solve_commitment(game, raw, family, *, max_nodes=6000, select_action=None):
         return dict(status='ungraded', reason='opposing nonland in hand', nodes=0)
     permanents = [o for o in raw['objects'] if o['zone']=='Battlefield']
     if family == 'sweeper_commitment':
-        if not any(o['name']==_SWEEPER and o['controller']==other for o in permanents):
-            return dict(status='ungraded', reason='missing public sweeper', nodes=0)
+        enemy_sweeper = any(o['name'] in {c.name for c in _public_sweepers()} and o['controller'] == other
+                            for o in permanents)
+        held_sweeper = any(o['zone'] == 'Hand' and o['owner'] == actor and o['name'] in {c.name for c in _held_sweepers()}
+                           for o in raw['objects'])
+        if not (enemy_sweeper or held_sweeper):
+            return dict(status='ungraded', reason='missing visible sweeper', nodes=0)
         stop_turn = raw['turn'] + 1
     elif family == 'spell_batching':
-        if not any(o['controller']==actor and any(o['name'] in options for options in _PAYOFFS.values()) for o in permanents):
+        if not any(o['controller']==actor and o['name'] in _names('second_spell') for o in permanents):
             return dict(status='ungraded', reason='missing public second-spell payoff', nodes=0)
         stop_turn = raw['turn'] + 2
     else:
@@ -157,10 +198,10 @@ def solve_commitment(game, raw, family, *, max_nodes=6000, select_action=None):
         # Every opponent draw is a basic land in this closed subgame. Only
         # omit their land drops when this seat has no spell or activated
         # ability for which playing a land could change the objective.
-        if family == 'spell_batching' and view['actor'] == other and not any(
+        if legacy_menu() and family == 'spell_batching' and view['actor'] == other and not any(
                 o['controller'] == other and o['zone'] == 'Battlefield'
-                and o['name'] not in BASIC_LANDS and o['name'] not in
-                    {c for pool in _BODIES.values() for c in pool} for o in view['objects']):
+                and o['name'] not in BASIC_LANDS and o['name'] not in _land_independent()
+                for o in view['objects']):
             moves = [m for m in moves if m['kind'] != 'PlayLand']
         return moves
 
@@ -179,5 +220,5 @@ def solve_commitment(game, raw, family, *, max_nodes=6000, select_action=None):
     return solve_spell(game, raw, max_nodes=max_nodes,
         stop=lambda view:view['turn']==stop_turn and view['step']=='BeginCombat',
         score=rank, objective=f'{family} through turn +{stop_turn-raw["turn"]} main phase: game outcome, cards, material, life',
-        moves_fn=moves, equivalent=equivalent, extra_action_kinds={'PlayLand', 'ChooseOptional','ChooseTrigger','FinishQueue','Discard','ScryTop','ScryBottom','FinishScry'},
+        moves_fn=moves, equivalent=equivalent, extra_action_kinds={'PlayLand', 'ChooseOptional','ChooseTrigger','PutTrigger','FinishQueue','Discard','ScryTop','ScryBottom','FinishScry','ArrangeLibrary'},
         select_action=select_action)

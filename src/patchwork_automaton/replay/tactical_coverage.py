@@ -22,6 +22,80 @@ def _record_answers(observed, key, answers):
         observed[key] = None
 
 
+@dataclass
+class _CreatureGroup:
+    parents: int = 0
+    cards: set = field(default_factory=set)
+
+    def add(self, cards):
+        self.parents += 1
+        self.cards.update(cards)
+
+    def report(self):
+        return dict(independent_parents=self.parents, distinct_creatures=len(self.cards))
+
+
+class _CombatCreatures:
+    """Count printed characteristics of creature cards actually on verified boards."""
+
+    def __init__(self):
+        self.parents = 0
+        self.cards = Counter()
+        self.stat_lines = defaultdict(_CreatureGroup)
+        self.abilities = defaultdict(_CreatureGroup)
+        self.ability_sets = set()
+        self.profiles = set()
+        self.without_abilities = _CreatureGroup()
+
+    def add(self, creatures):
+        # A parent gets at most one occurrence per card, stat line, or ability.
+        # Two different 2/2 flyers still count as two cards in each group.
+        self.parents += 1
+        names = set()
+        by_stats = defaultdict(set)
+        by_ability = defaultdict(set)
+        without = set()
+        for creature in creatures:
+            name = creature['name']
+            stats = creature['power'], creature['toughness']
+            abilities = frozenset(creature['abilities'])
+            names.add(name)
+            by_stats[stats].add(name)
+            self.ability_sets.add(abilities)
+            self.profiles.add((stats, abilities))
+            if not abilities:
+                without.add(name)
+            for ability in abilities:
+                by_ability[ability].add(name)
+        self.cards.update(names)
+        for stats, cards in by_stats.items():
+            self.stat_lines[stats].add(cards)
+        for ability, cards in by_ability.items():
+            self.abilities[ability].add(cards)
+        if without:
+            self.without_abilities.add(without)
+
+    def report(self):
+        # Inverse Simpson concentration discounts identities that appear rarely
+        # in a corpus dominated by the same handful of cards.
+        total = sum(self.cards.values())
+        squares = sum(n * n for n in self.cards.values())
+        return dict(
+            independent_parents=self.parents,
+            distinct_creatures=len(self.cards),
+            effective_creature_count=total ** 2 / squares if total else 0.,
+            creatures_in_one_parent=sum(n == 1 for n in self.cards.values()),
+            distinct_stat_lines=len(self.stat_lines),
+            distinct_abilities=len(self.abilities),
+            distinct_ability_combinations=len(self.ability_sets),
+            distinct_stat_and_ability_combinations=len(self.profiles),
+            by_printed_stats={f'{power}/{toughness}': group.report()
+                              for (power, toughness), group in sorted(self.stat_lines.items())},
+            by_ability={ability: group.report() for ability, group in sorted(self.abilities.items())},
+            without_listed_abilities=self.without_abilities.report(),
+        )
+
+
 class _Cell:
     def __init__(self):
         self.parents = 0
@@ -32,10 +106,14 @@ class _Cell:
         self.structure_answers = {}
         self.combination_answers = {}
         self.by_answer = defaultdict(_Answers)
+        self.combat_creatures = None
+        self.role_counts = defaultdict(Counter)
 
-    def add(self, structure, combination, roles, answers, actor, starter):
+    def add(self, structure, combination, roles, answers, actor, starter, combat_creatures, card_roles):
         self.parents += 1
         self.roles.update(roles)
+        for key, names in card_roles.items():
+            self.role_counts[key].update(set(names) - _BASIC_NAMES)
         self.actors[actor] += 1
         self.starters[starter] += 1
         self.actor_started += actor == starter
@@ -46,10 +124,14 @@ class _Cell:
             counts.parents += 1
             counts.structures.add(structure)
             counts.combinations.add(combination)
+        if combat_creatures is not None:
+            if self.combat_creatures is None:
+                self.combat_creatures = _CombatCreatures()
+            self.combat_creatures.add(combat_creatures)
 
     def report(self):
         top = sorted(self.roles.items(), key=lambda pair: (-pair[1], pair[0]))[:_TOP_CARDS]
-        return dict(
+        result = dict(
             independent_parents=self.parents,
             distinct_structures=len(self.structure_answers),
             distinct_card_combinations=len(self.combination_answers),
@@ -66,6 +148,15 @@ class _Cell:
                              distinct_card_combinations=len(counts.combinations))
                 for answer, counts in sorted(self.by_answer.items())},
         )
+        if self.role_counts:
+            result['decision_card_roles'] = {
+                key: dict(distinct_cards=len(counts),
+                          most_frequent=[dict(card=name, parents=n, parent_fraction=n / self.parents)
+                                         for name, n in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))[:_TOP_CARDS]])
+                for key, counts in sorted(self.role_counts.items()) if counts}
+        if self.combat_creatures is not None:
+            result['combat_creatures'] = self.combat_creatures.report()
+        return result
 
 
 class DiversityAudit:
@@ -96,10 +187,37 @@ class DiversityAudit:
             raise ValueError('Only verified base parents count toward tactical diversity')
         answers = frozenset(solution['categories'])
         roles = set(meta['roles']) - _BASIC_NAMES
-        observation = (meta['structure_group'], meta['card_group'], roles, answers, actor, starter)
+        creatures = meta.get('combat_creatures') if family == 'combat' else None
+        observation = (meta['structure_group'], meta['card_group'], roles, answers, actor, starter, creatures,
+                       meta.get('decision_card_roles', {}))
         self._owners[parent] = family, part
         self._cells[family, part].add(*observation)
         self._families[family].add(*observation)
+
+    def training_acceptance(self, family, card_roles):
+        """Throttle overrepresented decisions where alternate role cards exist."""
+        counts_by_role = self._cells[family, 'training'].role_counts
+        chances = [1.]
+        for role, names in card_roles.items():
+            counts = counts_by_role.get(role)
+            names = set(names) - _BASIC_NAMES
+            if not counts or not names or len(counts) < 2:
+                continue
+            prevalence = min(counts[n] for n in names)
+            average = sum(counts.values()) / len(counts)
+            chances.append((1 + average) / (1 + prevalence))
+        return min(chances)
+
+    def _partition_report(self, family, part):
+        cell = self._cells[family, part]
+        result = cell.report()
+        training = self._cells[family, 'training']
+        if part != 'training' and training.parents and cell.parents:
+            result['distinct_cards_absent_from_training'] = len(cell.roles.keys() - training.roles.keys())
+            for role, stats in result.get('decision_card_roles', {}).items():
+                stats['distinct_cards_absent_from_training_role'] = len(
+                    cell.role_counts[role].keys() - training.role_counts[role].keys())
+        return result
 
     def report(self):
         return dict(
@@ -108,7 +226,7 @@ class DiversityAudit:
             families={
                 family: dict(
                     all_partitions=cell.report(),
-                    by_partition={part: self._cells[family, part].report() for part in _PARTITIONS},
+                    by_partition={part: self._partition_report(family, part) for part in _PARTITIONS},
                 )
                 for family, cell in sorted(self._families.items())},
         )
