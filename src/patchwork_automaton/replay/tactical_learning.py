@@ -117,6 +117,11 @@ def labeled_rows(encoder, runtime, puzzle, solver, validator):
                 if atom is not None:
                     yield atom, meta
             previous = length
+        # Finish the verified continuation even after the last training prefix.
+        for action in witness[cursor:]:
+            if raw['outcome'] is not None:
+                raise ValueError('Principal variation continues beyond a terminal result')
+            raw = apply_action(game, raw, action)
 
 
 def index_parents(path):
@@ -178,7 +183,12 @@ def save_shard(root, name, part, rows):
         file = directory / (field + '.npy')
         np.save(file, value, allow_pickle=False)
         files[file.name] = digest(file)
+    metadata = directory / 'row-metadata.jsonl'
+    with metadata.open('w') as stream:
+        for _, row in rows:
+            stream.write(json.dumps(row, sort_keys=True, allow_nan=False) + '\n')
     return dict(path=name, partition=part, samples=len(rows), files=files,
+                row_metadata_sha256=digest(metadata),
                 parents=sorted({m['parent_id'] for _, m in rows})), arrays
 
 
@@ -294,12 +304,86 @@ def load_actor(checkpoint, expected_sha256, runtime, *, verify_encoder=False):
     return policy
 
 
+def _parent_labels(puzzles, offsets, parent, encoder, runtime, solver, families, holdout, validator):
+    from .tactical_dataset import position_partition
+    group = []
+    parent_axis = None
+    for offset in offsets:
+        puzzles.seek(offset)
+        puzzle = json.loads(puzzles.readline())
+        if puzzle['variant'] == 'base':
+            _, parent_axis = position_partition(puzzle['diversity'], holdout)
+        if parent_axis is None:
+            raise ValueError('Expected a base parent with a valid partition reservation')
+        for atom, metadata in labeled_rows(encoder, runtime, puzzle, solver, validator):
+            if 'package' in puzzle['diversity']:
+                metadata.update({k: puzzle['diversity'][k] for k in ('package', 'deck', 'mechanism')})
+            group.append((atom, dict(metadata, parent_id=parent, partition=puzzle['partition'], holdout_axis=parent_axis,
+                family=puzzle['family'], family_index=families.index(puzzle['family']),
+                structure=puzzle['diversity']['shape'], categories=puzzle['solution']['categories'],
+                variant=puzzle['variant'], pair_kind=puzzle['pair_kind'])))
+    return group
+
+
+def _parallel_encoder(source, runtime, saved, verify_encoder, expected_fingerprint, manifest, families):
+    from .native_playback import RustNativeEncoder, VerifiedEncoder
+    from .tactical_holdout import holdout_from_manifest
+    global _packer
+    encoder_type = VerifiedEncoder if verify_encoder else RustNativeEncoder
+    encoder = encoder_type(saved['cards'], allow_concede=saved['allow_concede'])
+    if encoder.manifest()['fingerprint'] != expected_fingerprint:
+        raise ValueError('Worker encoder has a different fingerprint')
+    _packer = (source.open('rb'), encoder, runtime, manifest['solver'], families, holdout_from_manifest(manifest))
+
+
+def _parallel_batch(parents):
+    from .tactical_dataset import RecordValidator
+    stream, encoder, runtime, solver, families, holdout = _packer
+    validator = RecordValidator(holdout)
+    groups = [(parent, _parent_labels(stream, offsets, parent, encoder, runtime, solver, families, holdout, validator))
+              for parent, offsets in parents]
+    return groups, (validator.parents, validator.signatures, validator.variants, validator.pool_hashes, validator.counts)
+
+
+def _parallel_groups(workers, initargs, parents, validator):
+    """Bound IPC memory and consume in source order so worker count never changes shards."""
+    from collections import deque
+    from concurrent.futures import ProcessPoolExecutor
+    from itertools import islice
+    import multiprocessing
+    # Loading TensorFlow in the coordinator must never fork its thread pool.
+    with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context('spawn'),
+                             initializer=_parallel_encoder, initargs=initargs) as pool:
+        outstanding = deque()
+        jobs = iter(parents.items())
+        while True:
+            while len(outstanding) < workers * 2:
+                batch = tuple(islice(jobs, 8))
+                if not batch:
+                    break
+                outstanding.append(pool.submit(_parallel_batch, batch))
+            if not outstanding:
+                return
+            groups, (owners, signatures, variants, pools, counts) = outstanding.popleft().result()
+            if (validator.parents.keys() & owners.keys() or validator.signatures.keys() & signatures.keys()
+                    or validator.variants & variants):
+                raise ValueError('Overlapping parents or native signatures across tactical batches')
+            validator.parents.update(owners)
+            validator.signatures.update(signatures)
+            validator.variants.update(variants)
+            validator.pool_hashes.update(pools)
+            validator.counts.update(counts)
+            yield from groups
+
+
 def prepare(manifest_path, checkpoint, output, runtime, policy_sha, *, score_partitions=('validation',),
-            temperature=.5, verify_encoder=False):
-    from .tactical_dataset import VERSION as GENERATOR_VERSION, RecordValidator, position_partition, runtime_fingerprint
+            temperature=.5, verify_encoder=False, workers=1):
+    from .tactical_dataset import VERSION as GENERATOR_VERSION, RecordValidator, runtime_fingerprint
     from .tactical_holdout import holdout_from_manifest
     if manifest_path.is_dir():
         manifest_path = manifest_path / 'manifest.json'
+    if workers < 1:
+        raise ValueError('At least one packing worker is required')
     if not np.isfinite(temperature) or temperature <= 0 or set(score_partitions) - set(PARTITIONS):
         raise ValueError('Invalid scoring temperature or partitions')
     manifest = json.loads(manifest_path.read_bytes())
@@ -338,27 +422,17 @@ def prepare(manifest_path, checkpoint, output, runtime, policy_sha, *, score_par
                     scores.extend(score_shard(policy.model, arrays, rows, stream, temperature))
                 rows.clear()
 
-            for parent, offsets in parents.items():
-                group = []
+            if workers == 1:
+                groups = ((parent, _parent_labels(puzzles, offsets, parent, encoder, runtime, manifest['solver'],
+                                                  families, holdout, validator)) for parent, offsets in parents.items())
+            else:
+                saved = json.loads(checkpoint.with_suffix('.manifest.json').read_bytes())
+                groups = _parallel_groups(workers, (source, runtime, saved, verify_encoder, fingerprint, manifest, families),
+                                          parents, validator)
+            for parent, group in groups:
                 part = partitions[parent]
-                parent_axis = None
-                for offset in offsets:
-                    puzzles.seek(offset)
-                    puzzle = json.loads(puzzles.readline())
-                    if puzzle['variant'] == 'base':
-                        meta = puzzle['diversity']
-                        _, parent_axis = position_partition(meta, holdout)
-                    if parent_axis is None:
-                        raise ValueError('Expected a base parent with a valid partition reservation')
-                    for atom, metadata in labeled_rows(encoder, runtime, puzzle, manifest['solver'], validator):
-                        check_observable_label(observable, atom)
-                        if 'package' in puzzle['diversity']:
-                            metadata.update({k: puzzle['diversity'][k] for k in ('package', 'deck', 'mechanism')})
-                        group.append((atom, dict(metadata, parent_id=parent, partition=part, holdout_axis=parent_axis,
-                            family=puzzle['family'], family_index=families.index(puzzle['family']),
-                            structure=puzzle['diversity']['shape'],
-                            categories=puzzle['solution']['categories'],
-                            variant=puzzle['variant'], pair_kind=puzzle['pair_kind'])))
+                for atom, _ in group:
+                    check_observable_label(observable, atom)
                 if not group:
                     indifferent[part] += 1
                     continue
@@ -388,8 +462,10 @@ def prepare(manifest_path, checkpoint, output, runtime, policy_sha, *, score_par
     return result
 
 
-def training_shards(path, fingerprint):
-    """Validate only the training partition for use by the replay trainer."""
+def training_shards(path, fingerprint, *, partition='training'):
+    """Validate the requested partition without opening test arrays."""
+    if partition not in ('training', 'validation'):
+        raise ValueError('Only training and validation shards are available here')
     from .file_io import arrays_at
     data = json.loads(path.read_bytes())
     if (data.get('format') != FORMAT or data.get('representation') != VERSION
@@ -404,7 +480,7 @@ def training_shards(path, fingerprint):
         for parent in shard['parents']:
             if owners.setdefault(parent, part) != part:
                 raise ValueError('Tactical dataset leaks a parent across splits')
-        if part != 'training':
+        if part != partition:
             continue
         directory = (path.parent / shard['path']).resolve()
         if not directory.is_relative_to(path.parent.resolve()):
@@ -425,5 +501,5 @@ def training_shards(path, fingerprint):
             raise ValueError('Invalid tactical strategic mask, sample count or weights')
         shards.append((directory, shard['samples']))
     if not shards:
-        raise ValueError('No informative training parents in tactical dataset')
+        raise ValueError(f'No informative {partition} parents in tactical dataset')
     return shards

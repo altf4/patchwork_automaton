@@ -19,7 +19,8 @@ from .tactical_setup import Setup, SetupRejected, generate_combat, replay_setup
 FLIP_FAMILIES = ('combat', *SPELL_FLIP_FAMILIES, 'combo_threshold')
 
 
-def _candidate(runtime, family, seed, decision, purpose, needed, seen, solver, holdout=None, combo_package=None):
+def _candidate(runtime, family, seed, decision, purpose, needed, seen, solver, holdout=None, combo_package=None,
+               *, combo_start='mixed', combo_partition=None):
     pair = purpose == 'flips'
     roots, rows = [], []
     for variant in (('base', 'pressure') if pair else ('base',)):
@@ -27,6 +28,10 @@ def _candidate(runtime, family, seed, decision, purpose, needed, seen, solver, h
             setup = generate_combat(runtime, seed, decision=decision, variant=variant, controlled_race=True)
         elif pair and family != 'combo_threshold':
             setup = generate_spell_challenge(runtime, seed, family, variant)
+        elif combo_partition is not None:
+            from .tactical_combo import generate_combo
+            setup = generate_combo(runtime, seed, family, variant=variant, package=combo_package,
+                                   opening=combo_start, partition_request=(combo_partition, holdout))
         else:
             setup = build_setup(runtime, seed, family, decision, variant, combo_package=combo_package)
         if pair:

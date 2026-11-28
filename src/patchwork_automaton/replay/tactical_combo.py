@@ -5,7 +5,7 @@ from pathlib import Path
 import random
 
 from .tactical_card_roles import LANDS, named_card
-from .tactical_combo_decks import SHELLS, build, choose_package, combo_groups, opponent, packages
+from .tactical_combo_decks import SHELLS, build, choose_package, combo_groups, combo_partition, opponent, packages
 from .tactical_setup import AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, apply_action, open_game, setup_choice
 from .tactical_spells import _Ungraded, _choose, _moves, _target_card, solve_spell
 from .tactical_spell_roles import burn_amount, spell_candidates
@@ -168,7 +168,7 @@ def pilot_build(rng, seed, package=None, mechanism=None):
 
 
 def generate_combo(runtime, seed, family, *, variant='base', package=None, mechanism=None, opening='mixed',
-                   deck_seed=None, opponent_seed=None):
+                   deck_seed=None, opponent_seed=None, partition_request=None):
     if family not in FAMILIES:
         raise ValueError('Unknown combo routine')
     rng = random.Random(seed)
@@ -176,7 +176,32 @@ def generate_combo(runtime, seed, family, *, variant='base', package=None, mecha
                              seed if deck_seed is None else deck_seed, package, mechanism)
     if not certified(runtime, pkg):
         raise SetupRejected('Package failed its native joint-payoff witness')
-    enemy_deck, enemy_chip, removal = opponent(rng if opponent_seed is None else random.Random(opponent_seed))
+    if partition_request:
+        # Deck identity reservations can be checked before any setup turns. Draw
+        # opponents independently so a rejected support card cannot discard an
+        # otherwise compatible pilot. Each retained list is still a full build.
+        part, holdout = partition_request
+        def compatible(deck):
+            return not holdout or all(holdout.by_name[name] in ('training', part) for name in set(deck))
+        if not compatible(pkg.names) or (int(pkg.key[:8], 16) % 5 == 0) != (part == 'test'):
+            raise SetupRejected('Package reserved for another partition')
+        for _ in range(32):
+            if compatible(shell.deck):
+                break
+            _, shell = pilot_build(rng, rng.getrandbits(64), pkg)
+        else:
+            raise SetupRejected('No compatible pilot build in bounded partition sampling')
+        for _ in range(32):
+            enemy_deck, enemy_chip, removal = opponent(rng)
+            if compatible(enemy_deck):
+                break
+        else:
+            raise SetupRejected('No compatible opponent in bounded partition sampling')
+        meta = combo_groups((shell.deck, enemy_deck), 0, pkg)
+        if combo_partition(meta, None)[0] != part:
+            raise SetupRejected('Build reserved for another partition')
+    else:
+        enemy_deck, enemy_chip, removal = opponent(rng if opponent_seed is None else random.Random(opponent_seed))
     side = rng.randrange(2)
     start = rng.choice(('P0', 'P1'))
     engine_seed = rng.getrandbits(64)
@@ -210,10 +235,12 @@ def generate_combo(runtime, seed, family, *, variant='base', package=None, mecha
     setup = Setup(engine_seed, start, decklists, [], dict(
         family=family, pilot=side, engine=pkg.engine, partner=pkg.partner, shell=shell.style,
         vessel=pkg.vessel, opening='natural' if natural else 'conditioned', structure=pkg.mechanism))
-    if package is not None or mechanism is not None or opening != 'mixed' or deck_seed is not None or opponent_seed is not None:
+    if package is not None or mechanism is not None or opening != 'mixed' or deck_seed is not None or opponent_seed is not None or partition_request:
         # Explicitly selecting a package or start consumes a different random
         # sequence from unrestricted sampling at the same user seed.
         setup.tags['specified_sampling'] = [package is not None, mechanism, opening, deck_seed, opponent_seed]
+        if partition_request:
+            setup.tags['specified_sampling'].extend([part, holdout.seed if holdout else None])
     pilot, other = f'P{side}', f'P{1-side}'
     disrupted = False
     declared_disruption = False
@@ -350,8 +377,11 @@ def _certificate(runtime, pkg):
                     if move is None and not pkg.vessel and pkg.mechanism != 'life_feedback' and (
                             (engine and not engine['summoning_sick']) or pkg.mechanism == 'spell_copy'):
                         # Wait until the copy and its target are jointly affordable.
-                        if len([o for o in _field(raw, 'P0') if o['name'] in BASIC_LANDS and not o['tapped']]) >= (
-                                named_card(pkg.partner).mana_value + (named_card(pkg.engine).mana_value if not engine else 0)):
+                        lands = Counter(o['name'] for o in _field(raw, 'P0') if o['name'] in BASIC_LANDS and not o['tapped'])
+                        spells = [named_card(pkg.partner)] + ([] if engine else [named_card(pkg.engine)])
+                        if (sum(lands.values()) >= sum(c.mana_value for c in spells) and
+                                all(lands[land] >= sum(c.mana_cost.count('{' + symbol + '}') for c in spells)
+                                    for symbol, land in zip('WUBRG', LANDS))):
                             start_life = raw['players'][1]['life']
                             stage = 'first_tap' if pkg.mechanism == 'tap_untap' else 'fuel'
                 if stage in ('first_sacrifice', 'second_sacrifice') and main and empty and pkg.vessel in field:

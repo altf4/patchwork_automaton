@@ -13,6 +13,7 @@ def main():
     parser.add_argument('--temperature', type=float, default=.5)
     parser.add_argument('--score-partitions', nargs='*', default=['validation'],
                         choices=('training', 'validation', 'test'))
+    parser.add_argument('--workers', type=int, default=1, help='Parallel native replay and encoding workers')
     parser.add_argument('--verify-encoder', action='store_true')
     args = parser.parse_args()
     from patchwork_automaton.neural.devices import configure_runtime
@@ -20,7 +21,7 @@ def main():
     from patchwork_automaton.replay.tactical_learning import prepare
     result = prepare(args.manifest, args.policy, args.output, args.runtime, args.policy_sha256,
                      temperature=args.temperature, score_partitions=args.score_partitions,
-                     verify_encoder=args.verify_encoder)
+                     verify_encoder=args.verify_encoder, workers=args.workers)
     print(f"Packed {sum(s['samples'] for s in result['shards'])} policy choices, including decoder factors, in {args.output}")
 
 
