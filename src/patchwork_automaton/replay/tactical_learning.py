@@ -12,12 +12,11 @@ import numpy as np
 from ..backends.rustmage import _plain
 from ..core import Handle
 from ..neural.rustmage_observation import learning_observation
-from .auto_payment import _funding
 from .cache_hartford_native import atomic_json, digest
 from .combat_declarations import CombatDeclarationGuard, DECLARATIONS
 from .hartford_native_features import PackedBuilder, VERSION
 from .hartford_native_policy import large
-from .tactical_spells import MECHANICAL_ACTIONS
+from .tactical_spells import is_strategic_action
 
 FORMAT = 'rustmage-tactical-labels-v1'
 PARTITIONS = ('training', 'validation', 'test')
@@ -32,10 +31,12 @@ def action_masks(raw, actions, label):
     menu = [key(a) for a in actions]
     if len(menu) != len(set(menu)):
         raise ValueError('Duplicate semantic action in policy menu')
-    strategic = {key(a) for a in actions if not _funding(raw, a)
-                 and a['kind'] not in MECHANICAL_ACTIONS}
-    if 'graded_actions' in label and {key(a) for a in label['graded_actions']} != strategic:
-        raise ValueError('Solver did not grade the complete strategic policy menu')
+    strategic = {key(a) for a in actions if is_strategic_action(raw, a)}
+    if 'graded_actions' in label:
+        graded = {key(a) for a in label['graded_actions']}
+        if graded != strategic:
+            raise ValueError(f'Solver did not grade the complete strategic policy menu at {raw.get("decision", "unknown")}. '
+                             f'Policy only {sorted(strategic - graded)}. Solver only {sorted(graded - strategic)}')
     accepted = {key(a) for a in label['accepted_actions']}
     if not accepted or not accepted <= strategic:
         raise ValueError('Accepted action outside eligible policy menu')
@@ -113,7 +114,11 @@ def labeled_rows(encoder, runtime, puzzle, solver, validator):
                 for path, atom in x_factors(encoder, view, label).items():
                     yield atom, dict(meta, factor_path=path)
             else:
-                atom = encode_label(encoder, raw, label)
+                try:
+                    atom = encode_label(encoder, raw, label)
+                except ValueError as error:
+                    error.add_note(f'{puzzle["family"]} parent {puzzle["parent_id"]}, witness prefix {length}')
+                    raise
                 if atom is not None:
                     yield atom, meta
             previous = length
@@ -429,7 +434,9 @@ def prepare(manifest_path, checkpoint, output, runtime, policy_sha, *, score_par
                 saved = json.loads(checkpoint.with_suffix('.manifest.json').read_bytes())
                 groups = _parallel_groups(workers, (source, runtime, saved, verify_encoder, fingerprint, manifest, families),
                                           parents, validator)
-            for parent, group in groups:
+            for processed, (parent, group) in enumerate(groups, start=1):
+                if processed % 1000 == 0 or processed == len(parents):
+                    print(f'Native replay and encoding verified for {processed:,} of {len(parents):,} parents', flush=True)
                 part = partitions[parent]
                 for atom, _ in group:
                     check_observable_label(observable, atom)

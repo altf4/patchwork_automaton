@@ -5,6 +5,7 @@ from pathlib import Path
 import random
 from tempfile import TemporaryDirectory
 
+from ..backends.rustmage import _plain, action_options
 from .tactical_coverage import DiversityAudit
 from .tactical_holdout import card_holdout
 from .tactical_dataset import (FAMILIES, PARTITIONS, VERSION, build_setup, canonical, describe_position,
@@ -13,10 +14,37 @@ from .tactical_standard_pool import standard_pool_provenance
 from .tactical_combo import FAMILIES as COMBO_FAMILIES
 from .tactical_combo_decks import packages
 from .tactical_spell_challenges import FAMILIES as SPELL_FLIP_FAMILIES, generate_spell_challenge
-from .tactical_setup import Setup, SetupRejected, generate_combat, replay_setup
+from .tactical_setup import Setup, SetupRejected, apply_action, generate_combat, replay_setup
+from .tactical_spells import is_strategic_action
 
 
 FLIP_FAMILIES = ('combat', *SPELL_FLIP_FAMILIES, 'combo_threshold')
+
+
+def _check_equipment_priority(game, root, solution):
+    # Equip announcements may open a target draft before native payment fails.
+    # Search can prune those at unlabeled nodes. A training label must cover
+    # every strategic option the policy can actually see at its prompt.
+    labels = [label for label in solution['labels'] if label['decision'] == 'priority']
+    if not labels:
+        return
+    with game.clone() as probe:
+        raw, cursor = root, 0
+        for label in labels:
+            for action in label['prefix'][cursor:]:
+                raw = apply_action(probe, raw, action)
+            cursor = len(label['prefix'])
+            if raw['decision'] != 'priority' or raw['actor'] != raw['viewer'] or raw['actor'] != label['actor']:
+                raise SetupRejected('equipment priority label differs from the acting-seat prompt')
+            # At priority there is no combat declaration guard. The native
+            # encoder keeps all finite choices and deduplicates identical ones.
+            options = action_options(raw)
+            if any(option.kind != 'finite' for option in options):
+                raise SetupRejected('unsupported domain at equipment priority')
+            actions = (option.constraints['action'] for option in options)
+            strategic = {canonical(_plain(a)) for a in actions if is_strategic_action(raw, a)}
+            if strategic != {canonical(a) for a in label['graded_actions']}:
+                raise SetupRejected('equipment priority label does not cover the complete strategic policy menu')
 
 
 def _candidate(runtime, family, seed, decision, purpose, needed, seen, solver, holdout=None, combo_package=None,
@@ -49,6 +77,8 @@ def _candidate(runtime, family, seed, decision, purpose, needed, seen, solver, h
             solution = grade(family, game, raw, runtime=runtime, setup=setup, **solver)
             if solution['status'] != 'verified' or not solution['labels']:
                 raise SetupRejected(solution.get('reason', 'no informative strategic labels'))
+            if family == 'equipment':
+                _check_equipment_priority(game, raw, solution)
             roots.append(raw)
             rows.append(dict(family=family, parent_id=parent, generator_seed=seed,
                              variant=variant, pair_kind='base' if variant == 'base' else 'flip',

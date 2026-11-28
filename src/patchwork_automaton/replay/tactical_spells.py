@@ -8,6 +8,7 @@ from functools import lru_cache
 import random
 import re
 
+from .auto_payment import _funding
 from .tactical_card_roles import LANDS, mana_sources, named_card
 from .tactical_spell_roles import spell_bodies, spell_candidates
 from .tactical_setup import AUTO_PAY, BASIC_LANDS, Setup, SetupRejected, apply_action, open_game, opening_decks, setup_choice
@@ -168,6 +169,11 @@ MECHANICAL_ACTIONS = frozenset(_SKIP)
 _PLAY = {'Pass', 'AnnounceCast', 'AnnounceActivate', 'Activate', 'ChooseTarget',
          'FinishTargets', 'Attack', 'Block', 'FinishAttackers', 'FinishBlockers',
          'OrderTrigger', 'ChooseTrigger', 'ChooseOptional', 'AssignDamage', 'FinishDamageAssignment'}
+
+
+def is_strategic_action(raw, action):
+    """Whether this native actor option contributes to a tactical label's loss."""
+    return action['kind'] not in MECHANICAL_ACTIONS and not _funding(raw, action)
 
 
 # Older admitted corpora used a narrower closed-board search. Their witnesses
