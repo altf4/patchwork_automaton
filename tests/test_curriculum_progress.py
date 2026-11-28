@@ -111,6 +111,77 @@ class ProgressTest(unittest.TestCase):
         run = self.get()['run']
         self.assertEqual((run['status'], run['error']), ('failed', 'No eligible candidate'))
 
+    def activate_control(self):
+        return self.write('rl-control.json', dict(rl_directory='universal-ppo', reward='universal',
+            control='Experiment E · round 50', control_sha256='frozen-e',
+            initial_policy_sha256='selected-mixed', scorer_sha256='universal-scorer',
+            weights={'cards': .15, 'creatures': .40, 'life': .30, 'mana': .10, 'resources': .05},
+            unit='universal-run.service'))
+
+    def test_universal_selector_supersedes_old_service_phase_and_results(self):
+        self.write('pipeline-status.json', dict(stage='reward_coverage_and_50k_ppo', status='blocked', error='archived failure'))
+        self.write('rl-progress.json', dict(phase='diagnostic_primary'))
+        self.write('rl-diagnostics/primary/progress.json', dict(completed=3400, total=4988))
+        self.write('rl-completion.json', dict(success=True, scheduled_training_games=40000))
+        self.write('supervised/selection.json', dict(status='selected', winner=dict(update=1000, model_sha256='selected-mixed')))
+        self.activate_control()
+        with patch.object(progress, 'service_state', return_value=None) as svc:
+            pending = progress.snapshot(self.root, 'archived-d.service')
+            svc.assert_called_once_with('universal-run.service')
+        self.assertEqual((pending['run']['status'], pending['run']['stage']), ('pending', 'ppo'))
+        self.assertEqual(pending['ppo']['diagnostics'], {})
+        self.assertEqual(pending['run']['name'], 'Experiment F')
+        self.assertEqual(pending['run']['directory'], self.root.name)
+        self.assertIsNone(pending['ppo']['training_games'])
+        self.assertEqual(pending['supervised']['selected']['sha256'], 'selected-mixed')
+        self.write('universal-ppo/rl-progress.json', dict(phase='training', round=1))
+        active = self.get()
+        self.assertEqual((active['run']['phase'], active['run']['status']), ('training', 'running'))
+        self.assertEqual(active['ppo']['training_games'], 0)
+        self.assertEqual(active['ppo']['recipe']['control_sha256'], 'frozen-e')
+        self.assertEqual(active['ppo']['recipe']['control'], 'Control')
+        page = (Path(progress.__file__).parent / 'curriculum_progress.html').read_text()
+        self.assertIn('<h1>Experiment F</h1>', page)
+        self.assertIn('<title>Experiment F</title>', page)
+
+    def test_hartford_evaluation_excluded_from_50k_and_scores_bound_to_opponent(self):
+        self.activate_control()
+        sub = 'universal-ppo/'
+        self.write(sub + 'rl-protocol.json', dict(config={'rounds': 50}, training_games=40000,
+            mirror_holdout_games=9000, final_holdout_games=1000, monitoring_replays=2000,
+            frozen_evaluation_games={'weighted': 1000, 'hartford': 2000}, frozen_measurements=[10, 25, 50]))
+        self.write(sub + 'rl-progress.json', dict(phase='hartford_evaluation', round=50))
+        self.write(sub + 'rl/report.json', dict(rounds=[dict(round=50, cohorts=dict(partitions={'training':40000,'validation':9000}))]))
+        overall = dict(games=1000, score=.52, wins=510, losses=470, draws=20, score_ci95=[.505,.535])
+        stats = dict(scheduled=1000, natural=980, wins=500, losses=460, draws=20, incomplete=20,
+                     natural_score=510/980, natural_score_ci95=[.505,.535])
+        for n in (10, 25, 50):
+            self.write(sub + f'rl/versus-control/weighted/round-{n:04d}.json', dict(round=n, pool='weighted',
+                       opponent_name='Control', opponent_sha256='frozen-e', overall=stats,
+                       combo_learner=dict(scheduled=96,natural=92,natural_score=.46)))
+            self.write(sub + f'rl/frozen-opponent/round-{n:04d}/summary.json',
+                       dict(round=n, opponent_checkpoint_sha256='frozen-e', overall=overall))
+        self.write(sub + 'rl/hartford-opponent/round-0050/results/game-000012.json', {})
+        s = self.get()
+        self.assertEqual(s['stages'][-1]['completed'], 50000)
+        self.assertEqual(s['run']['phase_progress']['label'], '10-deck evaluation against Control')
+        self.assertEqual(s['run']['phase_progress']['completed'], 1)
+        self.assertEqual(s['run']['phase_progress']['total'], 2000)
+        self.assertEqual(s['ppo']['monitoring_games'], 2000)
+        self.assertEqual([r['round'] for r in s['ppo']['evaluations']], [10,25,50])
+        self.assertEqual(s['ppo']['evaluations'][-1]['overall']['natural_score_ci95'], [.505,.535])
+        self.assertEqual(s['ppo']['evaluations'][-1]['combo_learner']['natural'], 92)
+        summary_path = sub + 'rl/hartford-opponent/round-0050/summary.json'
+        self.write(summary_path, dict(round=50, opponent_checkpoint_sha256='archived-imitation', overall=overall))
+        self.write(sub + 'rl/versus-control/hartford/round-0050.json', dict(round=50, pool='hartford',
+                   opponent_name='Control', opponent_sha256='archived-imitation', overall=stats))
+        self.assertEqual(len(self.get()['ppo']['evaluations']), 3)
+        self.write(sub + 'rl-completion.json', dict(success=True, completed_rounds=50, secondary_hartford_games=2000))
+        self.write(sub + 'rl-progress.json', dict(phase='complete'))
+        done = self.get()
+        self.assertEqual(done['run']['status'], 'completed')
+        self.assertEqual(done['ppo']['hartford_games'], 2000)
+
     def test_diversity_requires_exact_manifest_pin(self):
         self.write('data/full/manifest.json', dict(records_sha256='abc', independent_parents=30,
                    challenge=dict(families=['combat'], quotas=dict(training=10, test=10, validation=10))))
