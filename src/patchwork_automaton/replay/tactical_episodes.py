@@ -85,11 +85,21 @@ def sample_episode(runtime, puzzle, solver, learner, opponent, trial_seed, tempe
         goal = tuple(puzzle['solution']['score'])
         # A sampled defender may play a suboptimal reply. Report the comparison
         # to minimax as well as the actual objective measured at the horizon.
-        return dict(status='sampled', actor=active, objective=puzzle['solution']['objective'],
+        measured = dict(status='sampled', actor=active, objective=puzzle['solution']['objective'],
                     score=reached, minimax_score=goal, attained_minimax_or_better=reached >= goal,
                     native_outcome=result['native_outcome'], failure=result.get('failure'),
                     learner_choices=decisions[active], opponent_choices=sum(decisions.values())-decisions[active],
                     selected_actions=len(result['witness']))
+        if 'package' in puzzle['diversity']:
+            first = result['witness'][0]
+            measured.update(package=puzzle['diversity']['package'], deck=puzzle['diversity']['deck'],
+                            mechanism=puzzle['diversity']['mechanism'])
+            if goal[0] == 1:
+                measured['completed_lethal'] = reached[0] == 1
+            elif family == 'combo_threshold':
+                measured['failed_commitment'] = (reached[0] != 1 and first not in puzzle['solution']['accepted_actions']
+                                                 and first['kind'] in ('Activate', 'AnnounceActivate', 'AnnounceCast'))
+        return measured
 
 
 def evaluate(manifest_path, runtime, learner_path, opponent_path, learner_sha, opponent_sha,

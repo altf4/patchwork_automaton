@@ -9,6 +9,8 @@ import random
 from tempfile import TemporaryDirectory
 
 from .tactical_card_roles import named_card
+from . import tactical_combo as combo
+from .tactical_combo_decks import combo_partition
 from .tactical_combat_roles import MATCHUPS
 from .tactical_standard_pool import standard_pool_provenance, standard_role_cards
 from .tactical_coverage import DiversityAudit
@@ -32,7 +34,7 @@ VERSION = 1
 FAMILIES = (
     'combat', *SPELL_FAMILIES, 'protection', *RESOURCE_FAMILIES, *PLANNING_FAMILIES,
     *ZONE_FAMILIES, *BOARD_FAMILIES, *OPENING_FAMILIES, *EXCHANGE_FAMILIES, *SELECTION_FAMILIES,
-    *COMMITMENT_FAMILIES, *STACK_CHOICE_FAMILIES, *TURN_FAMILIES,
+    *COMMITMENT_FAMILIES, *STACK_CHOICE_FAMILIES, *TURN_FAMILIES, *combo.FAMILIES,
 )
 PARTITIONS = ('training', 'validation', 'test')
 
@@ -226,6 +228,10 @@ def parent_id(family, seed, decision, setup):
         key.extend([setup.tags['card_pool_sha256'], setup.tags.get('combat_matchup'), setup.tags.get('challenge')])
     if 'tactical_menu_version' in setup.tags:
         key.append(setup.tags['tactical_menu_version'])
+    if family in combo.FAMILIES:
+        key.extend(setup.tags.get(k) for k in ('engine', 'partner', 'vessel', 'opening'))
+        if 'specified_sampling' in setup.tags:
+            key.extend([setup.engine_seed, setup.tags['specified_sampling']])
     return digest(key)
 
 
@@ -307,8 +313,12 @@ def describe_position(raw, setup):
                       if o['controller'] == actor and o['zone'] == 'Battlefield' and o['kinds'] & 2)
         structure.extend([hand, mana])
     info = dict(shape=shape, structure_group=digest(structure), card_group=digest(role_cards), roles=role_cards)
+    if family in combo.FAMILIES:
+        info.update(combo.diversity(setup))
     if 'card_pool_sha256' in setup.tags:
         info['decision_card_roles'] = decision_card_roles(raw, setup)
+        if family in combo.FAMILIES:
+            info['decision_card_roles']['package'] = [setup.tags[k] for k in ('engine', 'partner', 'vessel') if setup.tags.get(k)]
     if family == 'combat' and 'card_pool_sha256' in setup.tags:
         cards = [named_card(o['name']) for o in creatures if not o.get('token')]
         info['combat_creatures'] = [dict(name=c.name, power=c.power, toughness=c.toughness,
@@ -338,6 +348,8 @@ def partition_for(structure_group, card_group):
 
 
 def position_partition(meta, holdout=None):
+    if 'package' in meta:
+        return combo_partition(meta, holdout)
     part, axis = partition_and_axis(meta['structure_group'], meta['card_group'])
     if holdout is None:
         return part, axis
@@ -407,13 +419,16 @@ class RecordValidator:
 
 
 def grade(family, game, raw, *, max_nodes, horizon, select_action=None, setup=None, runtime=None):
-    version = setup.tags.get('tactical_menu_version', 1) if setup is not None else MENU_VERSION
+    default_menu = MENU_VERSION if family in combo.FAMILIES else 1
+    version = setup.tags.get('tactical_menu_version', default_menu) if setup is not None else MENU_VERSION
     with menu_version(version):
         return _grade(family, game, raw, max_nodes=max_nodes, horizon=horizon,
                       select_action=select_action, setup=setup, runtime=runtime)
 
 
 def _grade(family, game, raw, *, max_nodes, horizon, select_action, setup, runtime):
+    if family in combo.FAMILIES:
+        return combo.solve_combo(game, raw, setup, runtime, max_nodes=max_nodes, select_action=select_action)
     options = dict(max_nodes=max_nodes)
     if select_action is not None:
         options['select_action'] = select_action
@@ -448,7 +463,12 @@ def _grade(family, game, raw, *, max_nodes, horizon, select_action, setup, runti
     raise ValueError(f'Unknown family {family}')
 
 
-def build_setup(runtime, seed, family, decision, variant, combat_matchup=None):
+def build_setup(runtime, seed, family, decision, variant, combat_matchup=None, *, combo_package=None, combo_mechanism=None,
+                combo_start='mixed', combo_deck_seed=None, combo_opponent_seed=None):
+    if family in combo.FAMILIES:
+        return combo.generate_combo(runtime, seed, family, variant=variant, package=combo_package,
+                                    mechanism=combo_mechanism, opening=combo_start,
+                                    deck_seed=combo_deck_seed, opponent_seed=combo_opponent_seed)
     if family in TURN_FAMILIES:
         return generate_turn_choice(runtime, seed, family)
     if family in STACK_CHOICE_FAMILIES:
@@ -478,12 +498,18 @@ def build_setup(runtime, seed, family, decision, variant, combat_matchup=None):
 
 def generate_dataset(runtime, output, *, family='combat', seed=42, count=100, max_nodes=6000,
                      horizon='return_attack', variants=(), partition='all', max_attempts=None, combat_matchup=None,
-                     holdout_card_seed=None):
+                     holdout_card_seed=None, combo_mechanism=None, combo_start='mixed',
+                     combo_deck_seed=None, combo_opponent_seed=None):
     """Publish a complete collection atomically at a fresh destination."""
     if family not in (*FAMILIES, 'all') or partition not in (*PARTITIONS, 'all'):
         raise ValueError('Unknown family or partition')
     if combat_matchup is not None and (family != 'combat' or combat_matchup not in MATCHUPS):
         raise ValueError('Choose a supported matchup with the combat family')
+    from .tactical_combo_decks import MECHANISMS
+    combo_configured = combo_start != 'mixed' or any(s is not None for s in (combo_mechanism, combo_deck_seed, combo_opponent_seed))
+    if (combo_configured and family not in combo.FAMILIES
+            or combo_start not in ('mixed', 'natural', 'conditioned') or combo_mechanism not in (*MECHANISMS, None)):
+        raise ValueError('Choose a supported mechanism and opening for a combo routine')
     if count < 1 or max_nodes < 1 or (max_attempts is not None and max_attempts < 1):
         raise ValueError('Counts and search budget must be positive')
     if horizon not in ('return_attack','current_combat'):
@@ -496,11 +522,23 @@ def generate_dataset(runtime, output, *, family='combat', seed=42, count=100, ma
     output.parent.mkdir(parents=True, exist_ok=True)
     runtime_info = runtime_fingerprint(runtime)
     selected = FAMILIES if family == 'all' else (family,)
+    combo_budget = (count * sum(f in combo.FAMILIES for f in selected) + len(selected) - 1) // len(selected)
     next_seed = random.Random(seed)
     stages, reasons, parts, cells, shapes, cards = (Counter() for _ in range(6))
     training_cells = Counter()
     audit = DiversityAudit()
     holdout = card_holdout(holdout_card_seed)
+    if combo_deck_seed is not None:
+        from .tactical_combo_decks import combo_groups, opponent
+        pkg, shell = combo.pilot_build(random.Random(combo_deck_seed), combo_deck_seed, mechanism=combo_mechanism)
+        if not combo.certified(runtime, pkg):
+            raise ValueError('The fixed deck seed selects a package without a native payoff witness')
+        enemy = opponent(random.Random(combo_opponent_seed or 0))[0]
+        meta = combo_groups([shell.deck, enemy], 0, pkg)
+        meta['roles'] = set(shell.deck) | (set(enemy) if combo_opponent_seed is not None else set())
+        fixed_split, _ = combo_partition(meta, holdout)
+        if fixed_split is None or partition not in ('all', fixed_split):
+            raise ValueError(f'Fixed combo deck is incompatible with the requested split or card reservations ({fixed_split})')
     holdout_axes = Counter()
     signatures = {}
     parent_counts = defaultdict(int)
@@ -525,9 +563,13 @@ def generate_dataset(runtime, output, *, family='combat', seed=42, count=100, ma
                 stages[name + '/proposed'] += 1
                 partition_name = None
                 base_view = base_solution = None
-                for variant in ('base', *(variants if name in ('combat', *SPELL_FAMILIES) else ())):
+                siblings = ('pressure',) if name == 'combo_threshold' and 'pressure' in variants else (
+                    variants if name in ('combat', *SPELL_FAMILIES) else ())
+                for variant in ('base', *siblings):
                     try:
-                        setup = build_setup(runtime, native_seed, name, decision, variant, combat_matchup)
+                        setup = build_setup(runtime, native_seed, name, decision, variant, combat_matchup,
+                                            combo_mechanism=combo_mechanism, combo_start=combo_start,
+                                            combo_deck_seed=combo_deck_seed, combo_opponent_seed=combo_opponent_seed)
                         pin_card_pool(setup, runtime)
                         parent = parent_id(name, native_seed, decision, setup)
                         with replay_setup(runtime, setup) as (game, raw):
@@ -543,6 +585,9 @@ def generate_dataset(runtime, output, *, family='combat', seed=42, count=100, ma
                                 raise SetupRejected('reserved partition')
                             if sig in signatures and signatures[sig] != parent:
                                 raise SetupRejected('duplicate parent position')
+                            if variant == 'base' and combo_deck_seed is None and audit.combo_package_full(partition_name, meta, combo_budget,
+                                                                              focused=combo_mechanism is not None):
+                                raise SetupRejected('training package cap')
                             solution = grade(name, game, raw, max_nodes=max_nodes, horizon=horizon, setup=setup, runtime=runtime)
                             if solution['status'] != 'verified':
                                 raise SetupRejected(solution['reason'])
@@ -611,6 +656,9 @@ def generate_dataset(runtime, output, *, family='combat', seed=42, count=100, ma
                         coverage_sha256=file_hash(stage/'coverage.json'), solver=dict(max_nodes=max_nodes,horizon=horizon),
                         variants=list(variants), partition=partition, combat_matchup=combat_matchup,
                         card_pool=standard_pool_provenance())
+        if family in combo.FAMILIES:
+            manifest['combo_sampling'] = dict(mechanism=combo_mechanism, opening=combo_start,
+                                              deck_seed=combo_deck_seed, opponent_seed=combo_opponent_seed)
         if holdout is not None:
             manifest['card_identity_holdout'] = holdout.receipt
         (stage / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')

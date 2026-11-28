@@ -10,23 +10,25 @@ from .tactical_holdout import card_holdout
 from .tactical_dataset import (FAMILIES, PARTITIONS, VERSION, build_setup, canonical, describe_position,
                                digest, file_hash, flip_evidence, grade, position_partition, position_signature, runtime_fingerprint, parent_id, pin_card_pool)
 from .tactical_standard_pool import standard_pool_provenance
+from .tactical_combo import FAMILIES as COMBO_FAMILIES
+from .tactical_combo_decks import packages
 from .tactical_spell_challenges import FAMILIES as SPELL_FLIP_FAMILIES, generate_spell_challenge
 from .tactical_setup import Setup, SetupRejected, generate_combat, replay_setup
 
 
-FLIP_FAMILIES = ('combat', *SPELL_FLIP_FAMILIES)
+FLIP_FAMILIES = ('combat', *SPELL_FLIP_FAMILIES, 'combo_threshold')
 
 
-def _candidate(runtime, family, seed, decision, purpose, needed, seen, solver, holdout=None):
+def _candidate(runtime, family, seed, decision, purpose, needed, seen, solver, holdout=None, combo_package=None):
     pair = purpose == 'flips'
     roots, rows = [], []
     for variant in (('base', 'pressure') if pair else ('base',)):
         if pair and family == 'combat':
             setup = generate_combat(runtime, seed, decision=decision, variant=variant, controlled_race=True)
-        elif pair:
+        elif pair and family != 'combo_threshold':
             setup = generate_spell_challenge(runtime, seed, family, variant)
         else:
-            setup = build_setup(runtime, seed, family, decision, variant)
+            setup = build_setup(runtime, seed, family, decision, variant, combo_package=combo_package)
         if pair:
             setup.tags['challenge'] = purpose
         pin_card_pool(setup, runtime)
@@ -97,12 +99,24 @@ def balanced_corpus(runtime, output, *, families, quotas, seed=42, purpose='cove
                     native_seed = rng.getrandbits(64)
                     decision = rng.choice(('attackers', 'blockers')) if family == 'combat' else None
                     proposals[family] += 1
+                    known = audit.training_combo_packages()
+                    package = None
+                    if (family in COMBO_FAMILIES and limits['training'] and needed['validation'] and known
+                            and not needed['training'] and (not needed['test'] or proposals[family] % 2)):
+                        package = rng.choice([p for p in packages() if p.key in known])
                     try:
-                        rows = _candidate(runtime, family, native_seed, decision, purpose, needed, seen, solver, holdout)
+                        rows = _candidate(runtime, family, native_seed, decision, purpose, needed, seen, solver, holdout, package)
                     except SetupRejected as error:
                         rejected[f'{family}/{error}'] += 1
                         continue
                     part = rows[0]['partition']
+                    meta = rows[0]['diversity']
+                    if part == 'validation' and 'package' in meta and limits['training'] and meta['package'] not in known:
+                        rejected[f'{family}/validation requires a familiar package'] += 1
+                        continue
+                    if audit.combo_package_full(part, meta, limits['training'] * sum(f in COMBO_FAMILIES for f in families)):
+                        rejected[f'{family}/training package cap'] += 1
+                        continue
                     if part == 'training' and proposals[family] % 4:
                         probability = audit.training_acceptance(family, rows[0]['diversity']['decision_card_roles'])
                         if random.Random('cards-' + rows[0]['parent_id']).random() > probability:
@@ -154,6 +168,7 @@ def verify_challenge(runtime, manifest, records_path):
             or any(type(n) is not int or n < 0 for n in config['quotas'].values())):
         raise ValueError('Invalid challenge families, purpose, or partition quotas')
     counts = Counter()
+    combo_keys = {part: set() for part in PARTITIONS}
     pending = None
     with Path(records_path).open() as stream:
         for line in stream:
@@ -162,6 +177,8 @@ def verify_challenge(runtime, manifest, records_path):
                 if pending is not None:
                     raise ValueError('Missing flip partner')
                 counts[row['family'], row['partition']] += 1
+                if row['family'] in COMBO_FAMILIES:
+                    combo_keys[row['partition']].add(row['diversity']['package'])
                 if config['purpose'] == 'flips':
                     pending = row
             elif (config['purpose'] == 'flips' and pending is not None and row['variant'] == 'pressure'
@@ -179,3 +196,7 @@ def verify_challenge(runtime, manifest, records_path):
                         for part, n in config['quotas'].items() if n})
     if pending is not None or counts != expected:
         raise ValueError('Challenge did not fulfill its declared independent-parent quotas')
+    if config['quotas']['training'] and combo_keys['validation'] - combo_keys['training']:
+        raise ValueError('A validation combo build lacks a familiar training package')
+    if combo_keys['test'] & (combo_keys['training'] | combo_keys['validation']):
+        raise ValueError('A held-out combo package appears in another split')
