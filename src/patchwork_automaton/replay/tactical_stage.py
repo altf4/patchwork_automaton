@@ -1,0 +1,355 @@
+"""Matched fixed-budget behavior cloning and validation for the Hartford tactical curriculum."""
+from collections import Counter, defaultdict, deque
+from functools import lru_cache
+import fcntl
+import hashlib
+import itertools
+import json
+import math
+from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
+
+import numpy as np
+
+from .cache_hartford_native import atomic_json, digest
+from .tactical_learning import score_shard, training_shards
+from .train_hartford_native import arrays_at
+
+
+def read_rows(path, shard):
+    directory = path.parent / shard['path']
+    source = directory / 'row-metadata.jsonl'
+    if not source.is_file() or digest(source) != shard.get('row_metadata_sha256'):
+        raise ValueError(f'Repack tactical data with hashed row metadata: {directory}')
+    rows = [json.loads(line) for line in source.read_text().splitlines()]
+    if (len(rows) != shard['samples'] or {row['parent_id'] for row in rows} != set(shard['parents'])
+            or any(row['partition'] != shard['partition'] for row in rows)):
+        raise ValueError('Tactical row provenance differs from the shard manifest')
+    for row in rows:
+        if 'factor_path' in row:
+            row['factor_path'] = tuple(row['factor_path'])
+    return rows
+
+
+def planned_batches(metadata, *, seed, updates, passes, parent_cap, batch_size):
+    """Within each pass, sample each row at most once; cap total presentations per parent."""
+    rng = np.random.default_rng(seed)
+    schedule, seen = [], Counter()
+    for _ in range(passes):
+        queues = defaultdict(deque)
+        for shard in rng.permutation(len(metadata)):
+            families = defaultdict(list)
+            for row_index in rng.permutation(len(metadata[shard])):
+                row = metadata[shard][row_index]
+                if seen[row['parent_id']] < parent_cap:
+                    families[row['family']].append(int(row_index))
+                    seen[row['parent_id']] += 1
+            for family, ids in families.items():
+                for start in range(0, len(ids), batch_size):
+                    queues[family].append((int(shard), ids[start:start+batch_size]))
+        # Interleave families across updates, even when the producer wrote
+        # one family's positions contiguously. One native shard funds a batch.
+        while queues and len(schedule) < updates:
+            for family in rng.permutation(sorted(queues)):
+                items = queues[family]
+                schedule.append(items.popleft())
+                if not items:
+                    del queues[family]
+                if len(schedule) == updates:
+                    break
+        if len(schedule) == updates:
+            break
+    selected = Counter(metadata[s][i]['parent_id'] for s, ids in schedule for i in ids)
+    return schedule, selected
+
+
+def replay_batches(shards, seed, batch_size):
+    rng = np.random.default_rng(seed)
+    for shard in rng.permutation(len(shards)):
+        count = shards[shard][1]
+        ids = rng.permutation(count).astype(np.int32)
+        for start in range(0, count, batch_size):
+            yield int(shard), ids[start:start+batch_size]
+
+
+def audit_replay_schedule(schedule, shards):
+    h = hashlib.sha256()
+    for shard, ids in schedule:
+        h.update(shards[shard][0].name.encode() + b'\0')
+        h.update(np.asarray([shard, len(ids)], dtype='<i8').tobytes())
+        h.update(np.asarray(ids, dtype='<i4').tobytes())
+    return h.hexdigest()
+
+
+def validation_schedule(shards, seed, batch_size, sample_limit):
+    result = []
+    for index, ids in replay_batches(shards, seed, batch_size):
+        take = min(sample_limit, len(ids))
+        result.append((index, ids[:take]))
+        sample_limit -= take
+        if not sample_limit:
+            break
+    return result
+
+
+def tactics_report(model, validation, families, stream):
+    metrics = defaultdict(lambda: np.zeros(3, dtype=np.float64))
+    parents = defaultdict(set)
+    threshold_roots = defaultdict(lambda: [0, 0.])
+    for path, metadata in validation:
+        arrays = arrays_at(path, allow_all_positive=True)
+        splits = arrays['action_splits']
+        rows = []
+        for i, row in enumerate(metadata):
+            segment = slice(splits[i], splits[i + 1])
+            if (int(arrays['family'][i]) != row['family_index'] or row['family'] != families[row['family_index']]
+                    or not np.isclose(row['weight'], arrays['sample_weight'][i])):
+                raise ValueError('Packed validation row differs from its encoded family or weight')
+            rows.append(((None, arrays['positive'][segment], arrays['eligible'][segment]), dict(row)))
+        for scored in score_shard(model, arrays, rows, stream, .5):
+            key = scored['family']
+            w = scored['weight']
+            metrics[key] += (w, w * scored['accepted_probability'], w * scored['greedy_accepted'])
+            parents[key].add(scored['parent_id'])
+            if key == 'combo_threshold' and scored['prefix_length'] == 0:
+                for tag in ('lethal', 'short_of_lethal'):
+                    if tag in scored['categories']:
+                        bucket = threshold_roots[tag]
+                        bucket[0] += 1
+                        bucket[1] += scored['strategic_accepted_probability']
+    if set(metrics) != set(families):
+        raise ValueError('Every registered tactical family needs informative validation parents')
+    by_family = {}
+    for key, (weight, probability, greedy) in metrics.items():
+        if not math.isclose(weight, len(parents[key]), rel_tol=1e-5):
+            raise ValueError('Validation rows must give each independent parent one vote')
+        by_family[key] = dict(parents=len(parents[key]), accepted_probability=probability/weight,
+                              greedy_accepted=greedy/weight)
+    def family_mean(names):
+        return float(np.mean([by_family[k]['accepted_probability'] for k in names])) if names else None
+    return dict(family_macro=family_mean(families), general_macro=family_mean([k for k in families if not k.startswith('combo_')]),
+                combo_macro=family_mean([k for k in families if k.startswith('combo_')]), by_family=by_family,
+                threshold_root_diagnostics={tag: dict(roots=n, strategic_error_probability=1.-probability/n)
+                                            for tag, (n, probability) in threshold_roots.items()})
+
+
+def select_candidate(baseline, candidates, tolerance):
+    viable = [c for c in candidates if c['tactical']['family_macro'] > baseline['tactical']['family_macro']
+              and c['replay']['cross_entropy'] <= baseline['replay']['cross_entropy'] + tolerance]
+    return max(viable, key=lambda c: (c['tactical']['family_macro'], -c['replay']['cross_entropy'], -c['update']),
+               default=None)
+
+
+class BoundedStage:
+    def __init__(self, args, admission):
+        replay, _, partitions = admission
+        packed = json.loads(args.tactical.read_text())
+        self.families = packed['families']
+        if getattr(args, 'require_all_families', True):
+            from .tactical_dataset import FAMILIES
+            if set(self.families) != set(FAMILIES):
+                raise ValueError('The production tactical stage requires all 38 curriculum families')
+        if (not self.families or len(self.families) != len(set(self.families))
+                or not 1 <= args.updates <= 1000 or not 1 <= args.max_tactical_passes <= 2
+                or min(args.max_parent_presentations, args.batch_size, args.tactical_batch_size,
+                       args.replay_validation_samples, args.checkpoints) < 1
+                or args.reserve_gib < 0 or not math.isfinite(args.learning_rate) or args.learning_rate <= 0
+                or not math.isfinite(args.replay_ce_tolerance) or args.replay_ce_tolerance < 0):
+            raise ValueError('Invalid supervised-stage budget or families')
+        self.train = training_shards(args.tactical, replay['encoder']['fingerprint'])
+        valid = training_shards(args.tactical, replay['encoder']['fingerprint'], partition='validation')
+        groups = {}
+        for part in ('training', 'validation'):
+            shards = [s for s in packed['shards'] if s['partition'] == part]
+            groups[part] = [read_rows(args.tactical, s) for s in shards]
+            if set().union(*({r['family'] for r in rows} for rows in groups[part])) != set(self.families):
+                raise ValueError(f'Missing tactical families in {part}')
+        self.valid = list(zip((p for p, _ in valid), groups['validation'], strict=True))
+        self.tactical_batches, _ = planned_batches(groups['training'], seed=args.seed, updates=args.updates,
+            passes=args.max_tactical_passes, parent_cap=args.max_parent_presentations, batch_size=args.tactical_batch_size)
+        self.replay_batches = list(itertools.islice(replay_batches(partitions['training'], args.seed, args.batch_size),
+                                                   len(self.tactical_batches)))
+        self.tactical_batches = self.tactical_batches[:len(self.replay_batches)]
+        n = len(self.replay_batches)
+        if not n:
+            raise ValueError('No matched training updates available')
+        exposures = Counter(groups['training'][s][i]['parent_id'] for s, ids in self.tactical_batches for i in ids)
+        repetitions = Counter((s, i) for s, indices in self.tactical_batches for i in indices)
+        by_family = defaultdict(Counter)
+        for shard, indices in self.tactical_batches:
+            for i in indices:
+                row = groups['training'][shard][i]
+                by_family[row['family']][row['parent_id']] += 1
+        if set(by_family) != set(self.families):
+            raise ValueError('The actual supervised update schedule does not include every tactical family')
+        self.validation_batches = validation_schedule(partitions['validation'], args.seed+1, args.batch_size,
+                                                     args.replay_validation_samples)
+        self.checks = sorted({math.ceil(n*k/min(n,args.checkpoints)) for k in range(1, min(n,args.checkpoints)+1)})
+        self.protocol = dict(format='hartford-bounded-tactical-v1', seed=args.seed, device=args.device,
+            replay_sha256=digest(args.replay), tactical_sha256=digest(args.tactical), parent_sha256=args.parent_sha256,
+            parent_manifest_sha256=digest(args.parent.with_suffix('.manifest.json')),
+            replay_batch_size=args.batch_size, tactical_batch_size=args.tactical_batch_size, learning_rate=args.learning_rate,
+            max_passes=args.max_tactical_passes, max_parent_presentations=args.max_parent_presentations,
+            requested_updates=args.updates, updates=n, checkpoints=self.checks, max_replay_passes=1,
+            replay_loss_fraction=.8, tactical_loss_fraction=.2, tactical_scoring_temperature=.5,
+            replay_validation_samples=sum(len(i) for _, i in self.validation_batches), replay_ce_tolerance=args.replay_ce_tolerance,
+            family_sampling='one minibatch per remaining family per shuffled cycle, without replacement within a pass',
+            actual_training_by_family={f: dict(distinct_parents=len(counts), presentations=sum(counts.values()),
+                                               max_parent_presentations=max(counts.values()))
+                                       for f, counts in sorted(by_family.items())},
+            distinct_training_parents=len(exposures), max_observed_parent_presentations=max(exposures.values()),
+            distinct_tactical_rows=len(repetitions), max_observed_row_presentations=max(repetitions.values()),
+            tactical_presentations=sum(exposures.values()), tactical_schedule_sha256=hashlib.sha256(
+                    json.dumps(self.tactical_batches, separators=(',', ':')).encode()).hexdigest(),
+            replay_schedule_sha256=audit_replay_schedule(self.replay_batches, partitions['training']),
+            replay_validation_schedule_sha256=audit_replay_schedule(self.validation_batches, partitions['validation']))
+
+    def fit_arm(self, model, optimizer, partitions, step, mixed_step, evaluate, save, root, actor_initial, critic_initial):
+        from ..neural.inference_processes import weights_digest
+        from ..neural.standard_policy import StandardPolicy
+        from .hartford_native_model import TensorStore
+
+        @lru_cache(maxsize=1)
+        def data(path, tactical=False):
+            return TensorStore(arrays_at(path, allow_all_positive=tactical)).data
+
+        @lru_cache(maxsize=2)
+        def aux_data(shard):
+            return TensorStore(arrays_at(self.train[shard][0], allow_all_positive=True)).data
+
+        def measure(update):
+            totals = np.zeros(4, dtype=np.float64)
+            for shard, ids in self.validation_batches:
+                loss, hits, weights, _ = (v.numpy() for v in evaluate(data(partitions['validation'][shard][0]), ids))
+                totals += [len(ids), weights.sum(), np.dot(loss, weights), np.dot(hits, weights)]
+            path = root / f'validation-{update:04d}.jsonl'
+            with path.with_suffix('.partial').open('w') as stream:
+                tactical = tactics_report(model, self.valid, self.families, stream)
+            path.with_suffix('.partial').replace(path)
+            return dict(update=update, replay=dict(samples=int(totals[0]), cross_entropy=totals[2]/totals[1],
+                                                   top1=totals[3]/totals[1]), tactical=tactical)
+        journal = root/'bounded-state.json'
+        if journal.exists():
+            state = json.loads(journal.read_text())
+            update = state['last_update']
+            name = f'update-{update:04d}'
+            model_path, opt_path = root/(name+'.keras'), root/(name+'-optimizer.npz')
+            if digest(model_path) != state['history'][-1]['model_sha256'] or digest(opt_path) != state['optimizer_sha256']:
+                raise ValueError('Retained checkpoint or optimizer differs from bounded resume receipt')
+            restored = StandardPolicy.load(model_path)
+            model.set_weights(restored.model.get_weights())
+            with np.load(opt_path, allow_pickle=False) as saved:
+                for i,v in enumerate(optimizer.variables):
+                    v.assign(saved[str(i)])
+            baseline, history = state['baseline'], state['history']
+        else:
+            update, history, baseline = 0, [], measure(0)
+        for index in range(update, len(self.replay_batches)):
+            shard, ids = self.replay_batches[index]
+            arrays = data(partitions['training'][shard][0])
+            if mixed_step is None:
+                outcome = step(arrays, ids)
+            else:
+                aux_shard, aux_ids = self.tactical_batches[index]
+                outcome = mixed_step(arrays, ids, aux_data(aux_shard), np.array(aux_ids, np.int32))
+            if not np.isfinite(float(outcome[0])):
+                raise ValueError('Nonfinite supervised update')
+            update = index+1
+            if update == 1 or update % 25 == 0 or update in self.checks:
+                atomic_json(root/'progress.json', dict(arm=root.name, update=update, target=len(self.replay_batches),
+                            loss=float(outcome[0]), auxiliary_loss=float(outcome[3])))
+            if update not in self.checks:
+                continue
+            if int(optimizer.iterations) != update or weights_digest(model.critic.get_weights()) != critic_initial:
+                raise ValueError('Bounded update budget or frozen critic differs')
+            name = f'update-{update:04d}'
+            save(name)
+            measured = measure(update)
+            measured.update(model=name+'.keras', model_sha256=digest(root/(name+'.keras')),
+                            manifest_sha256=digest(root/(name+'.manifest.json')),
+                            actor_sha256=weights_digest(model.actor.get_weights()))
+            history.append(measured)
+            opt_path = root/(name+'-optimizer.npz')
+            tmp = root/'optimizer.partial.npz'
+            np.savez(tmp, **{str(i):v.numpy() for i,v in enumerate(optimizer.variables)})
+            tmp.replace(opt_path)
+            atomic_json(journal, dict(last_update=update, baseline=baseline, history=history, optimizer_sha256=digest(opt_path)))
+            print(json.dumps(dict(arm=root.name, update=update, replay=measured['replay'],
+                                  tactical_family_macro=measured['tactical']['family_macro'])), flush=True)
+        if all(c['actor_sha256'] == actor_initial for c in history):
+            raise ValueError('No retained checkpoint changed the actor')
+        atomic_json(root/'result.json', dict(updates=update, baseline=baseline, history=history,
+                    actor_initial=actor_initial, critic_sha256=critic_initial, critic_unchanged=True))
+        data.cache_clear()
+        aux_data.cache_clear()
+
+
+def run(args):
+    args.output.mkdir(parents=True, exist_ok=True)
+    with (args.output/'supervised.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError('Another process is already training this supervised stage') from error
+        return _run(args)
+
+
+def _run(args):
+    from .train_hartford_native import checked_dataset, fit
+    from types import SimpleNamespace
+    if digest(args.parent) != args.parent_sha256:
+        raise ValueError('Imitation parent checksum differs')
+    admission = checked_dataset(args.replay)
+    stage = BoundedStage(args, admission)
+    root = args.output
+    frozen = root/'protocol.json'
+    if frozen.exists() and json.loads(frozen.read_text()) != stage.protocol:
+        raise ValueError('Cannot resume a different supervised-stage protocol')
+    atomic_json(frozen, stage.protocol)
+    results = {}
+    for arm in ('replay-only', 'mixed'):
+        where = root/arm
+        fit(SimpleNamespace(dataset=args.replay, output=where, seed=args.seed, epochs=1, patience=1,
+            learning_rate=args.learning_rate, device=args.device, batch_size=args.batch_size, smoke=False,
+            reserve_gib=args.reserve_gib, parent=args.parent, parent_sha256=args.parent_sha256,
+            tactical_dataset=args.tactical if arm=='mixed' else None, tactical_weight=.2),
+            admission=admission, stage=stage)
+        result = json.loads((where/'result.json').read_text())
+        if ([h['update'] for h in result['history']] != stage.checks or result['updates'] != stage.protocol['updates']
+                or not result['critic_unchanged']):
+            raise ValueError('Arm checkpoint history does not match the fixed budget')
+        for item in result['history']:
+            cp = where/item['model']
+            if digest(cp) != item['model_sha256'] or digest(cp.with_suffix('.manifest.json')) != item['manifest_sha256']:
+                raise ValueError('Retained checkpoint differs from the supervised receipt')
+        results[arm] = result
+    control, mixed = results['replay-only'], results['mixed']
+    if control['actor_initial'] != mixed['actor_initial'] or control['critic_sha256'] != mixed['critic_sha256']:
+        raise ValueError('Supervised arms started from different parent weights')
+    parent = mixed['baseline']
+    winner = select_candidate(parent, mixed['history'], args.replay_ce_tolerance)
+    selection = dict(status='blocked' if winner is None else 'selected',
+        rule='highest mixed validation family macro above imitation within the replay cross-entropy tolerance; ties use replay CE, then earlier update',
+        parent_sha256=args.parent_sha256, baseline=parent, replay_ce_tolerance=args.replay_ce_tolerance,
+        best_eligible_control=select_candidate(control['baseline'], control['history'], args.replay_ce_tolerance))
+    if winner is None:
+        selection['reason'] = 'No retained mixed checkpoint improved held-out tactical macro within the replay tolerance'
+    else:
+        match = next(c for c in control['history'] if c['update'] == winner['update'])
+        selection.update(winner=winner, matched_control=match,
+            tactical_gain_over_imitation=winner['tactical']['family_macro']-parent['tactical']['family_macro'],
+            tactical_gain_over_control=winner['tactical']['family_macro']-match['tactical']['family_macro'])
+        final = root/'selected'
+        if not final.exists():
+            with TemporaryDirectory(dir=root) as tmp:
+                out = Path(tmp)/'selected'; out.mkdir()
+                source = root/'mixed'/winner['model']
+                shutil.copyfile(source, out/'policy.keras')
+                shutil.copyfile(source.with_suffix('.manifest.json'), out/'policy.manifest.json')
+                out.rename(final)
+        if digest(final/'policy.keras') != winner['model_sha256'] or digest(final/'policy.manifest.json') != winner['manifest_sha256']:
+            raise ValueError('Published checkpoint differs from selected mixed weights')
+        selection['checkpoint'] = 'selected/policy.keras'
+    atomic_json(root/'selection.json', selection)
+    return selection

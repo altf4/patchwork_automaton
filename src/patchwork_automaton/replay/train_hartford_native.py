@@ -47,10 +47,10 @@ def arrays_at(directory, *, allow_all_positive=False):
     return arrays
 
 
-def fit(args):
+def fit(args, *, admission=None, stage=None):
     # A small explicit overfit/reload test checks array/model compatibility only;
     # it must not be mistaken for the full experiment or semantic validation.
-    dataset,encoder,partitions=checked_dataset(args.dataset, converter_smoke=args.smoke)
+    dataset,encoder,partitions=admission or checked_dataset(args.dataset, converter_smoke=args.smoke)
     from ..neural.devices import configure_runtime,device_scope,assert_model_device
     configure_runtime(args.device,hide_gpu=args.device=='cpu')
     import keras
@@ -87,6 +87,10 @@ def fit(args):
         protocol['tactical'] = dict(dataset_sha256=digest(tactical_path), weight=fraction,
             sampling='one shuffled tactical minibatch per replay update; cycle training shards',
             checkpoint_selection='original replay validation loss')
+    if stage is not None:
+        protocol.update(bounded_stage=stage.protocol, checkpoint_selection='retained fixed-update checkpoints')
+        if tactical is not None:
+            protocol['tactical'].update(sampling='bounded parent and row exposure', checkpoint_selection='held-out family macro')
     failures = None
     generalized = getattr(args, 'backup_examples', None) is not None
     failure_key = 'backup' if generalized else 'block_cancel'
@@ -252,6 +256,11 @@ def fit(args):
             target=args.output/(name+'.keras');temporary=args.output/(name+'.partial.keras')
             StandardPolicy(model,encoder).save(temporary)
             temporary.replace(target);temporary.with_suffix('.manifest.json').replace(target.with_suffix('.manifest.json'))
+
+        if stage is not None:
+            stage.fit_arm(model, optimizer, partitions, step, mixed_tactical if tactical is not None else None,
+                          evaluate, save, args.output, actor_initial, critic_initial)
+            return
 
         if args.smoke:
             tactical_batches = cycle_tactical(0) if tactical is not None else None
