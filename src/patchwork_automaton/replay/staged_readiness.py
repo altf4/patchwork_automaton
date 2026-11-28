@@ -7,12 +7,12 @@ from pathlib import Path
 
 import numpy as np
 
-from .runtime_227 import ACTION_CONTRACT, RUNTIME_REVISION, RUNTIME_SCHEMA
+from .runtime_227 import ACTION_CONTRACT, FEATURE_RUNTIME_REVISION, RUNTIME_SCHEMA
 
 
 PROTOCOL = 'arena-staged-training-v1'
 RECEIPT_NAME = 'training-readiness.json'
-RUNTIME = dict(revision=RUNTIME_REVISION, schema=RUNTIME_SCHEMA, action_contract=ACTION_CONTRACT)
+RUNTIME = dict(revision=FEATURE_RUNTIME_REVISION, schema=RUNTIME_SCHEMA, action_contract=ACTION_CONTRACT)
 
 
 def require(condition, message):
@@ -47,7 +47,9 @@ def verify_training_receipt(path, dataset):
     require(receipt.get('protocol') == PROTOCOL and receipt.get('success') is True,
             'Invalid staged training-readiness receipt')
     require(receipt.get('dataset_sha256') == digest(path), 'Training-readiness receipt does not match the dataset')
-    require(receipt.get('runtime') == RUNTIME and receipt.get('encoder_fingerprint') == dataset['encoder']['fingerprint'],
+    feature_runtime = dataset['encoder'].get('staged_runtime', {})
+    require(receipt.get('runtime') == RUNTIME and all(feature_runtime.get(k) == v for k, v in RUNTIME.items())
+            and receipt.get('encoder_fingerprint') == dataset['encoder']['fingerprint'],
             'Training-readiness receipt does not match the PR 687 feature contract')
     require(receipt.get('converter_sha256') == dataset['producer']['binary_sha256'],
             'Training-readiness receipt does not match the converter')

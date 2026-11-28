@@ -14,6 +14,31 @@ if find_spec('numpy'):
 
 @unittest.skipUnless(find_spec('numpy'), 'requires the neural extra')
 class TacticalStageTests(unittest.TestCase):
+    def test_replay_receipt_certifies_offline_features_independently_of_live_engine(self):
+        from patchwork_automaton.replay.runtime_227 import ACTION_CONTRACT, FEATURE_RUNTIME_REVISION, RUNTIME_REVISION, RUNTIME_SCHEMA
+        from patchwork_automaton.replay.staged_readiness import PROTOCOL, RECEIPT_NAME, verify_training_receipt
+        self.assertNotEqual(FEATURE_RUNTIME_REVISION, RUNTIME_REVISION)
+        feature = dict(revision=FEATURE_RUNTIME_REVISION, schema=RUNTIME_SCHEMA, action_contract=ACTION_CONTRACT)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/'dataset.json'
+            data = dict(captures=2, counts=dict(responses=13, informative_atomic=10),
+                        producer=dict(binary_sha256='producer'),
+                        encoder=dict(fingerprint='example', staged_runtime=dict(feature, stages=['declare'])))
+            receipt = dict(protocol=PROTOCOL, success=True, runtime=feature, encoder_fingerprint='example',
+                           converter_sha256='producer', coverage=dict(captures=2, responses=13, informative_decisions=10))
+            def record():
+                path.write_text(json.dumps(data))
+                receipt['dataset_sha256'] = digest(path)
+                (path.parent/RECEIPT_NAME).write_text(json.dumps(receipt))
+            record()
+            self.assertEqual(verify_training_receipt(path, data), receipt)
+            for section in (receipt['runtime'], data['encoder']['staged_runtime']):
+                section['revision'] = RUNTIME_REVISION
+                record()
+                with self.assertRaisesRegex(ValueError,'feature contract'):
+                    verify_training_receipt(path, data)
+                section['revision'] = FEATURE_RUNTIME_REVISION
+
     def test_schedule_limits_updates_passes_and_parent_exposure_across_shards(self):
         rows = [[{'family':'alpha', 'parent_id':'a'} for _ in range(25)], [{'family':'alpha', 'parent_id':'a'}, {'family':'beta', 'parent_id':'b'}]]
         opts = dict(seed=12, passes=2, updates=1000, parent_cap=6, batch_size=2)
