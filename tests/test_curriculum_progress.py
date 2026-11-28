@@ -182,6 +182,63 @@ class ProgressTest(unittest.TestCase):
         self.assertEqual(done['run']['status'], 'completed')
         self.assertEqual(done['ppo']['hartford_games'], 2000)
 
+    def test_skip_counts_survive_round_commit_without_counting_receipts_twice(self):
+        self.activate_control()
+        root = 'universal-ppo/rl'
+        live = root + '/rollouts/round-0005'
+        self.write('universal-ppo/rl-progress.json', dict(phase='training', round=5))
+        self.write(root + '/report.json', dict(rounds=[dict(round=4, cohorts=dict(partitions={'training':800,'validation':200}))]))
+        schedule = [dict(index=i, seed=10000+i, partition=part)
+                    for i, part in ((4703, 'training'), (4704, 'training'), (4705, 'validation'))]
+        self.write(live + '/schedule.json', schedule)
+        self.write(live + '/results/game-004703.json', {})
+        receipts = []
+        for deal in schedule[1:]:
+            skip = dict(deal, status='skipped', skip_reason='unsupported_observation')
+            receipts.append(skip)
+            self.write(live + f"/results/game-{deal['index']:06d}.json", skip)
+            path = self.write(live + f"/skipped/game-{deal['index']:06d}.json", skip)
+            os.utime(path, (deal['index'], deal['index']))
+        self.write(live + '/skipped/game-004701.json', dict(receipts[0], index=4701))
+        self.write(live + '/skipped/game-004703.json', dict(receipts[0], index=4703))
+        self.write(live + '/skipped/game-004702.json', {})
+        current = self.get()['ppo']
+        self.assertEqual((current['training_games'], current['holdout_games']), (802, 201))
+        self.assertEqual(current['skipped']['buckets']['training'], 1)
+        self.assertEqual(current['skipped']['buckets']['validation'], 1)
+        self.assertEqual(current['skipped']['latest']['index'], 4705)
+        self.assertEqual(current['skipped']['reasons'], {'unsupported_observation': 2})
+        self.write(root + '/rounds/round-0005/skipped.json', dict(games=receipts))
+        self.write(root + '/report.json', dict(rounds=[
+            dict(round=4, cohorts=dict(partitions={'training':800,'validation':200})),
+            dict(round=5, cohorts=dict(partitions={'training':2,'validation':1}, skipped=2,
+                 skipped_partitions={'training':1,'validation':1}, skip_reasons={'unsupported_observation':2}))]))
+        committed = self.get()['ppo']
+        self.assertEqual(committed['skipped'], current['skipped'])
+        self.assertEqual((committed['training_games'], committed['holdout_games']), (802,201))
+
+    def test_control_evaluation_skips_count_once_as_attempts_without_affecting_scores(self):
+        self.activate_control()
+        root = 'universal-ppo/rl'
+        self.write('universal-ppo/rl-protocol.json', dict(config=dict(rounds=50), frozen_measurements=[10,25,50]))
+        self.write('universal-ppo/rl-progress.json', dict(phase='frozen_evaluation', round=50))
+        live = root + '/frozen-opponent/round-0050'
+        good = dict(index=1, seed=123, partition='evaluation', opponent_checkpoint_sha256='frozen-e')
+        wrong = dict(good, index=2, opponent_checkpoint_sha256='different')
+        self.write(live + '/schedule.json', [good, wrong])
+        for deal in (good, wrong):
+            row = dict(deal, status='skipped', skip_reason='illegal_action')
+            self.write(live + f"/skipped/game-{deal['index']:06d}.json", row)
+        self.write(live + '/results/game-000001.json', {})
+        active = self.get()['ppo']
+        self.assertEqual((active['endpoint_games'], active['skipped']['buckets']['endpoint']), (1,1))
+        self.assertEqual(active['skipped']['reasons'], {'illegal_action':1})
+        self.assertEqual(active['evaluations'], [])
+        self.write(live + '/summary.json', dict(scheduled=1000, skipped=1,
+                   skip_reasons={'illegal_action':1}, opponent_checkpoint_sha256='frozen-e', overall=dict(games=999)))
+        done = self.get()['ppo']
+        self.assertEqual((done['endpoint_games'], done['skipped']['buckets']['endpoint']), (1000,1))
+
     def test_diversity_requires_exact_manifest_pin(self):
         self.write('data/full/manifest.json', dict(records_sha256='abc', independent_parents=30,
                    challenge=dict(families=['combat'], quotas=dict(training=10, test=10, validation=10))))

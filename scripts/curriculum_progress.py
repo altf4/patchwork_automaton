@@ -58,9 +58,9 @@ def project(data, kind):
             counts[key.rsplit('/', 1)[1]] += value
         return {p: counts[p] for p in PARTS}
     if kind == 'schedule':
-        return {row['index']: row['partition'] for row in data}
+        return {row['index']: row for row in data}
     if kind == 'rounds':
-        return {int(r['round']): r['cohorts']['partitions'] for r in data['rounds']}
+        return {int(r['round']): r['cohorts'] for r in data['rounds']}
     return data if isinstance(data, dict) else {}
 
 
@@ -282,14 +282,55 @@ def result_ids(directory):
         return None
 
 
-def frozen_games(directory, control_sha=None):
+def record_latest_skip(skips, row, number, bucket, seen):
+    if not skips['latest'] or seen > skips['latest']['observed_unix']:
+        skips['latest'] = dict(round=number, index=row['index'], bucket=bucket, reason=row['skip_reason'],
+                               observed_unix=seen)
+
+
+def skip_receipts(directory, number, bucket, skips, control_sha=None, *, count=True):
+    skipped = directory / 'skipped'
+    ids = result_ids(skipped) or set()
+    if not ids:
+        return set()
+    schedule = read(directory / 'schedule.json', 'schedule')
+    valid = set()
+    for index in ids:
+        path = skipped / f'game-{index:06d}.json'
+        row = read(path)
+        deal = schedule.get(index)
+        if (not deal or row.get('status') != 'skipped' or not isinstance(row.get('skip_reason'), str)
+                or any(row.get(k) != deal.get(k) for k in ('index', 'seed', 'partition'))
+                or (control_sha and (deal.get('opponent_checkpoint_sha256') != control_sha
+                                     or row.get('opponent_checkpoint_sha256') != control_sha))):
+            continue
+        part = bucket or deal['partition']
+        if part not in skips['buckets']:
+            continue
+        valid.add(index)
+        if count:
+            skips['buckets'][part] += 1
+            skips['reasons'][row['skip_reason']] += 1
+        record_latest_skip(skips, row, number, part, modified(path) or 0)
+    return valid
+
+
+def frozen_games(directory, number, bucket, skips, control_sha=None):
     report = read(directory / 'summary.json')
     if report and control_sha and report.get('opponent_checkpoint_sha256') != control_sha:
         return None, None
+    # The evaluator verifies the complete schedule before publishing its summary.
+    # Use its totals on completion, including when per-game receipts were archived.
+    summarized = control_sha and report.get('skipped') is not None and report.get('overall', {}).get('games') is not None
+    if summarized:
+        skips['buckets'][bucket] += report['skipped']
+        skips['reasons'].update(report.get('skip_reasons', {}))
+    verified = skip_receipts(directory, number, bucket, skips, control_sha, count=not summarized) if control_sha else set()
     if report.get('overall', {}).get('games') is not None:
-        return report['overall']['games'], modified(directory / 'summary.json')
+        return report.get('scheduled', report['overall']['games'] + len(verified)), modified(directory / 'summary.json')
     ids = result_ids(directory / 'results')
-    return (len(ids) if ids is not None else None), modified(directory / 'results')
+    return (len((ids or set()) | verified) if ids is not None or verified else None), latest(
+        modified(directory / 'results'), modified(directory / 'skipped'))
 
 
 def evaluation_score(directory, pool, number, control_sha):
@@ -297,7 +338,7 @@ def evaluation_score(directory, pool, number, control_sha):
     if (not control_sha or report.get('opponent_sha256') != control_sha or report.get('pool') != pool
             or report.get('round') != number or report.get('opponent_name') != 'Control'):
         return None
-    fields = ('scheduled', 'natural', 'wins', 'losses', 'draws', 'incomplete', 'natural_score', 'natural_score_ci95')
+    fields = ('scheduled', 'natural', 'skipped', 'wins', 'losses', 'draws', 'incomplete', 'natural_score', 'natural_score_ci95')
     return dict(pool=pool, round=number, **{group: {k: report[group].get(k) for k in fields}
                 for group in ('overall', 'combo_learner') if isinstance(report.get(group), dict)})
 
@@ -319,29 +360,52 @@ def ppo(root, protocol, recipe=None):
     fixed = tuple(protocol.get(k) for k in ('rl_training_games', 'rl_mirror_games', 'rl_endpoint_games')) == (40000, 9000, 1000)
     rounds_total = config.get('rounds', 50 if fixed else None)
     milestones = audited.get('frozen_measurements', (10, 25, 50) if fixed else ())
-    active_round = runner.get('round')
+    active_round = runner.get('round') or (inner.get('round') if phase == 'failed' else None)
     current = max(rounds, default=0) if runner or rounds else None
     tallies = Counter()
-    for partitions in rounds.values():
-        tallies.update(partitions)
+    skips = dict(buckets=dict.fromkeys(('training', 'validation', 'monitoring', 'endpoint', 'supplemental'), 0),
+                 reasons=Counter(), latest=None)
+    for number, cohort in rounds.items():
+        tallies.update(cohort['partitions'])
+        if recipe and cohort.get('skipped'):
+            # The committed cohort already counts every scheduled attempt, including skips.
+            for partition, count in cohort.get('skipped_partitions', {}).items():
+                if partition in ('training', 'validation'):
+                    skips['buckets'][partition] += count
+            skips['reasons'].update(cohort.get('skip_reasons', {}))
+            # Keep counts single-sourced in the report. Read the newest durable receipt
+            # separately, since a generation of the trainer can prune rollout artifacts.
+            archive = read(directory / 'rounds' / f'round-{number:04d}' / 'skipped.json')
+            live = directory / 'rollouts' / f'round-{number:04d}'
+            for row in archive.get('games', []):
+                if (row.get('status') != 'skipped' or not isinstance(row.get('index'), int)
+                        or row.get('partition') not in ('training', 'validation') or not row.get('skip_reason')):
+                    continue
+                path = live / 'skipped' / f"game-{row['index']:06d}.json"
+                seen = modified(path) or modified(directory / 'rounds' / f'round-{number:04d}' / 'skipped.json') or 0
+                record_latest_skip(skips, row, number, row['partition'], seen)
     # report.json counts only committed rounds. During rollout, count each atomically
     # published result once and look up its actual partition in the pinned deal schedule.
     partial = None
-    if phase == 'training' and active_round and active_round not in rounds:
+    if (phase == 'training' or (phase == 'failed' and runner.get('stage') == 'training')) and active_round and active_round not in rounds:
         game_dir = directory / 'rollouts' / f'round-{active_round:04d}'
         schedule = read(game_dir / 'schedule.json', 'schedule')
         ids = result_ids(game_dir / 'results')
-        if schedule and ids is not None:
-            classified = Counter(schedule[index] for index in ids if index in schedule)
+        verified = skip_receipts(game_dir, active_round, None, skips) if recipe else set()
+        if schedule and (ids is not None or verified):
+            classified = Counter(schedule[index]['partition'] for index in ((ids or set()) | verified)
+                                 if index in schedule)
             tallies.update(classified)
-            partial = phase_count('Collecting round games', sum(classified.values()), len(schedule), 'games')
-            date = latest(date, modified(game_dir / 'results'))
+            partial = phase_count('Collecting round games', sum(classified.values()), len(schedule),
+                                  'games attempted' if recipe else 'games')
+            date = latest(date, modified(game_dir / 'results'), modified(game_dir / 'skipped'))
     monitoring, endpoint = None, None
     current_eval = None
     evaluations = []
     for number in milestones:
         weighted = directory / 'frozen-opponent' / f'round-{number:04d}'
-        n, updated = frozen_games(weighted, recipe.get('control_sha256') if recipe else None)
+        n, updated = frozen_games(weighted, number, 'endpoint' if number == rounds_total else 'monitoring',
+                                  skips, recipe.get('control_sha256') if recipe else None)
         if recipe:
             score = evaluation_score(directory, 'weighted', number, recipe.get('control_sha256'))
             if score:
@@ -357,7 +421,7 @@ def ppo(root, protocol, recipe=None):
     hartford_total = audited.get('frozen_evaluation_games', {}).get('hartford')
     if recipe is not None and rounds_total:
         supplemental = directory / 'hartford-opponent' / f'round-{rounds_total:04d}'
-        hartford, updated = frozen_games(supplemental, recipe.get('control_sha256'))
+        hartford, updated = frozen_games(supplemental, rounds_total, 'supplemental', skips, recipe.get('control_sha256'))
         date = latest(date, updated)
         score = evaluation_score(directory, 'hartford', rounds_total, recipe.get('control_sha256'))
         if score:
@@ -410,7 +474,8 @@ def ppo(root, protocol, recipe=None):
                   endpoint_games=endpoint, endpoint_games_total=audited.get('final_holdout_games', protocol.get('rl_endpoint_games')),
                   monitoring_games=monitoring, monitoring_games_total=audited.get('monitoring_replays', 2000 if fixed else None),
                   hartford_games=hartford, hartford_games_total=hartford_total,
-                  evaluations=evaluations, recipe=recipe, diagnostics=diagnostic, updated_at=timestamp(date), error=runner.get('error'))
+                  evaluations=evaluations, skipped=skips if recipe else None, recipe=recipe, diagnostics=diagnostic,
+                  updated_at=timestamp(date), error=runner.get('error'))
     return result, date, active, bool(end.get('success'))
 
 
