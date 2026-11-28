@@ -6,9 +6,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from examples.produce_tactical_curriculum import check_mechanisms, main
+from examples.produce_tactical_curriculum import check_mechanisms, contains_test_package, main
 from examples.verify_tactical_scenarios import verify
 from patchwork_automaton.replay.tactical_combo import FAMILIES
+from patchwork_automaton.replay.tactical_combo_decks import packages
 
 RUNTIME = Path(os.environ.get('TACTICAL_RUNTIME', '.local/control-runtime/runtime'))
 
@@ -16,6 +17,15 @@ RUNTIME = Path(os.environ.get('TACTICAL_RUNTIME', '.local/control-runtime/runtim
 class ProductionTests(unittest.TestCase):
     def config(self, seed):
         return dict(families=FAMILIES, holdout_card_seed=seed, pilot_training=100, validation=100, test=100)
+
+    def test_ordinary_deck_cannot_sneak_a_heldout_package_into_training(self):
+        core = next(p.names for p in packages() if int(p.key[:8], 16) % 5 == 0)
+        row = dict(partition='training', diversity={}, setup=dict(decks=[list(core), ['Island']]))
+        self.assertTrue(contains_test_package(row))
+        row['partition'] = 'test'
+        self.assertFalse(contains_test_package(row))
+        row.update(partition='training', setup=dict(decks=[[core[0]], list(core[1:])]))
+        self.assertFalse(contains_test_package(row))
 
     @patch('examples.produce_tactical_curriculum.certified', return_value=True)
     def test_reserving_an_entire_mechanism_is_rejected(self, _):
