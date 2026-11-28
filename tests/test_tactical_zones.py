@@ -21,6 +21,22 @@ class ZoneTests(unittest.TestCase):
         self.assertEqual(self.grade('library_clock', 4)[1]['categories'], ['cast draw spell'])
         self.assertEqual(self.grade('library_clock', 0)[1]['categories'], ['hold draw spell'])
 
+    def test_library_clock_can_compare_two_draw_spells_at_the_same_native_root(self):
+        raw, result = self.grade('library_clock', 1)
+        names = {o['id']: o['name'] for o in raw['objects']}
+        offered = {names[a['card']] for a in result['offered_actions'] if a['kind'] == 'AnnounceCast'}
+        accepted = {names[a['card']] for a in result['accepted_actions'] if a['kind'] == 'AnnounceCast'}
+        self.assertEqual(len(offered), 2)
+        self.assertEqual(len(accepted), 1)
+
+    def test_library_clock_reaches_real_damage_and_an_opposing_attacker(self):
+        raw, result = self.grade('library_clock', 7)
+        enemy = [o for o in raw['objects'] if o['zone'] == 'Battlefield' and o['kinds'] & 1
+                 and o['controller'] != raw['actor']]
+        self.assertTrue(enemy)
+        self.assertLess(raw['players'][int(raw['actor'][1])]['life'], 20)
+        self.assertEqual(result['categories'], ['hold draw spell'])
+
     def test_disruption_candidates_are_revealed_at_the_current_boundary(self):
         raw, result = self.grade('hand_disruption', 11)
         visible = {ref['card'] for ref in raw['known_hand']}
