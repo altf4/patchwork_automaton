@@ -42,6 +42,20 @@ def _package_pool(part, holdout_seed, known):
     return tuple(by_mechanism.values())
 
 
+@lru_cache(maxsize=1)
+def _heldout_packages():
+    return tuple(frozenset(p.names) for p in packages() if int(p.key[:8], 16) % 5 == 0)
+
+
+def contains_test_package(row):
+    if row['partition'] == 'test' or 'package' in row['diversity']:
+        return False
+    # Full combo builds already exclude undeclared package pieces in combo_groups.
+    # A small tactical deck could still coincidentally include both held-out pieces.
+    return any(any(core <= names for core in _heldout_packages())
+               for names in map(set, row['setup']['decks']))
+
+
 def check_mechanisms(runtime, config):
     """Reject seeds that reserve an indispensable engine or its only working partner."""
     if not set(COMBO) <= set(config['families']):
@@ -57,9 +71,10 @@ def check_mechanisms(runtime, config):
 
 
 def mechanism_targets(conn, config, family, stage, needed):
-    # Use the execution family as a backstop when other routines naturally miss
-    # one of the mechanisms. Very small diagnostic corpora can report partial coverage.
-    if family != 'combo_execution' or not set(COMBO) <= set(config['families']):
+    # Assembly can grade selection for all five mechanisms, including those whose
+    # execution prompt rarely has an immediate native lethal.
+    # Very small diagnostic corpora can report partial coverage.
+    if family != 'combo_assembly' or not set(COMBO) <= set(config['families']):
         return {}
     targets = {}
     for part in ('training', 'test'):
@@ -112,6 +127,9 @@ def connect(root, config):
             id integer primary key, family text, part text, stage text, parent text unique, sig text unique,
             pkg text, natural integer, record text);
         create index if not exists cell on records(family,part,stage);
+        create index if not exists combo_package on records(part,pkg) where pkg is not null;
+        create index if not exists combo_mechanism on records(part,stage,json_extract(record,'$.diversity.mechanism'))
+            where pkg is not null;
         create table if not exists reasons(stage text,family text,reason text,n integer,primary key(stage,family,reason));
     """)
     with conn:
@@ -149,6 +167,9 @@ def write_batch(conn, config, stage, family, cursor, rows, rejected, audit):
         for row in rows:
             part, meta = row['partition'], row['diversity']
             if remaining[part] <= 0:
+                continue
+            if contains_test_package(row):
+                rejected['held-out combo package in a tactical deck'] += 1
                 continue
             missing = targets.get(part, [])
             if remaining[part] <= len(missing) and meta.get('mechanism') not in missing:
@@ -292,6 +313,8 @@ def publish(root, config, runtime, stage):
                         part, axis = position_partition(row['diversity'], holdout)
                         if (part, axis) != (row['partition'], row['holdout_axis']):
                             raise ValueError('Stored position violates its frozen partition assignment')
+                        if contains_test_package(row):
+                            raise ValueError('Held-out combo package appears in another curriculum family')
                         family = row['family']
                         parents[f'{family}/{part}'] += 1
                         axes[f'{part}/{axis}'] += 1
