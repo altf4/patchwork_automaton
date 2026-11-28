@@ -1,4 +1,4 @@
-"""Resume the isolated human-imitation, procedural curriculum and matched D run."""
+"""Run Experiment F from human imitation through the 38-routine curriculum and universal-reward PPO."""
 import argparse
 from contextlib import contextmanager
 import fcntl
@@ -102,19 +102,43 @@ def run(args):
                 raise ValueError('Packed labels do not match the full curriculum or the imitation model')
         supervised = root / 'supervised'
         with stage(root, 'supervised_pretraining'):
-            execute('-m', 'examples.train_tactical_stage', '--replay', replay, '--tactical', packed / 'dataset.json',
-                    '--parent', parent, '--parent-sha256', IMITATION, '--output', supervised,
-                    '--tactical-batch-size', 128, '--updates', 1000, '--device', 'gpu', gpu=True)
+            if not (supervised / 'selection.json').exists():
+                execute('-m', 'examples.train_tactical_stage', '--replay', replay, '--tactical', packed / 'dataset.json',
+                        '--parent', parent, '--parent-sha256', IMITATION, '--output', supervised,
+                        '--tactical-batch-size', 128, '--updates', 1000, '--device', 'gpu', gpu=True)
+            protocol = read(supervised / 'protocol.json')
+            expected = dict(parent_sha256=IMITATION, replay_sha256=REPLAY, tactical_sha256=sha(packed / 'dataset.json'),
+                            seed=42, requested_updates=1000, tactical_batch_size=128, tactical_loss_fraction=.2)
+            if any(protocol.get(key) != value for key, value in expected.items()):
+                raise ValueError('Published supervised protocol differs from the curriculum recipe')
             selection = read(supervised / 'selection.json')
             model = supervised / 'selected/policy.keras'
-            if selection['status'] != 'selected' or sha(model) != selection['winner']['model_sha256']:
+            if (selection['status'] != 'selected' or selection['parent_sha256'] != IMITATION
+                    or sha(model) != selection['winner']['model_sha256']
+                    or sha(model.with_suffix('.manifest.json')) != selection['winner']['manifest_sha256']):
                 raise ValueError('A verified mixed checkpoint is required for PPO')
-        with stage(root, 'reward_coverage_and_50k_ppo'):
-            execute(PROJECT / 'scripts/run_curriculum_d_ppo.py', '--run-root', root, '--bench', bench,
-                    '--d-project', args.d_project.resolve(strict=True),
-                    '--diagnostic-assets', args.diagnostic_assets.resolve(strict=True),
-                    '--parent-sha256', sha(model), gpu=True)
-            if not read(root / 'rl-completion.json')['success']:
+        with stage(root, 'universal_50k_ppo'):
+            from curriculum_e_coverage import verified_gate
+            from run_curriculum_e_ppo import CONTROL, CONTROL_DIR
+            project = (args.e_project or bench / 'hartford-experiment-e-20261127/project').resolve(strict=True)
+            gate = verified_gate(bench, project, runtime=runtime)
+            evidence = read(gate)
+            if sha(bench / CONTROL_DIR / 'policy.keras') != CONTROL:
+                raise ValueError('Frozen Control checkpoint differs from the promoted model')
+            selector = dict(experiment='Experiment F', reward='universal', control='Control', control_round=50,
+                            control_sha256=CONTROL, initial_policy_sha256=selection['winner']['model_sha256'],
+                            scorer_sha256=evidence['scorer_sha256'], weights=evidence['weights'],
+                            diagnostic_sha256=sha(gate), activation_semantics_sha256=evidence['activation_semantics_sha256'],
+                            rl_directory='universal-ppo', unit=args.unit)
+            selector_path = root / 'rl-control.json'
+            if selector_path.exists():
+                previous = read(selector_path)
+                if any(previous.get(key) != value for key, value in selector.items() if key != 'unit'):
+                    raise ValueError('Experiment F run directory already has a different Control or reward')
+            publish(selector_path, selector)
+            execute(PROJECT / 'scripts/run_curriculum_e_ppo.py', '--run-root', root, '--bench', bench,
+                    '--e-project', project, '--parent-sha256', selector['initial_policy_sha256'], gpu=True)
+            if not read(root / selector['rl_directory'] / 'rl-completion.json')['success']:
                 raise ValueError('Missing 50-round completion receipt')
         publish(root / 'pipeline-status.json', dict(status='complete', updated_unix=time.time()))
 
@@ -125,8 +149,8 @@ if __name__ == '__main__':
     parser.add_argument('--bench', type=Path, default=Path('/home/altf4/benchmarks'))
     parser.add_argument('--runtime', type=Path, required=True)
     parser.add_argument('--replay', type=Path, required=True)
-    parser.add_argument('--d-project', type=Path, required=True)
-    parser.add_argument('--diagnostic-assets', type=Path, required=True)
+    parser.add_argument('--e-project', type=Path, help='Frozen source release for the Control recipe')
+    parser.add_argument('--unit', help='Systemd service name used by the live dashboard')
     parser.add_argument('--workers', type=int, default=16)
     parser.add_argument('--pack-workers', type=int, default=4)
     run(parser.parse_args())
