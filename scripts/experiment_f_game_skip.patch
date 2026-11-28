@@ -1,0 +1,235 @@
+diff --git a/examples/evaluate_intermediate_rewards.py b/examples/evaluate_intermediate_rewards.py
+index a9e00c2..507d206 100644
+--- a/examples/evaluate_intermediate_rewards.py
++++ b/examples/evaluate_intermediate_rewards.py
+@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
+ from pathlib import Path
+ 
+ from examples.evaluate_arena_imitation import evaluation_row
+-from examples.train_native_ppo import read_collection, runtime_receipt, source_pins, staged_environment, verify_recovery_receipts
++from examples.train_native_ppo import admit_game_row, record_skip, skip_counts, read_collection, runtime_receipt, source_pins, staged_environment, verify_recovery_receipts
+ from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
+ from patchwork_automaton.replay.native_ppo_experiment import FAMILY_REWARD_PROTOCOL, INTERMEDIATE_PROTOCOL, UNIVERSAL_REWARD_PROTOCOL, pin_json, read
+ from patchwork_automaton.rl.hartford_evaluation import outcome_summary, sha256, summarize, validate_row
+@@ -98,14 +98,18 @@ async def evaluate(args):
+ 
+     def checked(game):
+         index = game['index']
+-        row = validate_row(evaluation_row(game), expected[index], checkpoint_round=args.round)
++        row = admit_game_row(evaluation_row(game), expected[index], args.round)
++        if row['status'] == 'skipped':
++            record_skip(output, row)
++            return row
++        row = validate_row(row, expected[index], checkpoint_round=args.round)
+         if row.get('playback_pipeline') != 'direct':
+             raise ValueError('Evaluation did not use Direct playback')
+         return row
+ 
+     def completed(game):
+         row = checked(game)
+-        pin_json(output / 'results' / f"game-{row['index']:06d}.json", row)
++        pin_json(output / 'results' / f"game-{row['index']:06d}.json", evaluation_row(game))
+ 
+     # Recover a completed worker handoff even if the parent process stopped
+     # before writing its result. Use the same checksummed receipts as training.
+@@ -147,7 +151,7 @@ async def evaluate(args):
+     pin_json(output / 'summary.json', dict(arm=config['intermediate_rewards'], round=args.round,
+         policy_sha256=commits[str(args.round)]['policy.keras'], opponent_checkpoint_sha256=config['parent_sha256'],
+         **recoveries, **(dict(opponent_name='Control', evaluation_pool=pool) if universal else {}),
+-        overall=overall, by_learner_deck=by_deck))
++        overall=overall, by_learner_deck=by_deck, **skip_counts(games)))
+ 
+ 
+ if __name__ == '__main__':
+diff --git a/examples/train_native_ppo.py b/examples/train_native_ppo.py
+index 55482f5..1d1175e 100644
+--- a/examples/train_native_ppo.py
++++ b/examples/train_native_ppo.py
+@@ -11,6 +11,7 @@ import fcntl
+ import gc
+ import json
+ import os
++import re
+ from pathlib import Path
+ import shutil
+ import subprocess
+@@ -204,6 +205,77 @@ def normalize_row(row):
+     return row
+ 
+ 
++def skip_reason(row):
++    """Recognize a rejected action or representation gap from this game's worker traceback."""
++    if row.get('status') != 'error':
++        return None
++    trace = row.get('error') or ''
++    frames = re.findall(r'^  File "([^"]+)", line \d+, in ([^\n]+)$', trace, re.M)
++    if not frames or not any(path.endswith('/rl/standard_imitation.py') and fn == 'play' for path, fn in frames):
++        return None
++    path, function = frames[-1]
++    exception, _, message = trace.rstrip().splitlines()[-1].partition(': ')
++    name = exception.rsplit('.', 1)[-1]
++    if (name == 'EngineError' and message == 'IllegalAction' and path.endswith('/rustmage.py')
++            and function in ('request', '_check_response')
++            and any(frame.endswith('/rustmage.py') and f in ('act', 'step') for frame, f in frames)):
++        return 'illegal_response'
++    if name == 'UnsupportedInteraction' and path.endswith('/backends/rustmage.py') and message == 'Option is not offered':
++        return 'illegal_response'
++    if name == 'ValueError' and path.endswith('/replay/runtime_213.py') and message.startswith(
++            ('Unsupported schema-213 action fields:', 'Missing explicit schema-213 projection:')):
++        return 'unsupported_decision'
++    if name == 'UnsupportedInteraction':
++        if path.endswith(('/neural/standard_features.py', '/neural/standard_choice_features.py')):
++            return 'unsupported_decision'
++        if path.endswith('/backends/rustmage.py') and function == 'action_options':
++            return 'unsupported_decision'
++        if path.endswith(('/replay/runtime_225.py', '/replay/runtime_227.py')):
++            if function in ('context', 'action_context', 'project_categories', 'project_action', '_source_graveyard'):
++                return 'unsupported_decision'
++            if function == 'validate' and not message.startswith('Unvalidated '):
++                return 'unsupported_decision'
++    if (name == 'ValueError' and path.endswith('/replay/native_action_features.py')
++            and message == 'Action semantic key is outside the frozen vocabulary'):
++        return 'unsupported_decision'
++    return None
++
++
++def admit_game_row(raw, planned, version):
++    """Validate immutable identity before admitting either an outcome or a zero-target skip."""
++    row = normalize_row(raw)
++    reason = skip_reason(row)
++    if not reason:
++        validate_collection([row], [planned], version)
++        return row
++    if (not planned.get('outcome_only') or row.get('behavior_version') != version
++            or any(row.get(key) != value for key, value in planned.items())
++            or row.get('trajectories') != [] or row.get('playback_pipeline') != 'direct'
++            or any(key in row for key in ('backup_auxiliary', 'rollback_training', 'rollback_training_by_seat'))
++            or row.get('winner_seat') is not None or row.get('draw') or row.get('learner_won')):
++        raise ValueError('Game-local skip has inconsistent schedule, targets or playback')
++    return dict(row, status='skipped', skip_reason=reason)
++
++
++def record_skip(directory, row):
++    if row['status'] == 'skipped':
++        receipt = {key: value for key, value in row.items() if key not in POST_HANDOFF_FIELDS}
++        pin_json(Path(directory) / 'skipped' / f"game-{row['index']:06d}.json", receipt)
++
++
++def skip_counts(rows):
++    skipped = [row for row in rows if row['status'] == 'skipped']
++    return dict(scheduled=len(rows), skipped=len(skipped),
++                skip_reasons=dict(Counter(r['skip_reason'] for r in skipped)),
++                skipped_partitions=dict(Counter(r['partition'] for r in skipped)))
++
++
++def counted_cohorts(rows):
++    scored = [row for row in rows if row['status'] != 'skipped']
++    return dict(cohort_counts(scored), attempted_games=len(rows),
++                partitions=dict(Counter(row['partition'] for row in rows)), **skip_counts(rows))
++
++
+ def read_collection(directory, schedule, version):
+     """Adopt only complete, checksummed handoffs; never rerun a completed game."""
+     directory = Path(directory)
+@@ -245,7 +317,7 @@ def read_collection(directory, schedule, version):
+     if set(rows) != handoff_ids:
+         raise ValueError('Published result is missing its completed handoff')
+     for index, row in rows.items():
+-        validate_collection([row], [expected[index]], version)
++        record_skip(directory, admit_game_row(row, expected[index], version))
+         for trajectory in row['trajectories']:
+             if sha256(trajectory['path']) != trajectory['sha256']:
+                 raise ValueError('Recorded trajectory checksum differs')
+@@ -311,7 +383,7 @@ async def collect(model, trainer, schedule, directory, version, config, progress
+                     trajectory['sha256'] = sha256(trajectory['path'])
+                 # Retain failure evidence before validation fails closed.
+                 pin_json(directory / 'results' / f'game-{index:06d}.json', row)
+-                validate_collection([row], [expected[index]], version)
++                record_skip(directory, admit_game_row(row, expected[index], version))
+                 rows[index] = row
+                 free = reserve(directory, config['reserve_gib'])
+                 if len(rows) % 20 == 0 or len(rows) == len(schedule):
+@@ -336,8 +408,9 @@ async def collect(model, trainer, schedule, directory, version, config, progress
+             await collector.close()
+         del collector, weights, opponent_model
+         gc.collect()
+-    result = [rows[row['index']] for row in sorted(schedule, key=lambda row: row['index'])]
+-    validate_collection(result, schedule, version)
++    if len(expected) != len(schedule) or set(rows) != set(expected):
++        raise ValueError('Missing or duplicate scheduled attempts')
++    result = [admit_game_row(rows[i], expected[i], version) for i in sorted(expected)]
+     if state_digest(model, trainer) != before:
+         raise AssertionError('Collection changed learner or optimizer state')
+     return result
+@@ -427,11 +500,13 @@ def score_only_holdout(rows):
+     actions = Counter()
+     casts = failed_attempts = 0
+     for row in rows:
++        if row['status'] == 'skipped':
++            continue
+         actions.update(row.get('actions') or {})
+         casts += sum((row.get('autotap_ab') or {}).get('casts_by_seat', ()))
+         for key in ('autotap_ab', 'opponent_autotap_ab'):
+             failed_attempts += (row.get(key) or {}).get('learner_failed_attempts', 0)
+-    return dict(score_only=True, outcomes=cohort_counts(rows), completed_casts=casts,
++    return dict(score_only=True, outcomes=counted_cohorts(rows), completed_casts=casts,
+                 failed_attempts=failed_attempts, passes=actions['p0:Pass'] + actions['p1:Pass'],
+                 decisions=sum(row.get('decisions', 0) for row in rows))
+ 
+@@ -751,13 +826,16 @@ async def run(args):
+                 raise AssertionError('Whole-game holdout changed model, optimizers or RNG')
+             games_path = output / 'rounds' / f'round-{number:04d}' / 'games.json'
+             pin_json(games_path, rows)
++            pin_json(games_path.with_name('skipped.json'), dict(**skip_counts(rows),
++                games=[{k:v for k,v in row.items() if k not in POST_HANDOFF_FIELDS}
++                       for row in rows if row['status'] == 'skipped']))
+             durable_schedule = games_path.with_name('schedule.json')
+             pin_json(durable_schedule, schedule)
+             result = dict(round=number, games_file=str(games_path), games_sha256=sha256(games_path),
+                 schedule_file=str(durable_schedule), schedule_sha256=sha256(durable_schedule),
+                 handoff_directory=str(directory / 'handoffs'),
+                 handoff_hashes={path.name: sha256(path) for path in sorted((directory / 'handoffs').glob('game-*.json'))},
+-                cohorts=cohort_counts(rows),
++                cohorts=counted_cohorts(rows),
+                 training_terminal_games=len({t['game_id'] for t in training}),
+                 validation_terminal_games=len({t['game_id'] for t in validation}),
+                 **({'backup_inputs':backup_input_receipt} if backup_input_receipt else {}),
+diff --git a/src/patchwork_automaton/replay/experiment_e_training.py b/src/patchwork_automaton/replay/experiment_e_training.py
+index 7c5be1a..d9d7f67 100644
+--- a/src/patchwork_automaton/replay/experiment_e_training.py
++++ b/src/patchwork_automaton/replay/experiment_e_training.py
+@@ -102,7 +102,7 @@ def paired_deals(config, pool):
+ 
+ def paired_score(rows):
+     """Describe scores with whole seed blocks as the units of uncertainty."""
+-    rows = list(rows)
++    rows = [row for row in rows if row['status'] != 'skipped']
+     summary = outcome_summary(rows)
+     n = len(rows)
+     groups = defaultdict(list)
+@@ -127,7 +127,7 @@ def paired_summary(rows, pool):
+     for row in rows:
+         stratum = tuple(row['decks']) if pool == 'hartford' else ()
+         strata[stratum][row['block_id']].append(row)
+-    samples = np.zeros(10_000, dtype=np.float64)
++    samples = np.zeros((10_000, 2), dtype=np.float64)
+     rng = np.random.default_rng(20261127)
+     for _, groups in sorted(strata.items()):
+         points = []
+@@ -136,10 +136,13 @@ def paired_summary(rows, pool):
+                     or {(r['learner_seat'],r['starting_player']) for r in block}
+                     != set(product((0, 1), ('P0', 'P1')))):
+                 raise ValueError('Paired evaluation lost a seat or starting player')
+-            points.append(sum(r['learner_won'] + .5*r['draw'] for r in block))
+-        scores, frequencies = np.unique(points, return_counts=True)
++            scored = [row for row in block if row['status'] != 'skipped']
++            points.append((sum(r['learner_won'] + .5*r['draw'] for r in scored), len(scored)))
++        scores, frequencies = np.unique(points, axis=0, return_counts=True)
+         samples += rng.multinomial(len(points), frequencies / len(points), size=len(samples)) @ scores
+-    overall['score_ci95'] = np.quantile(samples / len(rows), [.025,.975]).tolist()
++    present = samples[:,1] > 0
++    overall['score_ci95'] = (np.quantile(samples[present,0] / samples[present,1], [.025,.975]).tolist()
++                             if present.any() else None)
+     overall['score_ci95_method'] = ('Percentile bootstrap of four-game blocks stratified by ordered deck pairing'
+                                      if pool == 'hartford' else 'Percentile bootstrap of four-game blocks')
+     by_deck = defaultdict(list)

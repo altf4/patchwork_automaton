@@ -1,0 +1,60 @@
+--- a/examples/train_native_ppo.py
++++ b/examples/train_native_ppo.py
+@@ -49,7 +49,10 @@
+ 
+ TRANSPORT_RECEIPT = 'inference-transport-recovery.json'
+ CPU_ADMISSION_RECEIPT = 'cpu-admission-recovery.json'
++ENCODER_RECEIPT = 'encoder-recovery.json'
++ENCODER_KEY = 'encoder_recovery_sha256'
+ RECOVERY_RECEIPTS = {
++    ENCODER_KEY: ENCODER_RECEIPT,
+     'inference_transport_recovery_sha256': TRANSPORT_RECEIPT,
+     'cpu_admission_recovery_sha256': CPU_ADMISSION_RECEIPT,
+ }
+@@ -105,12 +108,37 @@
+ def verify_round_recoveries(report, recoveries):
+     rounds = report['rounds'] if recoveries else report.get('rounds', ())
+     for row in rounds:
++        if row.get(ENCODER_KEY) != (recoveries.get(ENCODER_KEY) if row['round'] > 4 else None):
++            raise ValueError('Round has inconsistent Experiment F encoder provenance')
+         if row['round'] > 8 and any(row.get(key) != recoveries.get(key) for key in RECOVERY_RECEIPTS):
+             raise ValueError('Recovery receipts differ from a subsequent training round')
+ 
+ 
+ def verify_recovery_receipts(run, manifest, sources):
+     """Verify the complete source chain, including C's optional round-eight CPU recheck."""
++    if (run / ENCODER_RECEIPT).exists():
++        receipt = read(run / ENCODER_RECEIPT)
++        checkpoint = '752036328e13ee54a0088b980b592ecb514bd473f5778489104218d8f70b0686'
++        expected_manifest = 'd71c9097e0d6a032be7ce45cd7ed663913fca73030c9f1bf36090fb9b691a246'
++        if (receipt['format'] != 'experiment-f-encoder-recovery-v1' or receipt['after_round'] != 4
++                or receipt['manifest_sha256'] != expected_manifest or sha256(run / 'manifest.json') != expected_manifest
++                or receipt['checkpoint_sha256'] != checkpoint or manifest['source'].keys() != sources.keys()
++                or any((run / name).exists() for name in (CPU_ADMISSION_RECEIPT, TRANSPORT_RECEIPT))):
++            raise ValueError('Encoder recovery differs from the registered Experiment F run')
++        changes = {name: dict(before=value, after=sources[name]) for name, value in manifest['source'].items()
++                   if value != sources[name]}
++        allowed = {'examples/train_native_ppo.py', 'examples/evaluate_intermediate_rewards.py',
++                   'src/patchwork_automaton/replay/experiment_e_training.py',
++                   'src/patchwork_automaton/replay/runtime_227.py'}
++        if (changes != receipt['changes'] or set(changes) != allowed
++                or sha256(run / 'checkpoints/round-0004/policy.keras') != checkpoint):
++            raise ValueError('Encoder recovery differs from the verified checkpoint or source change')
++        report = read(run / 'report.json')
++        if report['checkpoints']['4']['policy.keras'] != checkpoint:
++            raise ValueError('Encoder recovery anchor differs from checkpoint history')
++        recoveries = {ENCODER_KEY: sha256(run / ENCODER_RECEIPT)}
++        verify_round_recoveries(report, recoveries)
++        return recoveries
+     path = run / CPU_ADMISSION_RECEIPT
+     if not path.exists():
+         transport = verify_run_source(run, manifest, sources)
+@@ -823,6 +851,8 @@
+             completion['rewards'] = config['rewards']
+             if 'intermediate_rewards' in config:
+                 completion['intermediate_rewards'] = config['intermediate_rewards']
++        if ENCODER_KEY in recoveries:
++            completion.update(recoveries)
+         pin_json(output / 'completion.json', completion)
+         report.update(status='complete', completion=completion, finished_unix=time.time())
+         atomic_json(report_path, report)
