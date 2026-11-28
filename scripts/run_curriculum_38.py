@@ -58,7 +58,10 @@ def run(args):
 
     def execute(*argv, gpu=False):
         child_env = env if gpu else dict(env, CUDA_VISIBLE_DEVICES='-1')
-        subprocess.run([sys.executable, '-u', *map(str, argv)], cwd=PROJECT, env=child_env, check=True)
+        # An interrupted supervisor must not admit another coordinator while its
+        # generation, packing, supervised, or PPO child still owns this stage.
+        subprocess.run([sys.executable, '-u', *map(str, argv)], cwd=PROJECT, env=child_env,
+                       check=True, pass_fds=(lock.fileno(),))
 
     with (root / 'pipeline.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
