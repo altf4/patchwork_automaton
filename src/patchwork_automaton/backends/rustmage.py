@@ -48,7 +48,7 @@ PHASES = {'Pregame': None, 'Main1': 'precombat_main', 'Main2': 'postcombat_main'
           'CombatDamage': 'combat_damage', 'EndCombat': 'end_combat'}
 
 
-def load_binding(checkout=None):
+def load_binding(checkout=None, *, expected_schema=None):
     root = Path(checkout or os.environ.get('RUSTMAGE_ROOT', '.local/rustmage')).resolve()
     path = root / 'python/rustmage.py'
     if not path.is_file():
@@ -64,7 +64,7 @@ def load_binding(checkout=None):
         pass
     else:
         module.json = SimpleNamespace(dumps=json.dumps, loads=orjson.loads)
-    expected = runtime_observation_schema()
+    expected = runtime_observation_schema() if expected_schema is None else expected_schema
     if module.OBSERVATION_SCHEMA != expected:
         raise UnsupportedInteraction(f'Expected RustMage observation schema {expected}, got {module.OBSERVATION_SCHEMA}')
     return module

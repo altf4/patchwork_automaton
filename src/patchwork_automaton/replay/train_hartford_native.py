@@ -1,4 +1,4 @@
-"""Fresh Hartford actor behavior cloning with set-valued, response-weighted loss."""
+"""Hartford actor behavior cloning with set-valued, response-weighted loss."""
 import argparse
 from collections import defaultdict
 import json
@@ -36,14 +36,14 @@ def checked_dataset(path, *, converter_smoke=False):
     return dataset,encoder,partitions
 
 
-def arrays_at(directory):
+def arrays_at(directory, *, allow_all_positive=False):
     arrays={p.stem:np.load(p,mmap_mode='r',allow_pickle=False) for p in directory.glob('*.npy')}
     if any(a.dtype.hasobject for a in arrays.values()):raise ValueError('Object array in packed cache')
     lengths=np.diff(arrays['action_splits'])
     if np.any(lengths<2) or len(arrays['sample_weight'])!=len(lengths) or len(arrays['positive'])!=sum(lengths):
         raise ValueError('Invalid cache dimensions')
     positives=np.add.reduceat(arrays['positive'].astype(np.int32),arrays['action_splits'][:-1])
-    if np.any(positives<1) or np.any(positives>=lengths) or np.any(arrays['sample_weight']<=0):raise ValueError('Invalid target mask/weight')
+    if np.any(positives<1) or (not allow_all_positive and np.any(positives>=lengths)) or np.any(arrays['sample_weight']<=0):raise ValueError('Invalid target mask/weight')
     return arrays
 
 
@@ -67,10 +67,32 @@ def fit(args):
                   critic='unchanged; no value training',device=args.device,smoke=args.smoke,
                   architecture=dict(actor_width=32,critic_width=32,identity_width=16,use_identity=True,use_rules=False),
                   checkpoint_selection='lowest complete validation cross entropy')
+    parent = getattr(args, 'parent', None)
+    parent_sha = getattr(args, 'parent_sha256', None)
+    if (parent is None) != (parent_sha is None):
+        raise ValueError('Specify --parent and --parent-sha256 together')
+    if parent is not None:
+        if digest(parent) != parent_sha:
+            raise ValueError('Warm-start checkpoint checksum differs')
+        protocol.update(initialization='frozen_checkpoint', parent_sha256=parent_sha,
+                        parent_manifest_sha256=digest(parent.with_suffix('.manifest.json')))
+    tactical_path = getattr(args, 'tactical_dataset', None)
+    tactical = None
+    if tactical_path is not None:
+        from .tactical_learning import training_shards
+        tactical = training_shards(tactical_path, dataset['encoder']['fingerprint'])
+        fraction = args.tactical_weight
+        if not 0 < fraction < 1:
+            raise ValueError('Tactical training weight must be between zero and one')
+        protocol['tactical'] = dict(dataset_sha256=digest(tactical_path), weight=fraction,
+            sampling='one shuffled tactical minibatch per replay update; cycle training shards',
+            checkpoint_selection='original replay validation loss')
     failures = None
     generalized = getattr(args, 'backup_examples', None) is not None
     failure_key = 'backup' if generalized else 'block_cancel'
     failure_root = args.backup_examples if generalized else getattr(args, 'block_cancel_examples', None)
+    if failure_root is not None and tactical is not None:
+        raise ValueError('Choose one auxiliary supervision source')
     if failure_root is not None:
         from .block_cancel_loss import BackupExamples, grouped_rejected_choice_loss, rejected_choice_loss
         if not np.isfinite(args.block_cancel_weight) or args.block_cancel_weight <= 0:
@@ -92,7 +114,12 @@ def fit(args):
         print(json.dumps({'already_complete':str(args.output)}));return
     keras.utils.set_random_seed(args.seed);rng=np.random.default_rng(args.seed)
     with device_scope(args.device):
-        model=HartfordNativeActorCritic(encoder.cards);model(model.example_inputs())
+        if parent is None:
+            model=HartfordNativeActorCritic(encoder.cards);model(model.example_inputs())
+        else:
+            model = StandardPolicy.load(parent, encoder=encoder).model
+            if tuple(model.native_cards) != tuple(encoder.cards):
+                raise ValueError('Warm-start model has a different card vocabulary')
         assert_model_device(model,args.device)
         actor_initial=weights_digest(model.actor.get_weights());critic_initial=weights_digest(model.critic.get_weights())
         optimizer=keras.optimizers.Adam(args.learning_rate);optimizer.build(model.actor.trainable_variables)
@@ -126,13 +153,29 @@ def fit(args):
             losses,hits,weights=objective(logits,b,arrays,ids)
             return losses,hits,weights,tf.gather(arrays['family'],ids)
 
-        def update(arrays,ids,failure=None):
+        def update(arrays,ids,failure=None,tactical_batch=None):
             b=TensorStore.batch_data(arrays,ids)
             with tf.GradientTape() as tape:
                 losses,hits,weights=objective(model.actor(b,training=True),b,arrays,ids)
                 imitation_loss=tf.reduce_sum(losses*weights)/tf.reduce_sum(weights)
                 auxiliary_loss=tf.constant(0.,tf.float32)
                 loss=imitation_loss
+                if tactical_batch is not None:
+                    ta, ti = tactical_batch
+                    tb = TensorStore.batch_data(ta, ti)
+                    tactical_logits = model.actor(tb, training=True)
+                    indices = tb['action_indices']
+                    positive = tf.gather(ta['positive'], indices)
+                    eligible = tf.gather(ta['eligible'], indices)
+                    def log_sum(mask):
+                        selected = tf.where(mask, tactical_logits, -float('inf'))
+                        maximum = tf.math.unsorted_segment_max(selected, tb['action_owner'], tb['n_examples'])
+                        shifted = selected - tf.gather(maximum, tb['action_owner'])
+                        total = tf.math.unsorted_segment_sum(tf.exp(shifted), tb['action_owner'], tb['n_examples'])
+                        return maximum + tf.math.log(total)
+                    tw = tf.gather(ta['sample_weight'], ti)
+                    auxiliary_loss = tf.reduce_sum((log_sum(eligible) - log_sum(positive)) * tw) / tf.reduce_sum(tw)
+                    loss = (1 - fraction) * imitation_loss + fraction * auxiliary_loss
                 if failure is not None:
                     if generalized:
                         with tf.device('/CPU:0'):
@@ -161,18 +204,35 @@ def fit(args):
         if failures is not None:
             make_schedule = failures.grouped_schedule if generalized else failures.schedule
 
+        if tactical is not None:
+            tactical_example = arrays_at(tactical[0][0], allow_all_positive=True)
+            tactical_signature = {k:tf.TensorSpec((None,*v.shape[1:]),tf.as_dtype(v.dtype))
+                                  for k,v in tactical_example.items()}
+            @tf.function(input_signature=[*signature, tactical_signature, signature[1]])
+            def mixed_tactical(arrays, ids, ta, ti):
+                return update(arrays, ids, tactical_batch=(ta, ti))
+
         def train_batch(arrays, ids, selected):
+            if tactical is not None:
+                ta, ti = next(tactical_batches)
+                return mixed_tactical(arrays, ids, ta, ti)
             if selected is None:
                 return step(arrays,ids)
             return mixed_step(arrays,ids,selected if generalized else failures.arrays(selected))
 
-        def batches(shards,shuffle=False):
-            order=rng.permutation(len(shards)) if shuffle else range(len(shards))
+        def batches(shards,shuffle=False,random=rng,*,allow_all_positive=False):
+            order=random.permutation(len(shards)) if shuffle else range(len(shards))
             for i in order:
-                path,count=shards[i];store=TensorStore(arrays_at(path))
-                ids=rng.permutation(count).astype(np.int32) if shuffle else np.arange(count,dtype=np.int32)
+                path,count=shards[i];store=TensorStore(arrays_at(path, allow_all_positive=allow_all_positive))
+                ids=random.permutation(count).astype(np.int32) if shuffle else np.arange(count,dtype=np.int32)
                 for offset in range(0,count,args.batch_size):yield store.data,ids[offset:offset+args.batch_size]
                 del store
+
+        def cycle_tactical(epoch):
+            # Independent deterministic stream preserves the replay-only arm's update order.
+            random = np.random.default_rng([args.seed, epoch])
+            while True:
+                yield from batches(tactical, shuffle=True, random=random, allow_all_positive=True)
 
         def measure(shards):
             totals=np.zeros(4,np.float64);family=defaultdict(lambda:np.zeros(4,np.float64))
@@ -194,6 +254,7 @@ def fit(args):
             temporary.replace(target);temporary.with_suffix('.manifest.json').replace(target.with_suffix('.manifest.json'))
 
         if args.smoke:
+            tactical_batches = cycle_tactical(0) if tactical is not None else None
             store=TensorStore(example);ids=np.arange(min(128,len(example['action'])),dtype=np.int32)
             before=evaluate(store.data,ids);before_loss=float(np.average(before[0].numpy(),weights=before[2].numpy()))
             started=time.monotonic();maxnorm=0.
@@ -242,8 +303,12 @@ def fit(args):
             batch_count=sum((n+args.batch_size-1)//args.batch_size for _,n in partitions['training'])
             scheduled=make_schedule(batch_count,args.seed,epoch) if failures is not None else {}
             failure_loss_sum=0.; used=0
+            tactical_batches = cycle_tactical(epoch) if tactical is not None else None
+            tactical_loss_sum = 0.
             for arrays,ids in batches(partitions['training'],shuffle=True):
                 loss,norm,w,failure_loss=train_batch(arrays,ids,scheduled.get(steps))
+                if tactical is not None:
+                    tactical_loss_sum += float(failure_loss)
                 if steps in scheduled:
                     count = len(scheduled[steps]) if generalized else 1
                     failure_loss_sum+=float(failure_loss)*count
@@ -258,6 +323,8 @@ def fit(args):
             history.append(dict(epoch=epoch,training_cross_entropy=total/weight,samples=samples,
                                 optimizer_steps=int(optimizer.iterations),max_gradient_norm=maxnorm,
                                 validation=validation,seconds=time.monotonic()-epoch_start))
+            if tactical is not None:
+                history[-1]['tactical_cross_entropy_per_update'] = tactical_loss_sum / steps
             if scheduled:
                 history[-1][failure_key]=dict(examples=used,mean_unlikelihood=failure_loss_sum/used)
                 if generalized:
@@ -300,6 +367,12 @@ def main():
                          help='Training-only packed causal choices from native backup events, including legacy blocks')
     parser.add_argument('--block-cancel-weight', '--backup-weight', type=float, default=0.1,
                         help='Coefficient of the direct negative-choice loss in mixed minibatches')
+    sources.add_argument('--tactical-dataset', type=Path,
+                         help='Packed tactical dataset.json; reads only its training partition')
+    parser.add_argument('--tactical-weight', type=float, default=.2,
+                        help='Tactical fraction of each mixed optimization update')
+    parser.add_argument('--parent', type=Path, help='Initial Hartford checkpoint')
+    parser.add_argument('--parent-sha256', help='Expected initial checkpoint digest')
     args=parser.parse_args()
     if min(args.epochs,args.patience,args.batch_size)<1 or args.learning_rate<=0:parser.error('Positive training settings required')
     os.environ.setdefault('KERAS_BACKEND','tensorflow');os.environ.setdefault('MPLCONFIGDIR','/tmp/arena-native-mpl')
