@@ -1,5 +1,5 @@
 """Numerical Standard inference in game workers, without importing TensorFlow."""
-from .compact_dispatch import is_compact,codec,neural,V2,ARENA
+from .compact_dispatch import is_compact,codec,neural,V2,ARENA,HARTFORD
 
 from types import SimpleNamespace
 import math
@@ -18,16 +18,17 @@ class StandardInferencePolicy:
             raise ValueError('PPO trajectories require sampled actions, not greedy selection')
         self.model, self.batcher, self.greedy, self.version = model, batcher, greedy, version
         self.temperature = temperature
-        if getattr(model,'input_format',None)==ARENA:
+        if getattr(model,'input_format',None) in HARTFORD:
             from ..replay.native_playback import encoder
-            self.encoder=encoder(model.native_cards)
+            self.encoder=encoder(model.native_cards, visibility_mode=getattr(model, 'visibility_mode', None))
         elif getattr(model,'input_format',None)==V2:
             projection = getattr(model, 'historical_runtime_projection', None)
             if projection is not None:
-                from ..replay.historical_identity_runtime import Runtime213IdentityEncoder, VERSION
-                if projection != VERSION:
+                from ..replay.historical_identity_runtime import Runtime213IdentityEncoder, Runtime227IdentityEncoder
+                projections = {cls.runtime_projection: cls for cls in (Runtime213IdentityEncoder, Runtime227IdentityEncoder)}
+                if projection not in projections:
                     raise ValueError('Unknown historical identity runtime projection')
-                self.encoder = Runtime213IdentityEncoder()
+                self.encoder = projections[projection]()
             else:
                 from .compact_identity import IdentityEncoder
                 self.encoder=IdentityEncoder()
@@ -54,7 +55,7 @@ class StandardInferencePolicy:
         key = (token.session, token.game, token.actor)
         if self.previous.get(key) == token: raise StaleDecision('Already answered')
         self.observe(obs)
-        if getattr(self.model,'input_format',None)==ARENA:
+        if getattr(self.model,'input_format',None) in HARTFORD:
             from ..replay.hartford_native_policy import factored_response
             pending = []
             def select(encoded):

@@ -50,14 +50,16 @@ def file_hash(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+RUNTIME_FILES = {'library_sha256': 'librustmage.so', 'binding_sha256': 'python/rustmage.py',
+                 'encoder_library_sha256': 'libpatchwork_replay_converter.so',
+                 'schema_sha256': 'data/observation-schema.txt', 'catalogue_sha256': 'data/catalogue-identities.json'}
+
+
 def runtime_fingerprint(runtime):
     runtime = Path(runtime)
-    paths = {'library_sha256': 'librustmage.so', 'binding_sha256': 'python/rustmage.py',
-             'encoder_library_sha256': 'libpatchwork_replay_converter.so',
-             'schema_sha256': 'data/observation-schema.txt', 'catalogue_sha256': 'data/catalogue-identities.json'}
     pin = json.loads((runtime / 'runtime-pin.json').read_text())
-    hashes = {key: file_hash(runtime / path) for key, path in paths.items()}
-    if any(hashes[key] != pin['files'][path] for key, path in paths.items()) or pin['schema'] != 227:
+    hashes = {key: file_hash(runtime / path) for key, path in RUNTIME_FILES.items()}
+    if any(hashes[key] != pin['files'][path] for key, path in RUNTIME_FILES.items()) or pin['schema'] != 227:
         raise ValueError('Runtime artifacts do not match the schema-227 runtime pin')
     return dict(hashes, revision=pin['revision'], schema=pin['schema'])
 

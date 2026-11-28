@@ -87,6 +87,8 @@ class ProcessGameCollector:
         # Keras wraps dictionaries in trackers containing non-picklable callbacks.
         metadata = dict(card_count=model.card_count, memory_size=model.memory_size, feature_spec=dict(model.feature_spec))
         metadata['input_format']=getattr(model,'input_format',None)
+        if getattr(model, 'visibility_mode', None) is not None:
+            metadata['visibility_mode'] = model.visibility_mode
         if hasattr(model,'native_cards'):
             metadata['native_cards']=list(model.native_cards)
         self.pool = ProcessPoolExecutor(max_workers=workers, mp_context=context,

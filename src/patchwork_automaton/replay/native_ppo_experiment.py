@@ -24,7 +24,8 @@ PROTOCOL = 'arena-native-v4-ppo-finetune-v1'
 STAGED_PROTOCOL = 'arena-staged-v6-current-selfplay-ppo-v1'
 OUTCOME_PROTOCOL = 'arena-staged-v6-terminal-selfplay-ppo-v1'
 INTERMEDIATE_PROTOCOL = 'arena-staged-v6-intermediate-selfplay-ppo-v1'
-GAME_OUTCOME_PROTOCOLS = (OUTCOME_PROTOCOL, INTERMEDIATE_PROTOCOL)
+DECKLIST_PROTOCOL = 'hartford-decklist-visibility-ppo-v1'
+GAME_OUTCOME_PROTOCOLS = (OUTCOME_PROTOCOL, INTERMEDIATE_PROTOCOL, DECKLIST_PROTOCOL)
 STAGED_PROTOCOLS = (STAGED_PROTOCOL, *GAME_OUTCOME_PROTOCOLS)
 # Pins from the schema-227 PR 687 benchmark and the v6 live encoder release.
 STAGED_RUNTIME_HASHES = dict(
@@ -93,11 +94,16 @@ def configuration(args, historical):
     backup_weight = getattr(args, 'backup_weight', None)
     if outcome_only and (not staged or continuation is not None or backup_weight is not None):
         raise ValueError('Outcome-only training requires a fresh staged run without a backup coefficient')
-    if staged and historical:
+    visibility = getattr(args, 'decklist_plan', None)
+    if visibility and (not staged or not outcome_only or arm or smoke or continuation or not historical):
+        raise ValueError('Decklist PPO requires its registered staged outcome protocol and historical opponents')
+    if staged and historical and not visibility:
         raise ValueError('The staged self-play protocol requires two copies of the current v6 policy')
     if not staged and backup_weight is not None:
         raise ValueError('--backup-weight applies to the staged self-play protocol')
-    if outcome_only:
+    if visibility:
+        valid_size = args.rounds == visibility['rounds'] and args.warmup_games == 0
+    elif outcome_only:
         valid_size = args.rounds == (2 if smoke else 50) and args.warmup_games == 0
     elif smoke:
         valid_size = args.rounds == 1 and args.warmup_games == 40
@@ -108,7 +114,7 @@ def configuration(args, historical):
         valid_size = 1 <= args.rounds <= 9999 and valid_warmup
     else:
         valid_size = args.rounds == 50 and args.warmup_games == 2000
-    min_reserve = 2 if arm and smoke else 100
+    min_reserve = 0 if visibility else (2 if arm and smoke else 100)
     if (not valid_size or args.temperature != .5 or args.reserve_gib < min_reserve or args.game_timeout != 60):
         if outcome_only:
             raise ValueError('Outcome-only training requires 50 rounds (two for smoke), zero extra warmup games, '
@@ -203,6 +209,23 @@ def configuration(args, historical):
         result.update(historical_runtime_projection='identity-runtime213-v1', historical_runtime_contract=historical_contract(),
                       historical_limitations='Frozen identity vocabulary; runtime213 aliases project to legacy meanings. '
                          'Every legal candidate retained; unrepresentable large domains fail explicitly.')
+    if visibility:
+        from .hartford_native_features import DECKLIST_VERSION, NativeEncoder
+        mode = args.visibility_mode
+        if (mode not in visibility['arms'] or args.seed not in visibility['seeds']
+                or args.parent_sha256 != visibility['parent_sha256'] or historical != visibility['historical_opponents']):
+            raise ValueError('Decklist run differs from its matched study plan')
+        result.update(protocol=DECKLIST_PROTOCOL, visibility_mode=mode, architecture=DECKLIST_VERSION,
+            feature_fingerprint=NativeEncoder(manifest['cards'], visibility_mode=mode).manifest()['fingerprint'],
+            opponent_recipe='diverse', historical_runtime_projection='identity-runtime227-v1',
+            holdout_rounds=args.rounds, reserved_endpoint_games=0, diagnostic_gate_round=min(args.rounds,10),
+            historical_opponents=historical, planned_runtime=visibility['runtime'],
+            source_revision=visibility['source_revision'], study_sha256=digest_object(visibility),
+            decklist_hashes=visibility['decklist_hashes'], training_decks=visibility['training_decks'],
+            checkpoint_selection=visibility['selection'], evaluation_rounds=visibility['candidates'])
+        from .decklist_experiment import training_rows
+        result['schedule_sha256_by_round'] = {
+            str(n): digest_object(training_rows(result, n)) for n in range(1, result['rounds'] + 1)}
     return result
 
 
@@ -211,6 +234,10 @@ def verify_runtime(config, pins):
     runtime = runtime_227 if staged else runtime_213
     if pins['revision'] != runtime.RUNTIME_REVISION or pins['observation_schema'] != runtime.RUNTIME_SCHEMA:
         raise ValueError(f"Experiment requires the pinned RustMage schema {runtime.RUNTIME_SCHEMA} revision")
+    if config['protocol'] == DECKLIST_PROTOCOL:
+        if pins != config['planned_runtime']:
+            raise ValueError('Decklist runtime changed after study registration')
+        return
     expected_hashes = STAGED_RUNTIME_HASHES
     if config['protocol'] in GAME_OUTCOME_PROTOCOLS:
         if (pins.get('playback_pipeline') == 'direct'
@@ -252,6 +279,12 @@ def planned(config, number, *, warmup=False):
     if not 1 <= number <= (max(1, config['warmup_games'] // 1000) if warmup else config['rounds']):
         raise ValueError('Round lies outside the frozen protocol')
     seed = config['warmup_seed'] if warmup else config['seed']
+    if config['protocol'] == DECKLIST_PROTOCOL:
+        from .decklist_experiment import training_rows
+        rows = training_rows(config, number)
+        if digest_object(rows) != config['schedule_sha256_by_round'][str(number)]:
+            raise ValueError('Scheduled opponents or game identities differ from the decklist run manifest')
+        return rows
     if config['protocol'] in STAGED_PROTOCOLS:
         rows = hartford_schedule.training_schedule(HARTFORD_DECKS, round_id=number, seed=seed)
         if config['smoke']:

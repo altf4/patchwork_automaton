@@ -89,7 +89,7 @@ def _play_standard_game_python(game, *, output=None, model=None, batcher=None,
         row = dict(game,status='error',decisions=0,trajectories=[],policy_temperature=float(temperature))
         writers, policies, counts = {}, {}, Counter()
         reward_writer = None
-        if game['opponent_kind'] != 'frozen_neural' or learner_seat not in (0, 1):
+        if (game['opponent_kind'] != 'frozen_neural' and 'decklist_modes' not in game) or learner_seat not in (0, 1):
             raise ValueError('Expected two frozen neural players')
         metrics = [GameMetrics(p) for p in range(2)]
         menu = payment_menu_experiment.configuration()
@@ -166,7 +166,20 @@ def _play_standard_game_python(game, *, output=None, model=None, batcher=None,
                     policies[player] = RecordingExpert(writers[player], make_script(deck_id), StandardEncoder())
                 else:
                     policies[player] = make_script(deck_id)
-            with RustMageMatch(*(standard_deck(d, catalog=game.get('deck_catalog', 'standard')) for d in game['decks']),
+            match_options = {}
+            if 'decklist_modes' in game:
+                from ..replay.decklist_experiment import decks_for_game
+                decks = decks_for_game(game)
+                modes = game['decklist_modes']
+                for seat, actor in ((learner_seat, model), (1-learner_seat, opponent_model)):
+                    expected = (getattr(actor, 'visibility_mode', None) or 'Control'
+                                if seat == learner_seat or opponent_kind == 'frozen_neural' else 'Control')
+                    if modes[seat] != expected:
+                        raise ValueError('Scheduled visibility differs from the seat policy')
+                match_options['decklist_visibility'] = modes
+            else:
+                decks = [standard_deck(d, catalog=game.get('deck_catalog', 'standard')) for d in game['decks']]
+            with RustMageMatch(*decks, **match_options,
                     seed=game['seed'], starting_player=game['starting_player'],
                     proposal_affordability=menu['proposal_affordability'], direct_playback=direct_playback) as match:
                 payment_menu_experiment.check_view(match._raw('P0'), menu['proposal_affordability'])
@@ -304,7 +317,7 @@ def _play_standard_game_python(game, *, output=None, model=None, batcher=None,
                         request_start = batchers[player].requests
                         response = (policies[player].act(policy_view).response
                                     if player == learner_seat or opponent_kind == 'frozen_neural'
-                                    else policies[player].choose(view))
+                                    else policies[player].choose(policy_view))
                         if removed_ids is not None:
                             audit['priority_selections_checked'] += 1
                             if response.option in removed_ids:

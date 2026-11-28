@@ -55,7 +55,7 @@ def input_signature(batch):
     # Only record widths and recurrent state widths are static. Dynamic axes
     # share one graph across batch sizes, entity counts and sequence lengths.
     fixed_last = {'entities', 'semantics', 'relations', 'context', 'candidates',
-                  'selection', 'history', 'memory_in', 'advance_memory', 'roles', 'edges', 'refs', 'identity_roles'}
+                  'selection', 'history', 'memory_in', 'advance_memory', 'roles', 'edges', 'refs', 'identity_roles', 'deck_status'}
     return {key: tf.TensorSpec(tuple(size if key in fixed_last and i == len(value.shape)-1 else None
                                     for i, size in enumerate(value.shape)), tf.as_dtype(value.dtype), name=key)
             for key, value in batch.items()}
@@ -116,7 +116,7 @@ class InferenceBatcher:
                 if self.compact:
                     module=neural(self.model)
                     TensorStore=module.TensorStore
-                    batch=module.example_store()
+                    batch=getattr(self.model, 'packed_example_store', module.example_store)()
                     def forward(data):
                         prepared=TensorStore.batch_data(data,tf.range(tf.size(data['action'])))
                         return self.model(prepared,training=False)

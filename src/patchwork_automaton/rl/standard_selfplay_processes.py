@@ -78,6 +78,8 @@ class StandardSelfplayCollector:
         for row, source in zip(metadata, (model, opponent_model), strict=True):
             if hasattr(source, 'native_cards'):
                 row['native_cards'] = list(source.native_cards)
+            if getattr(source, 'visibility_mode', None) is not None:
+                row['visibility_mode'] = source.visibility_mode
             if hasattr(source, 'historical_runtime_projection'):
                 row['historical_runtime_projection'] = source.historical_runtime_projection
         self.pool = ProcessPoolExecutor(max_workers=workers, mp_context=context,
