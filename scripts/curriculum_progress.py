@@ -282,15 +282,27 @@ def result_ids(directory):
         return None
 
 
-def frozen_games(directory):
+def frozen_games(directory, control_sha=None):
     report = read(directory / 'summary.json')
+    if report and control_sha and report.get('opponent_checkpoint_sha256') != control_sha:
+        return None, None
     if report.get('overall', {}).get('games') is not None:
         return report['overall']['games'], modified(directory / 'summary.json')
     ids = result_ids(directory / 'results')
     return (len(ids) if ids is not None else None), modified(directory / 'results')
 
 
-def ppo(root, protocol):
+def evaluation_score(directory, pool, number, control_sha):
+    report = read(directory / 'versus-control' / pool / f'round-{number:04d}.json')
+    if (not control_sha or report.get('opponent_sha256') != control_sha or report.get('pool') != pool
+            or report.get('round') != number or report.get('opponent_name') != 'Control'):
+        return None
+    fields = ('scheduled', 'natural', 'wins', 'losses', 'draws', 'incomplete', 'natural_score', 'natural_score_ci95')
+    return dict(pool=pool, round=number, **{group: {k: report[group].get(k) for k in fields}
+                for group in ('overall', 'combo_learner') if isinstance(report.get(group), dict)})
+
+
+def ppo(root, protocol, recipe=None):
     directory = root / 'rl'
     runner = read(root / 'rl-progress.json')
     phase = runner.get('phase')
@@ -299,7 +311,7 @@ def ppo(root, protocol):
     end = read(root / 'rl-completion.json')
     rounds = read(directory / 'report.json', 'rounds')
     inner = read(directory / 'progress.json')
-    diagnostic, date = diagnostics(root / 'rl-diagnostics')
+    diagnostic, date = ({}, None) if recipe is not None else diagnostics(root / 'rl-diagnostics')
     date = latest(date, modified(root / 'rl-progress.json'), modified(root / 'rl-completion.json'),
                   modified(directory / 'report.json'), modified(directory / 'progress.json'))
     # This runner always executes 50 rounds, and freezes the same held-back panel at 10, 25, 50.
@@ -326,8 +338,14 @@ def ppo(root, protocol):
             date = latest(date, modified(game_dir / 'results'))
     monitoring, endpoint = None, None
     current_eval = None
+    evaluations = []
     for number in milestones:
-        n, updated = frozen_games(directory / 'frozen-opponent' / f'round-{number:04d}')
+        weighted = directory / 'frozen-opponent' / f'round-{number:04d}'
+        n, updated = frozen_games(weighted, recipe.get('control_sha256') if recipe else None)
+        if recipe:
+            score = evaluation_score(directory, 'weighted', number, recipe.get('control_sha256'))
+            if score:
+                evaluations.append(score)
         date = latest(date, updated)
         if number == rounds_total:
             endpoint = n
@@ -335,8 +353,22 @@ def ppo(root, protocol):
             monitoring = (monitoring or 0) + n
         if phase == 'frozen_evaluation' and number == active_round:
             current_eval = phase_count('Frozen-opponent evaluation', n, protocol.get('rl_endpoint_games'), 'games')
+    hartford = None
+    hartford_total = audited.get('frozen_evaluation_games', {}).get('hartford')
+    if recipe is not None and rounds_total:
+        supplemental = directory / 'hartford-opponent' / f'round-{rounds_total:04d}'
+        hartford, updated = frozen_games(supplemental, recipe.get('control_sha256'))
+        date = latest(date, updated)
+        score = evaluation_score(directory, 'hartford', rounds_total, recipe.get('control_sha256'))
+        if score:
+            evaluations.append(score)
+        if phase == 'hartford_evaluation':
+            current_eval = phase_count('10-deck evaluation against Control', hartford, hartford_total, 'games')
+        elif current_eval:
+            current_eval['label'] = 'Weighted evaluation against Control'
     # If an established round loses its report, its prior population is unknown.
     before_rounds = (isinstance(phase, str) and phase.startswith('diagnostic_')) or active_round == 1
+    before_rounds = before_rounds or phase in ('preflight', 'training_preflight')
     known = bool(rounds or before_rounds)
     train = tallies['training'] if known else None
     holdout = tallies['validation'] if known else None
@@ -349,15 +381,20 @@ def ppo(root, protocol):
         endpoint = end.get('reserved_games', endpoint)
         monitoring = end.get('monitoring_replays', monitoring)
         current = end.get('completed_rounds', current)
+        hartford = end.get('secondary_hartford_games', hartford)
+    if runner and recipe and hartford is None and phase != 'failed':
+        hartford = 0
     active = None
-    if phase == 'diagnostic_primary':
+    if recipe is not None and phase in (None, 'preflight', 'training_preflight'):
+        active = phase_count('Universal PPO preflight', None, None, '')
+    if diagnostic and phase == 'diagnostic_primary':
         info = diagnostic['primary']
         active = phase_count('Primary reward diagnostic', info['completed'], info['total'], 'games')
-    if phase == 'diagnostic_supplement' and isinstance(runner.get('wave'), int):
+    if diagnostic and phase == 'diagnostic_supplement' and isinstance(runner.get('wave'), int):
         wave = ('guided' if runner.get('guided') else 'frozen') + f"-{runner['wave']:03d}"
         info = diagnostic['waves'].get(wave, {})
         active = phase_count('Supplemental reward diagnostic', info.get('completed'), info.get('total'), 'games')
-    if phase == 'diagnostic_report':
+    if diagnostic and phase == 'diagnostic_report':
         coverage = diagnostic['coverage']
         active = phase_count('Reward coverage report', coverage['rule_demonstrated_variants'], coverage['variants'], 'variants')
     if phase == 'training':
@@ -372,7 +409,8 @@ def ppo(root, protocol):
                   holdout_games=holdout, holdout_games_total=audited.get('mirror_holdout_games', protocol.get('rl_mirror_games')),
                   endpoint_games=endpoint, endpoint_games_total=audited.get('final_holdout_games', protocol.get('rl_endpoint_games')),
                   monitoring_games=monitoring, monitoring_games_total=audited.get('monitoring_replays', 2000 if fixed else None),
-                  diagnostics=diagnostic, updated_at=timestamp(date), error=runner.get('error'))
+                  hartford_games=hartford, hartford_games_total=hartford_total,
+                  evaluations=evaluations, recipe=recipe, diagnostics=diagnostic, updated_at=timestamp(date), error=runner.get('error'))
     return result, date, active, bool(end.get('success'))
 
 
@@ -380,7 +418,25 @@ def snapshot(root: Path, unit: str) -> dict:
     root = Path(root)
     now = time.time()
     protocol = read(root / 'pipeline-protocol.json')
-    pipeline = read(root / 'pipeline-status.json')
+    selector_path = root / 'rl-control.json'
+    redirected = selector_path.is_file()
+    selected_plan = read(selector_path) if redirected else {}
+    recipe = None
+    # Once activated, the replacement owns all RL stages, even before it publishes
+    # its first progress file. Preserve the original corpus and supervised receipts.
+    if redirected:
+        recipe = {key: selected_plan.get(key) for key in (
+            'reward', 'control', 'control_sha256', 'initial_policy_sha256', 'scorer_sha256',
+            'weights', 'diagnostic_sha256', 'activation_semantics_sha256')}
+        recipe.update(control='Control', control_round=50)
+        ppo_root = root / 'universal-ppo'
+        unit = selected_plan.get('unit') or ''
+        pipeline = {}
+        status_file = selector_path
+    else:
+        ppo_root = root
+        status_file = root / 'pipeline-status.json'
+        pipeline = read(status_file)
     original_phase = pipeline.get('stage')
     stage_id = STAGE_IDS.get(original_phase)
     started = pipeline.get('started_unix')
@@ -388,7 +444,18 @@ def snapshot(root: Path, unit: str) -> dict:
     packed, packed_at, encoded = packing(root, curriculum_data['parents'] if generated else total(curriculum_data['targets'].values()),
                                           stage_id == 'packing', started)
     learning, learning_at = supervised(root, protocol)
-    rl, rl_at, rl_phase_progress, finished = ppo(root, protocol)
+    rl, rl_at, rl_phase_progress, finished = ppo(ppo_root, protocol, recipe)
+    if redirected:
+        stage_id = 'ppo'
+        original_phase = 'preflight'
+        if selected_plan.get('rl_directory') != 'universal-ppo' or recipe.get('reward') != 'universal':
+            pipeline = dict(status='failed', error='The active RL control receipt has an invalid run directory or reward.')
+        elif finished:
+            pipeline = dict(status='complete')
+        elif rl['phase']:
+            pipeline = dict(status='running')
+        else:
+            pipeline = dict(status='pending')
     selected = learning['selected']
     service = service_state(unit)
     if pipeline.get('status') == 'complete':
@@ -411,7 +478,7 @@ def snapshot(root: Path, unit: str) -> dict:
                   supervised=(sum(u or 0 for u in updates) if any(u is not None for u in updates) else None, budgets_total, 'updates'),
                   ppo=(total(rl[k] for k in ('training_games', 'holdout_games', 'endpoint_games')),
                        total(rl[k] for k in ('training_games_total', 'holdout_games_total', 'endpoint_games_total')), 'games'))
-    pipeline_at = latest(pipeline.get('updated_unix'), started, modified(root / 'pipeline-status.json'))
+    pipeline_at = latest(pipeline.get('updated_unix'), started, modified(status_file))
     last_event = latest(pipeline_at, *stamps.values())
     error = None
     is_failed = (pipeline.get('status') in ('blocked', 'failed') or
@@ -421,9 +488,10 @@ def snapshot(root: Path, unit: str) -> dict:
         error = (rl['error'] if stage_id == 'ppo' else None) or learning['reason'] or pipeline.get('error') or 'The experiment service failed.'
     terminal = finished and pipeline.get('status') == 'complete'
     stale = bool(stage_id and not terminal and not is_failed and
-                 (service == 'inactive' or (last_event and now - last_event > STALE_SECONDS)))
+                 ((service == 'inactive' and pipeline.get('status') != 'pending') or (last_event and now - last_event > STALE_SECONDS)))
     state = ('failed' if is_failed else 'completed' if terminal else 'stale' if stale else
-             'running' if pipeline.get('status') == 'running' or service in ('active', 'activating') else 'unknown')
+             'running' if pipeline.get('status') == 'running' or service in ('active', 'activating') else
+             'pending' if pipeline.get('status') == 'pending' else 'unknown')
     phase_progress = None
     details = dict(imitation='Archived policy and replay admission', curriculum='Native-verified independent positions',
                    packing='Native policy-menu replay and action encoding', supervised='Matched replay-only and mixed updates',
@@ -466,7 +534,8 @@ def snapshot(root: Path, unit: str) -> dict:
         events.append(dict(at=timestamp(last_event), stage=stage_id, message=message))
     events = sorted((e for e in events if e['at']), key=lambda e: e['at'], reverse=True)
     return dict(observed_at=timestamp(now), latest_event_at=timestamp(last_event),
-                run=dict(name=root.name, stage=stage_id, phase=phase, status=state, unit=unit or None,
+                run=dict(name='Experiment F' if redirected else root.name, directory=root.name,
+                         stage=stage_id, phase=phase, status=state, unit=unit or None,
                          service_state=service, error=error, stale=stale, updated_at=timestamp(last_event),
                          phase_progress=phase_progress),
                 stages=stages, curriculum=curriculum_data, packing=packed, supervised=learning, ppo=rl, events=events)
