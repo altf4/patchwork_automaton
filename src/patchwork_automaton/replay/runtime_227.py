@@ -1,4 +1,6 @@
 """Pinned staged-attempt API and explicit inputs for fresh imitation learning."""
+from collections.abc import Mapping
+
 from .runtime_225 import CATALOGUE, project_categories
 from ..errors import UnsupportedInteraction
 
@@ -71,18 +73,72 @@ def action_context(raw,action):
     return {'staged.failed_source_retry':retry}
 
 
+_SOURCE_PLAY_KINDS = ('GraveyardArtifactCreatureFinality', 'GraveyardOrOutsidePermanent')
+
+
+def _source_ref(ref):
+    return (isinstance(ref, Mapping) and set(ref) == {'card', 'generation'}
+            and all(type(i) is int and i >= 0 for i in ref.values()))
+
+
 def validate(raw):
     if (raw.get('schema'), raw.get('catalogue'), raw.get('action_contract')) != (
             RUNTIME_SCHEMA, CATALOGUE, ACTION_CONTRACT):
         raise UnsupportedInteraction('Unvalidated PR 687 observation')
-    for field in ('exiled_copy_grants', 'source_play_uses'):
-        if raw.get(field) != []:
-            raise UnsupportedInteraction('Current staged Hartford features do not support ' + field)
+    if raw.get('exiled_copy_grants') != []:
+        raise UnsupportedInteraction('Current staged Hartford features do not support exiled_copy_grants')
+    # RustMage spends this once-per-turn permission and removes its legal options.
+    # The frozen actor sees availability through the exact menu on every decision.
+    uses = raw.get('source_play_uses')
+    if not isinstance(uses, (list, tuple)) or any(
+            not isinstance(row, Mapping) or set(row) != {'source', 'kind', 'turn'}
+            or not _source_ref(row['source']) or row['kind'] not in _SOURCE_PLAY_KINDS
+            or type(row['turn']) is not int or row['turn'] != raw.get('turn') for row in uses):
+        raise UnsupportedInteraction('Invalid schema-227 source_play_uses')
+
+
+def _source_graveyard(action):
+    land = action['kind'] == 'PlaySourceGraveyardLand'
+    fields = {'kind', 'card', 'source', 'play_kind'}
+    if not land:
+        fields.update(('face', 'flash_surcharge'))
+    if (set(action) != fields or type(action['card']) is not int or action['card'] < 0
+            or not _source_ref(action['source']) or action['play_kind'] not in _SOURCE_PLAY_KINDS):
+        raise UnsupportedInteraction('Invalid schema-227 source graveyard play')
+    finality = action['play_kind'] == 'GraveyardArtifactCreatureFinality'
+    # The existing graveyard-permanent row already has both needed object roles.
+    # "card" is the spell/land being played; "permission" is the granting object.
+    permanent_type = 'Land' if land else 'Creature' if finality else None
+    projected = dict(kind='PlayGraveyardPermanent', card=action['card'],
+                     permission=action['source'], permanent_type=permanent_type)
+    if land:
+        if finality:
+            raise UnsupportedInteraction('Finality permission cannot play a land')
+        return projected, {}
+    flags = {'runtime.AnnounceGraveyardPaid': True}
+    if finality:
+        flags['runtime.AnnounceGraveyardFinality'] = True
+    if type(action['flash_surcharge']) is not bool:
+        raise UnsupportedInteraction('Invalid source-play flash surcharge')
+    if action['flash_surcharge']:
+        flags['runtime.AnnounceGraveyardFlashSurcharge'] = True
+    face = action['face']
+    if face == 'Back':
+        flags['runtime.AnnounceGraveyardBack'] = True
+    elif face in ('RoomLeft', 'RoomRight'):
+        flags['runtime.AnnounceGraveyardRoom'] = True
+        flags['ordinal'] = int(face == 'RoomRight')
+    elif face != 'Normal':
+        # The pinned engine tests the chosen face itself for a permanent type.
+        raise UnsupportedInteraction(f'Unsupported source-play permanent face: {face!r}')
+    return projected, flags
 
 
 def project_action(action):
     from .runtime_213 import project_action as legacy
     kind = action['kind']
+    if kind in ('AnnounceSourceGraveyard', 'PlaySourceGraveyardLand'):
+        return _source_graveyard(action)
     if kind == 'ChooseConspireObject' and set(action) == {'kind', 'object'}:
         return dict(kind='ChooseHandCard', object=action['object']), {'staged.action.'+kind:True}
     if kind == 'DeclareBargain' and set(action) == {'kind', 'pay'}:

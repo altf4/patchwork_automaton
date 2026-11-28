@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,8 @@ CONTROL = 'eaca3a61820373b32fa03c23dd661b01d38fe33e828bf87399777477c625de02'
 CONTROL_DIR = 'base-models/experiment-e-round-0050'
 TRAINING_MANIFEST = 'e35052c0d7dc8609d2ab207b25cf2fe90ca72f28713d4b2463bbc4d048c6e8b8'
 SCHEDULE = 'e64d040f4de73c0ac5e98c9c2442fede8a78b38ff38bcd13505eed3aa956f7eb'
+INITIAL_LAUNCHER = '88ee39302377a2bb4f967cea1b2f64cbac9230187aaa3452d1e558ff92a2f50f'
+EVALUATOR_PATH = 'examples/evaluate_intermediate_rewards.py'
 EVALUATOR = '33489a612c85f52c65971eba6670f518bc2b90c3d8219f032a0ed3020fd20bd9'
 PARENT_PATCH = '838e179c42f559f09d8cfdb6c14f8a28395652adfa123aea768c4da163da144b'
 ADMISSION_FILE = 'src/patchwork_automaton/replay/experiment_e_training.py'
@@ -33,7 +36,7 @@ def check_files(root, expected):
             raise ValueError(f'Frozen file checksum differs: {root / name}')
 
 
-def stage_engine(original, engine, patch, source):
+def stage_engine(original, engine, patch, source, expected, fresh_files):
     """Apply the official parent-admission patch in an isolated, atomic copy."""
     if sha(patch) != PARENT_PATCH:
         raise ValueError('Unexpected universal-parent release patch')
@@ -46,14 +49,16 @@ def stage_engine(original, engine, patch, source):
                                 ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
             subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch.resolve())], cwd=dest, check=True)
             check_files(dest, {ADMISSION_FILE: PATCHED_ADMISSION})
+            for name, content in fresh_files.items():
+                (dest / name).write_bytes(content)
             dest.rename(engine)
-    check_files(engine, {**source, **SUPERVISORS, ADMISSION_FILE: PATCHED_ADMISSION})
+    check_files(engine, {**source, **SUPERVISORS, ADMISSION_FILE: PATCHED_ADMISSION, **expected})
 
 
-def fixed_evaluator(project, target, opponent, selected_sha):
+def fixed_evaluator(project, target, opponent, selected_sha, *, source_sha=EVALUATOR):
     """Preserve the exact released evaluation and bind the opponent independently."""
-    src = project / 'examples/evaluate_intermediate_rewards.py'
-    if sha(src) != EVALUATOR:
+    src = project / EVALUATOR_PATH
+    if sha(src) != source_sha:
         raise ValueError('Unexpected frozen evaluator source')
     code = src.read_text()
     for token, expected, count in (("config['parent_sha256']", CONTROL, 5),
@@ -108,11 +113,15 @@ def direct_score(rows, pool):
     """Score natural finishes, preserving original seed blocks in the uncertainty estimate."""
     import numpy as np
     reasons = Counter()
-    wins = losses = draws = adjudicated = 0
+    wins = losses = draws = adjudicated = skipped = 0
     strata = defaultdict(lambda: defaultdict(lambda: [0,0]))
     for row in rows:
         stratum = tuple(row['decks']) if pool == 'hartford' else ()
         block = strata[stratum][row['block_id']]
+        if row['status'] == 'skipped':
+            skipped += 1
+            reasons[row['skip_reason']] += 1
+            continue
         if row.get('adjudicated') or row.get('reason') or row['status'] not in ('win','loss','draw'):
             adjudicated += int(bool(row.get('adjudicated')))
             reasons[row.get('reason') or row['status']] += 1
@@ -132,13 +141,13 @@ def direct_score(rows, pool):
             totals += rng.multinomial(len(blocks), freq/freq.sum(), size=len(totals)) @ values
         valid = totals[:,1] > 0
         interval = np.quantile(totals[valid,0]/(2*totals[valid,1]),[.025,.975]).tolist()
-    return dict(scheduled=len(rows), natural=natural, wins=wins, losses=losses, draws=draws,
+    return dict(scheduled=len(rows), skipped=skipped, natural=natural, wins=wins, losses=losses, draws=draws,
                 adjudicated=adjudicated, incomplete=len(rows)-natural, incomplete_reasons=dict(reasons),
                 natural_score=(wins+.5*draws)/natural if natural else None,
                 natural_win_rate=wins/natural if natural else None, natural_score_ci95=interval)
 
 
-def endpoint(run, number, pool, deals):
+def endpoint(run, number, pool, deals, *, game_admission=None):
     from examples.evaluate_arena_imitation import evaluation_row
     from patchwork_automaton.rl.hartford_evaluation import validate_row
     location = run / ('frozen-opponent' if pool == 'weighted' else 'hartford-opponent') / f'round-{number:04}'
@@ -149,17 +158,28 @@ def endpoint(run, number, pool, deals):
     if (read(location / 'schedule.json') != schedule or summary['policy_sha256'] != expected
             or summary['opponent_checkpoint_sha256'] != CONTROL or summary['opponent_name'] != 'Control'
             or summary['arm'] != 'universal' or summary['evaluation_pool'] != pool or summary['round'] != number
-            or len(schedule) != {'weighted':1000,'hartford':2000}[pool] or summary['overall']['games'] != len(schedule)):
+            or len(schedule) != {'weighted':1000,'hartford':2000}[pool]
+            or summary.get('scheduled', len(schedule)) != len(schedule)):
         raise ValueError('Evaluation differs from the registered Control matchup')
     games = []
     for row in schedule:
         stored = read(location / 'results' / f"game-{row['index']:06d}.json")
+        if game_admission:
+            admitted = game_admission(stored, row, number)
+            if admitted['status'] == 'skipped':
+                games.append(admitted)
+                continue
         game = validate_row(evaluation_row(stored), row, checkpoint_round=number)
         if game.get('playback_pipeline') != 'direct':
             raise ValueError('Expected Direct playback for every evaluation game')
         games.append(game)
-    score = sum(.5 if r['draw'] else float(r['learner_won']) for r in games) / len(games)
-    if abs(summary['overall']['score'] - score) > 1e-10:
+    scored = [r for r in games if r['status'] != 'skipped']
+    skipped = len(schedule) - len(scored)
+    if summary['overall']['games'] != len(scored) or summary.get('skipped', 0) != skipped:
+        raise ValueError('Control evaluation skipped-game totals differ from the game receipts')
+    score = sum(.5 if r['draw'] else float(r['learner_won']) for r in scored) / len(scored) if scored else None
+    saved_score = summary['overall']['score']
+    if (saved_score is None) != (score is None) or (score is not None and abs(saved_score - score) > 1e-10):
         raise ValueError('Control evaluation score differs from the game receipts')
     return dict(experiment='Experiment F', opponent_name='Control', opponent_sha256=CONTROL, policy_sha256=expected, round=number, pool=pool,
                 overall=direct_score(games,pool), combo_learner=direct_score(
@@ -198,13 +218,23 @@ def run(args):
         phase = 'preflight'
         try:
             status(phase)
-            stage_engine(original, engine, control/'universal-parent.patch', orig['source'])
+            from repair_experiment_f_encoding import RECEIPT, resilient_sources, verify_installed
+            recovery_path = training / RECEIPT
+            protocol_path = work / 'rl-protocol.json'
+            recovery = verify_installed(work, original) if recovery_path.is_file() else {}
+            if not protocol_path.exists() and (training / 'manifest.json').exists():
+                raise ValueError('Existing native training state has no launcher provenance')
+            fresh_recipe = not recovery and (not protocol_path.exists()
+                           or read(protocol_path).get('game_skip_policy') == 'per-game-v1')
+            fresh_files = resilient_sources(original, parent_patch=control/'universal-parent.patch') if fresh_recipe else {}
+            expected = recovery or {name: hashlib.sha256(data).hexdigest() for name, data in fresh_files.items()}
+            stage_engine(original, engine, control/'universal-parent.patch', orig['source'], expected, fresh_files)
             sys.path[:0] = [str(engine/'src'), str(engine)]
             from scripts import run_hartford_experiment_e as e
             from examples import train_native_ppo as trainer
             from patchwork_automaton.replay.native_ppo_experiment import configuration
             if (e.PROJECT != engine or trainer.PROJECT != engine or
-                    trainer.source_pins(outcome_only=True) != dict(orig['source'], **{ADMISSION_FILE: PATCHED_ADMISSION})):
+                    trainer.source_pins(outcome_only=True) != {**orig['source'], ADMISSION_FILE: PATCHED_ADMISSION, **expected}):
                 raise ValueError('Imported native trainer source differs from the pinned private project')
             env = e.environment()
             env.update(PYTHONPATH=os.pathsep.join([str(engine/'src'),str(engine)]), PYTHONDONTWRITEBYTECODE='1')
@@ -224,13 +254,22 @@ def run(args):
             deals, runtime_receipt = e.audit(cfg), trainer.runtime_receipt(cfg)
             check_recipe(cfg,orig['config'],deals,runtime_receipt,orig['runtime'],args.parent_sha256)
             evaluator = work / 'evaluate_control.py'
-            fixed_evaluator(engine,evaluator,frozen,args.parent_sha256)
+            fixed_evaluator(engine if fresh_recipe else original, evaluator, frozen, args.parent_sha256,
+                            source_sha=expected[EVALUATOR_PATH] if fresh_recipe else EVALUATOR)
+            recipe_metadata = dict(game_skip_policy='per-game-v1', changed_source=expected) if fresh_recipe else {}
             provenance = dict(experiment='Experiment F', parent=str(selected),parent_sha256=args.parent_sha256,opponent_name='Control',
                               frozen_opponent=str(frozen),frozen_opponent_sha256=CONTROL,policy_manifest_sha256=MANIFEST)
             pin(work/'rl-protocol.json',dict(**provenance,**deals,config=cfg,runtime=runtime_receipt,
                 gate=str(gate),gate_sha256=sha(gate),historical_manifest_sha256=TRAINING_MANIFEST,
                 original_evaluator_sha256=EVALUATOR,evaluator_sha256=sha(evaluator),source_project=str(original),
-                patched_source_sha256=PATCHED_ADMISSION,parent_patch_sha256=PARENT_PATCH,launcher_sha256=sha(__file__)))
+                patched_source_sha256=PATCHED_ADMISSION,parent_patch_sha256=PARENT_PATCH,
+                launcher_sha256=sha(__file__) if fresh_recipe else INITIAL_LAUNCHER, **recipe_metadata))
+            if recovery:
+                evaluator = work / 'evaluate_control_resilient.py'
+                fixed_evaluator(engine, evaluator, frozen, args.parent_sha256, source_sha=recovery[EVALUATOR_PATH])
+                pin(work / 'rl-protocol-recovery.json', dict(experiment='Experiment F', after_round=4,
+                    original_protocol_sha256=sha(work / 'rl-protocol.json'), recovery_sha256=sha(recovery_path),
+                    launcher_sha256=sha(__file__), evaluator_sha256=sha(evaluator), changed_source=recovery))
             if (training/'manifest.json').exists() and read(training/'manifest.json')['config'] != cfg:
                 raise ValueError('Existing universal PPO output has a different configuration')
             if args.check_only:
@@ -252,7 +291,8 @@ def run(args):
                         status(phase,round=number,pool=pool)
                         execute([sys.executable,'-u',evaluator,'--run',training,'--round',str(number),
                                  '--rustmage-root',runtime,'--workers',str(cfg['workers']),'--pool',pool],gpu=False)
-                        result = endpoint(training,number,pool,e.paired_deals(cfg,pool))
+                        result = endpoint(training, number, pool, e.paired_deals(cfg,pool),
+                                          game_admission=trainer.admit_game_row if expected else None)
                         pin(training/'versus-control'/pool/f'round-{number:04}.json',result)
             pin(work/'rl-completion.json',dict(**provenance,success=True,completed_rounds=50,
                 scheduled_unique_games=50000,scheduled_training_games=40000,mirror_holdouts=9000,

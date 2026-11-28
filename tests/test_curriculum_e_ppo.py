@@ -86,3 +86,47 @@ def test_completion_requires_universal_checkpoints_and_selected_initializer(tmp_
         dump(tmp_path/'completion.json', dict(receipt,**edit))
         with pytest.raises(ValueError,match='completion'):
             rl.committed(tmp_path,50,'selected')
+
+
+def test_skipped_slot_has_no_outcome_or_score():
+    skipped = dict(block_id=0, decks=['a', 'b'], status='skipped', skip_reason='unsupported_decision')
+    win = dict(block_id=0, decks=['a', 'b'], status='win', learner_won=True, draw=False)
+    loss = dict(block_id=0, decks=['a', 'b'], status='loss', learner_won=False, draw=False)
+    result = rl.direct_score([win, loss, skipped], 'weighted')
+    assert (result['scheduled'], result['natural'], result['skipped'], result['draws']) == (3, 2, 1, 0)
+    assert result['natural_score'] == .5
+    assert result['incomplete_reasons'] == {'unsupported_decision': 1}
+    assert rl.direct_score([skipped], 'weighted')['natural_score'] is None
+
+
+def test_control_endpoint_scores_only_games_with_outcomes(tmp_path, monkeypatch):
+    count = 1000
+    deals = [dict(index=i, learner_seat=0, decks=['deck-a', 'deck-b'],
+                  learner_deck='deck-a', block_id=i // 4) for i in range(count)]
+    scheduled = [dict(row, partition='evaluation', behavior_version=10, opponent_version=0,
+                      learner_checkpoint_sha256='candidate', opponent_checkpoint_sha256=rl.CONTROL)
+                 for row in deals]
+    results = [dict(row, status='win', winner_seat=0, learner_won=True,
+                    draw=False, trajectories=[], playback_pipeline='direct') for row in scheduled]
+    results[0].update(status='error', winner_seat=None, learner_won=None, draw=None)
+    location = tmp_path / 'frozen-opponent/round-0010'
+    summary = dict(scheduled=count, skipped=1, policy_sha256='candidate', opponent_checkpoint_sha256=rl.CONTROL,
+                   opponent_name='Control', round=10, evaluation_pool='weighted', arm='universal',
+                   overall=dict(games=999, score=1.))
+    files = {location / 'schedule.json': scheduled, location / 'summary.json': summary,
+             tmp_path / 'report.json': {'checkpoints': {'10': {'policy.keras': 'candidate'}}}}
+    files.update({location / 'results' / f'game-{i:06d}.json': row for i, row in enumerate(results)})
+    monkeypatch.setattr(rl, 'read', files.__getitem__)
+
+    def admit(row, planned, version):
+        assert row['index'] == planned['index'] and row['behavior_version'] == version
+        return dict(row, status='skipped', skip_reason='unsupported_decision') if row['status'] == 'error' else row
+
+    report = rl.endpoint(tmp_path, 10, 'weighted', deals, game_admission=admit)
+    assert report['overall']['scheduled'] == count
+    assert report['overall']['natural'] == 999 and report['overall']['skipped'] == 1
+    assert report['overall']['natural_score'] == 1. and report['overall']['draws'] == 0
+    assert report['scheduled_protocol_score_including_adjudicated_draws'] == 1.
+    summary.update(skipped=0)
+    with pytest.raises(ValueError, match='skipped-game totals'):
+        rl.endpoint(tmp_path, 10, 'weighted', deals, game_admission=admit)
