@@ -32,11 +32,11 @@ def read_rows(path, shard):
     return rows
 
 
-def planned_batches(metadata, *, seed, updates, passes, parent_cap, batch_size):
-    """Within each pass, sample each row at most once; cap total presentations per parent."""
+def _family_batches(metadata, *, seed, passes, parent_cap, batch_size):
+    """Shuffle from individual shards, interleaving routines and limiting each parent's exposure."""
     rng = np.random.default_rng(seed)
-    schedule, seen = [], Counter()
-    for _ in range(passes):
+    seen = Counter()
+    for pass_index in range(passes):
         queues = defaultdict(deque)
         for shard in rng.permutation(len(metadata)):
             families = defaultdict(list)
@@ -50,18 +50,37 @@ def planned_batches(metadata, *, seed, updates, passes, parent_cap, batch_size):
                     queues[family].append((int(shard), ids[start:start+batch_size]))
         # Interleave families across updates, even when the producer wrote
         # one family's positions contiguously. One native shard funds a batch.
-        while queues and len(schedule) < updates:
+        while queues:
             for family in rng.permutation(sorted(queues)):
                 items = queues[family]
-                schedule.append(items.popleft())
+                yield pass_index, items.popleft()
                 if not items:
                     del queues[family]
-                if len(schedule) == updates:
-                    break
-        if len(schedule) == updates:
-            break
+
+
+def planned_batches(metadata, *, seed, updates, passes, parent_cap, batch_size):
+    """Within each pass, sample each row at most once; cap total presentations per parent."""
+    batches = _family_batches(metadata, seed=seed, passes=passes, parent_cap=parent_cap, batch_size=batch_size)
+    schedule = [batch for _, batch in itertools.islice(batches, updates)]
     selected = Counter(metadata[s][i]['parent_id'] for s, ids in schedule for i in ids)
     return schedule, selected
+
+
+def fixed_dose_batches(metadata, minimum, *, seed, passes, parent_cap, batch_size):
+    """Cover all available parents in the first pass, then reach the registered presentation budget."""
+    schedule = []
+    count = 0
+    for pass_index, (shard, ids) in _family_batches(metadata, seed=seed, passes=passes,
+                                                    parent_cap=parent_cap, batch_size=batch_size):
+        if pass_index:
+            if count >= minimum:
+                break
+            ids = ids[:minimum-count]
+        schedule.append((shard, ids))
+        count += len(ids)
+    if count < minimum:
+        raise ValueError(f'Tactical presentation target {minimum} exceeds {count} eligible presentations')
+    return schedule
 
 
 def replay_batches(shards, seed, batch_size):
@@ -146,12 +165,16 @@ class BoundedStage:
         replay, _, partitions = admission
         packed = json.loads(args.tactical.read_text())
         self.families = packed['families']
+        self.fixed_dose = getattr(args, 'protocol', 'matched') == 'fixed-dose'
+        if self.fixed_dose and (args.min_tactical_presentations <= 0 or args.parents_per_routine <= 0
+                                or packed.get('checkpoint_sha256') != args.parent_sha256):
+            raise ValueError('Fixed-dose training needs positive budgets and data packed for the starting policy')
         if getattr(args, 'require_all_families', True):
             from .tactical_dataset import FAMILIES
             if set(self.families) != set(FAMILIES):
                 raise ValueError('The production tactical stage requires all 38 curriculum families')
         if (not self.families or len(self.families) != len(set(self.families))
-                or not 1 <= args.updates <= 1000 or not 1 <= args.max_tactical_passes <= 2
+                or (not self.fixed_dose and not 1 <= args.updates <= 1000) or not 1 <= args.max_tactical_passes <= 2
                 or min(args.max_parent_presentations, args.batch_size, args.tactical_batch_size,
                        args.replay_validation_samples, args.checkpoints) < 1
                 or args.reserve_gib < 0 or not math.isfinite(args.learning_rate) or args.learning_rate <= 0
@@ -162,14 +185,29 @@ class BoundedStage:
         groups = {}
         for part in ('training', 'validation'):
             shards = [s for s in packed['shards'] if s['partition'] == part]
-            groups[part] = [read_rows(args.tactical, s) for s in shards]
+            if self.fixed_dose and part == 'training':
+                # Only these two metadata fields are used by the scheduler. Avoid retaining
+                # the complete native solution and card metadata for a million decision rows.
+                groups[part] = [[{'family': r['family'], 'parent_id': r['parent_id']}
+                                 for r in read_rows(args.tactical, s)] for s in shards]
+            else:
+                groups[part] = [read_rows(args.tactical, s) for s in shards]
             if set().union(*({r['family'] for r in rows} for rows in groups[part])) != set(self.families):
                 raise ValueError(f'Missing tactical families in {part}')
         self.valid = list(zip((p for p, _ in valid), groups['validation'], strict=True))
-        self.tactical_batches, _ = planned_batches(groups['training'], seed=args.seed, updates=args.updates,
-            passes=args.max_tactical_passes, parent_cap=args.max_parent_presentations, batch_size=args.tactical_batch_size)
-        self.replay_batches = list(itertools.islice(replay_batches(partitions['training'], args.seed, args.batch_size),
-                                                   len(self.tactical_batches)))
+        options = dict(seed=args.seed, passes=args.max_tactical_passes, parent_cap=args.max_parent_presentations,
+                       batch_size=args.tactical_batch_size)
+        replay_training = partitions['training']
+        if self.fixed_dose:
+            self.tactical_batches = fixed_dose_batches(groups['training'], args.min_tactical_presentations, **options)
+            batches_per_pass = sum(math.ceil(count / args.batch_size) for _, count in replay_training)
+            replay_passes = math.ceil(len(self.tactical_batches) / batches_per_pass)
+            replay_schedule = itertools.chain.from_iterable(replay_batches(replay_training, args.seed+i, args.batch_size)
+                                                            for i in range(replay_passes))
+        else:
+            self.tactical_batches, _ = planned_batches(groups['training'], updates=args.updates, **options)
+            replay_schedule = replay_batches(replay_training, args.seed, args.batch_size)
+        self.replay_batches = list(itertools.islice(replay_schedule, len(self.tactical_batches)))
         self.tactical_batches = self.tactical_batches[:len(self.replay_batches)]
         n = len(self.replay_batches)
         if not n:
@@ -204,6 +242,16 @@ class BoundedStage:
                     json.dumps(self.tactical_batches, separators=(',', ':')).encode()).hexdigest(),
             replay_schedule_sha256=audit_replay_schedule(self.replay_batches, partitions['training']),
             replay_validation_schedule_sha256=audit_replay_schedule(self.validation_batches, partitions['validation']))
+
+        if self.fixed_dose:
+            if any(len(counts) != args.parents_per_routine for counts in by_family.values()):
+                raise ValueError('Fixed-dose schedule does not train on the requested independent parents per routine')
+            self.protocol.update(format='fixed-dose-tactical-v1', requested_updates=None,
+                                 min_tactical_presentations=args.min_tactical_presentations,
+                                 parents_per_routine=args.parents_per_routine,
+                                 replay_presentations=sum(len(ids) for _, ids in self.replay_batches),
+                                 max_replay_passes=replay_passes, checkpoint_selection='final_update',
+                                 training_arms=['mixed'])
 
     def fit_arm(self, model, optimizer, partitions, step, mixed_step, evaluate, save, root, actor_initial, critic_initial):
         from ..neural.inference_processes import weights_digest
@@ -299,7 +347,7 @@ def _run(args):
     from .train_hartford_native import checked_dataset, fit
     from types import SimpleNamespace
     if digest(args.parent) != args.parent_sha256:
-        raise ValueError('Imitation parent checksum differs')
+        raise ValueError('Starting policy checksum differs')
     admission = checked_dataset(args.replay)
     stage = BoundedStage(args, admission)
     root = args.output
@@ -308,7 +356,7 @@ def _run(args):
         raise ValueError('Cannot resume a different supervised-stage protocol')
     atomic_json(frozen, stage.protocol)
     results = {}
-    for arm in ('replay-only', 'mixed'):
+    for arm in (('mixed',) if stage.fixed_dose else ('replay-only', 'mixed')):
         where = root/arm
         fit(SimpleNamespace(dataset=args.replay, output=where, seed=args.seed, epochs=1, patience=1,
             learning_rate=args.learning_rate, device=args.device, batch_size=args.batch_size, smoke=False,
@@ -324,22 +372,31 @@ def _run(args):
             if digest(cp) != item['model_sha256'] or digest(cp.with_suffix('.manifest.json')) != item['manifest_sha256']:
                 raise ValueError('Retained checkpoint differs from the supervised receipt')
         results[arm] = result
-    control, mixed = results['replay-only'], results['mixed']
-    if control['actor_initial'] != mixed['actor_initial'] or control['critic_sha256'] != mixed['critic_sha256']:
-        raise ValueError('Supervised arms started from different parent weights')
+    mixed = results['mixed']
     parent = mixed['baseline']
-    winner = select_candidate(parent, mixed['history'], args.replay_ce_tolerance)
-    selection = dict(status='blocked' if winner is None else 'selected',
-        rule='highest mixed validation family macro above imitation within the replay cross-entropy tolerance; ties use replay CE, then earlier update',
-        parent_sha256=args.parent_sha256, baseline=parent, replay_ce_tolerance=args.replay_ce_tolerance,
-        best_eligible_control=select_candidate(control['baseline'], control['history'], args.replay_ce_tolerance))
-    if winner is None:
-        selection['reason'] = 'No retained mixed checkpoint improved held-out tactical macro within the replay tolerance'
+    if stage.fixed_dose:
+        winner = mixed['history'][-1]
+        selection = dict(status='selected', parent_sha256=args.parent_sha256, baseline=parent, winner=winner,
+            rule='fixed final update after all registered training parents and the minimum tactical presentation budget',
+            tactical_gain_over_parent=winner['tactical']['family_macro']-parent['tactical']['family_macro'],
+            replay_ce_delta=winner['replay']['cross_entropy']-parent['replay']['cross_entropy'])
     else:
-        match = next(c for c in control['history'] if c['update'] == winner['update'])
-        selection.update(winner=winner, matched_control=match,
-            tactical_gain_over_imitation=winner['tactical']['family_macro']-parent['tactical']['family_macro'],
-            tactical_gain_over_control=winner['tactical']['family_macro']-match['tactical']['family_macro'])
+        control = results['replay-only']
+        if control['actor_initial'] != mixed['actor_initial'] or control['critic_sha256'] != mixed['critic_sha256']:
+            raise ValueError('Supervised arms started from different parent weights')
+        winner = select_candidate(parent, mixed['history'], args.replay_ce_tolerance)
+        selection = dict(status='blocked' if winner is None else 'selected',
+            rule='highest mixed validation family macro above imitation within the replay cross-entropy tolerance; ties use replay CE, then earlier update',
+            parent_sha256=args.parent_sha256, baseline=parent, replay_ce_tolerance=args.replay_ce_tolerance,
+            best_eligible_control=select_candidate(parent, control['history'], args.replay_ce_tolerance))
+        if winner is None:
+            selection['reason'] = 'No retained mixed checkpoint improved held-out tactical macro within the replay tolerance'
+        else:
+            match = next(c for c in control['history'] if c['update'] == winner['update'])
+            selection.update(winner=winner, matched_control=match,
+                tactical_gain_over_imitation=winner['tactical']['family_macro']-parent['tactical']['family_macro'],
+                tactical_gain_over_control=winner['tactical']['family_macro']-match['tactical']['family_macro'])
+    if winner is not None:
         final = root/'selected'
         if not final.exists():
             with TemporaryDirectory(dir=root) as tmp:

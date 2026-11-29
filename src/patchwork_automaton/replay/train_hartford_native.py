@@ -80,7 +80,12 @@ def fit(args, *, admission=None, stage=None):
     tactical = None
     if tactical_path is not None:
         from .tactical_learning import training_shards
-        tactical = training_shards(tactical_path, dataset['encoder']['fingerprint'])
+        if stage is not None and getattr(stage, 'fixed_dose', False):
+            if digest(tactical_path) != stage.protocol['tactical_sha256']:
+                raise ValueError('Packed tactical manifest differs from the admitted stage')
+            tactical = stage.train
+        else:
+            tactical = training_shards(tactical_path, dataset['encoder']['fingerprint'])
         fraction = args.tactical_weight
         if not 0 < fraction < 1:
             raise ValueError('Tactical training weight must be between zero and one')
@@ -90,7 +95,8 @@ def fit(args, *, admission=None, stage=None):
     if stage is not None:
         protocol.update(bounded_stage=stage.protocol, checkpoint_selection='retained fixed-update checkpoints')
         if tactical is not None:
-            protocol['tactical'].update(sampling='bounded parent and row exposure', checkpoint_selection='held-out family macro')
+            protocol['tactical'].update(sampling='bounded parent and row exposure',
+                checkpoint_selection=stage.protocol.get('checkpoint_selection', 'held-out family macro'))
     failures = None
     generalized = getattr(args, 'backup_examples', None) is not None
     failure_key = 'backup' if generalized else 'block_cancel'

@@ -9,7 +9,7 @@ from unittest import mock
 
 if find_spec('numpy'):
     from patchwork_automaton.replay.cache_hartford_native import digest
-    from patchwork_automaton.replay.tactical_stage import planned_batches, select_candidate
+    from patchwork_automaton.replay.tactical_stage import fixed_dose_batches, planned_batches, select_candidate
 
 
 @unittest.skipUnless(find_spec('numpy'), 'requires the neural extra')
@@ -53,6 +53,19 @@ class TacticalStageTests(unittest.TestCase):
         self.assertEqual(len(short), 1)
         self.assertLessEqual(sum(budget.values()), 2)
 
+    def test_fixed_dose_covers_all_parents_and_stops_at_registered_exposure(self):
+        rows = [[{'family': 'a', 'parent_id': 'a1'}, {'family': 'a', 'parent_id': 'a2'}],
+                [{'family': 'b', 'parent_id': 'b1'}, {'family': 'b', 'parent_id': 'b2'}]]
+        options = dict(seed=42, parent_cap=2, passes=2, batch_size=2)
+        batches = fixed_dose_batches(rows, 5, **options)
+        seen = [rows[s][i]['parent_id'] for s, ids in batches for i in ids]
+        self.assertEqual(len(seen), 5)
+        self.assertEqual(set(seen[:4]), {'a1','a2','b1','b2'})
+        self.assertEqual(fixed_dose_batches(rows, 5, **options), batches)
+        self.assertEqual(sum(len(ids) for _, ids in fixed_dose_batches(rows, 1, **options)), 4)
+        with self.assertRaisesRegex(ValueError, 'eligible presentations'):
+            fixed_dose_batches(rows, 9, **options)
+
     def test_validation_gate_never_substitutes_an_untrained_parent(self):
         def point(update, tactical, replay):
             return dict(update=update, tactical=dict(family_macro=tactical), replay=dict(cross_entropy=replay))
@@ -93,3 +106,33 @@ class TacticalStageTests(unittest.TestCase):
                 self.assertEqual(digest(root/'selected/policy.keras'),result['winner']['model_sha256'])
             else:
                 self.assertFalse((root/'selected').exists())
+
+    @unittest.skipUnless(all(os.getenv(k) for k in ('TACTICAL_STAGE_SMOKE_REPLAY','TACTICAL_STAGE_SMOKE_PACK',
+                                                    'TACTICAL_STAGE_SMOKE_PARENT')), 'requires converter and encoded tactical fixtures')
+    def test_fixed_dose_actor_competes_from_the_registered_endpoint(self):
+        from patchwork_automaton.replay import train_hartford_native
+        from patchwork_automaton.replay.tactical_stage import run
+        replay = Path(os.environ['TACTICAL_STAGE_SMOKE_REPLAY'])
+        parent = Path(os.environ['TACTICAL_STAGE_SMOKE_PARENT'])
+        packed = Path(os.environ['TACTICAL_STAGE_SMOKE_PACK'])
+        manifest = json.loads(packed.read_bytes())
+        rows = [json.loads(line) for shard in manifest['shards'] if shard['partition'] == 'training'
+                for line in (packed.parent/shard['path']/'row-metadata.jsonl').read_text().splitlines()]
+        parents = {f: {r['parent_id'] for r in rows if r['family'] == f} for f in manifest['families']}
+        self.assertEqual(len(set(map(len, parents.values()))), 1, 'fixture must use balanced parent quotas')
+        admitted = train_hartford_native.checked_dataset(replay, converter_smoke=True)
+        with TemporaryDirectory() as tmp, mock.patch.object(train_hartford_native,'checked_dataset',return_value=admitted):
+            root = Path(tmp)
+            opts = SimpleNamespace(replay=replay, tactical=packed, parent=parent, parent_sha256=digest(parent), output=root,
+                protocol='fixed-dose', updates=None, min_tactical_presentations=len(rows)+2,
+                parents_per_routine=len(next(iter(parents.values()))), max_tactical_passes=2,
+                max_parent_presentations=16, batch_size=8, tactical_batch_size=4, replay_validation_samples=20,
+                learning_rate=1e-4, device='cpu', seed=42, reserve_gib=0, replay_ce_tolerance=.02,
+                require_all_families=False, checkpoints=2)
+            selected = run(opts)
+            receipt = json.loads((root/'protocol.json').read_bytes())
+            self.assertEqual(receipt['tactical_presentations'], opts.min_tactical_presentations)
+            self.assertEqual(selected['winner']['update'], receipt['updates'])
+            self.assertEqual(digest(root/'selected/policy.keras'), selected['winner']['model_sha256'])
+            self.assertFalse((root/'replay-only').exists())
+            self.assertEqual(run(opts), selected)
