@@ -92,7 +92,7 @@ def test_rejects_missing_members_corruption_and_wrong_dataset(corpus):
     d = json.loads(m.read_bytes())
     d['independent_parents'] -= 1
     write(m, d)
-    with pytest.raises(ValueError, match='quotas or provenance'):
+    with pytest.raises(ValueError, match='quotas'):
         a.save(root, library)
 
 
@@ -103,4 +103,44 @@ def test_detects_damaged_compression_trailer_on_reverification(corpus):
     original = archive.read_bytes()
     archive.write_bytes(original[:-1])
     with pytest.raises((EOFError, gzip.BadGzipFile)):
+        a.save(root, library)
+
+
+def test_cutoff_archive_preserves_actual_counts_and_seal(corpus):
+    a, root, library = corpus
+    full = root/'data/full'
+    cutoff = dict(format='tactical-curriculum-cutoff-v1', protocol_sha256='generator-hash',
+                  highest_record_id=3, training_by_family={'combat':1}, validation_per_family=1, test_per_family=1)
+    seal = root/'data/cutoff.json'
+    seal_hash = write(seal, cutoff)
+    manifest = json.loads((full/'manifest.json').read_bytes())
+    manifest.update(records=3, independent_parents=3,
+                    records_sha256=write(full/'puzzles.jsonl', b'{"saved":"solution"}\n'*3))
+    manifest['challenge']['training_by_family'] = {'combat':1}
+    manifest['production'].update(cutoff_sha256=seal_hash, protocol_sha256='generator-hash')
+    coverage = json.loads((full/'coverage.json').read_bytes())
+    coverage['independent_parents_by_family_partition']['combat/training'] = 1
+    manifest['coverage_sha256'] = write(full/'coverage.json', coverage)
+    dataset = root/'packed/dataset.json'
+    packed = json.loads(dataset.read_bytes())
+    packed['source_manifest_sha256'] = write(full/'manifest.json', manifest)
+    write(dataset, packed)
+    result = a.save(root, library)
+    assert result['positions']==dict(training=1, validation=1, test=1)
+    assert result['training_by_family']=={'combat':1} and result['original_training_target']==2
+    assert result['cutoff_sha256']==seal_hash
+    with tarfile.open(library/'positions.tar.gz') as tar:
+        assert tar.extractfile('data/cutoff.json').read()==seal.read_bytes()
+    write(seal, dict(cutoff, highest_record_id=4))
+    with pytest.raises(ValueError, match='differs from its generation cutoff'):
+        a.save(root, library)
+
+
+def test_unequal_training_requires_an_explicit_seal(corpus):
+    a, root, library = corpus
+    path = root/'data/full/manifest.json'
+    manifest = json.loads(path.read_bytes())
+    manifest['challenge']['training_by_family'] = {'combat':1}
+    write(path, manifest)
+    with pytest.raises(FileNotFoundError, match='cutoff.json'):
         a.save(root, library)

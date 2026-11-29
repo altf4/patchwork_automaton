@@ -41,12 +41,46 @@ def wait_for(path, wait):
         raise FileNotFoundError(path)
 
 
+def cutoff_counts(cutoff, families, quotas):
+    training = cutoff.get('training_by_family')
+    if (cutoff.get('format') != 'tactical-curriculum-cutoff-v1' or not isinstance(training, dict)
+            or set(training) != set(families)
+            or any(type(n) is not int or not 0 < n <= quotas['training'] for n in training.values())
+            or cutoff.get('validation_per_family') != quotas['validation']
+            or cutoff.get('test_per_family') != quotas['test']):
+        raise ValueError('The generation cutoff disagrees with the registered routines or quotas')
+    counts = {f: dict(quotas, training=n) for f, n in training.items()}
+    if (type(cutoff.get('highest_record_id')) is not int
+            or cutoff['highest_record_id'] < sum(sum(parts.values()) for parts in counts.values())):
+        raise ValueError('The generation cutoff has an invalid ledger boundary')
+    return counts
+
+
+def published_counts(root, manifest):
+    challenge, production = manifest['challenge'], manifest['production']
+    families, quotas = challenge['families'], challenge['quotas']
+    path = root / 'data/cutoff.json'
+    if path.exists() or 'training_by_family' in challenge or 'cutoff_sha256' in production:
+        cutoff, checksum = read_manifest(path)
+        counts = cutoff_counts(cutoff, families, quotas)
+        if (checksum != production.get('cutoff_sha256')
+                or cutoff['protocol_sha256'] != production['protocol_sha256']
+                or cutoff['training_by_family'] != challenge.get('training_by_family')):
+            raise ValueError('The published corpus differs from its generation cutoff')
+    else:
+        counts = {f: dict(quotas) for f in families}
+    if manifest['independent_parents'] != sum(sum(parts.values()) for parts in counts.values()):
+        raise ValueError('The published procedural corpus disagrees with its quotas')
+    return counts
+
+
 def source_files(root, protocol):
     directory = root / 'data/full'
     manifest, checksum = read_manifest(directory / 'manifest.json')
     coverage, coverage_hash = read_manifest(directory / 'coverage.json')
     families = manifest['challenge']['families']
-    expected = {f'{f}/{part}': n for f in families for part, n in QUOTAS.items()}
+    counts = published_counts(root, manifest)
+    expected = {f'{f}/{part}': n for f, parts in counts.items() for part, n in parts.items()}
     if (protocol['experiment'] != 'Experiment G' or protocol['starting_checkpoint'] != 'Control'
             or protocol['families'] != ROUTINES or len(families) != ROUTINES or len(set(families)) != ROUTINES
             or {k: protocol[k + '_per_routine'] for k in QUOTAS} != QUOTAS
@@ -56,7 +90,7 @@ def source_files(root, protocol):
             or coverage['independent_parents_by_family_partition'] != expected or coverage_hash != manifest['coverage_sha256']):
         raise ValueError('Published procedural corpus differs from the Experiment G quotas or provenance')
     return manifest, {'manifest.json': checksum, 'coverage.json': coverage_hash,
-                      'puzzles.jsonl': manifest['records_sha256']}
+                      'puzzles.jsonl': manifest['records_sha256']}, counts
 
 
 def packed_files(directory, protocol, manifest, manifest_sha):
@@ -95,12 +129,14 @@ def verify_archive(path, members):
         raise ValueError(f'Missing archive member: {next(iter(remaining))}')
 
 
-def save_archive(root, subtree, files, target):
+def save_archive(root, subtree, files, target, *, extra=None):
     directory = root / subtree
     actual = {p.relative_to(directory).as_posix() for p in directory.rglob('*') if not p.is_dir() or p.is_symlink()}
     if actual != set(files):
         raise ValueError(f'File inventory differs from the published {subtree} manifest')
     members = {f'{subtree}/{name}': checksum for name, checksum in files.items()}
+    if extra:
+        members.update(extra)
     for name, checksum in members.items():
         path = root / name
         if path.is_symlink() or not path.is_file() or file_digest(path) != checksum:
@@ -146,18 +182,24 @@ def save(root, output, *, wait=False):
         fcntl.flock(lock, fcntl.LOCK_EX)
         wait_for(root / 'data/full/manifest.json', wait)
         protocol, _ = read_manifest(root / 'protocol.json')
-        manifest, sources = source_files(root, protocol)
-        archives = {'positions.tar.gz': save_archive(root, 'data/full', sources, output / 'positions.tar.gz')}
+        manifest, sources, counts = source_files(root, protocol)
+        cutoff_sha = manifest['production'].get('cutoff_sha256')
+        extra = {'data/cutoff.json': cutoff_sha} if cutoff_sha else None
+        archives = {'positions.tar.gz': save_archive(root, 'data/full', sources, output / 'positions.tar.gz', extra=extra)}
         wait_for(root / 'packed/dataset.json', wait)
         packed, arrays = packed_files(root / 'packed', protocol, manifest, sources['manifest.json'])
         archives['packed.tar.gz'] = save_archive(root, 'packed', arrays, output / 'packed.tar.gz')
         receipt = dict(format='procedural-curriculum-archive-v1', experiment='Experiment G', archives=archives,
-                       families=manifest['challenge']['families'], positions={k: n * ROUTINES for k, n in QUOTAS.items()},
+                       families=manifest['challenge']['families'],
+                       positions={k: sum(parts[k] for parts in counts.values()) for k in QUOTAS},
                        seed=protocol['seed'], holdout_card_seed=protocol['holdout_card_seed'],
                        source_manifest_sha256=sources['manifest.json'], dataset_sha256=arrays['dataset.json'],
                        checkpoint_sha256=packed['checkpoint_sha256'], encoder_fingerprint=packed['encoder_fingerprint'],
                        packed_rows={p: sum(s['samples'] for s in packed['shards'] if s['partition'] == p) for p in QUOTAS},
                        runtime=manifest['runtime'])
+        if cutoff_sha:
+            receipt.update(cutoff_sha256=cutoff_sha, training_by_family=manifest['challenge']['training_by_family'],
+                           original_training_target=QUOTAS['training'] * ROUTINES)
         publish(output / 'SHA256SUMS', ''.join(f"{v['sha256']}  {k}\n" for k, v in archives.items()).encode())
         publish(output / 'archive.json', (json.dumps(receipt, sort_keys=True, indent=2) + '\n').encode())
         return receipt
