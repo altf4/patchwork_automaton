@@ -16,6 +16,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 NATIVE_PROJECT = 'hartford-curriculum-38-50k-20261127/universal-ppo/project'
 PROMOTED_STAGE = 'base-models/experiment-g-curriculum-10x/policy.pretraining.json'
 PROMOTED_STAGE_SHA256 = 'a1e854097585ae8c96a52364719998debe61d0103a29b81ae2539bc6365e78ed'
+SUPPLEMENT = read(PROJECT / 'src/patchwork_automaton/data/etb-removal-pretraining.json')
 
 
 def starting_points(root, bench, parent, expected):
@@ -32,12 +33,14 @@ def starting_points(root, bench, parent, expected):
         raise ValueError('Starting checkpoint differs from --parent-sha256')
     identity = dict(parent=str(parent), parent_sha256=parent_sha, opponent_release=str(frozen.parent),
                     opponent_sha256=opponent_sha, native_recipe_sha256=TRAINING_MANIFEST)
+    if not saved or 'supplement' in saved:
+        identity['supplement'] = SUPPLEMENT
     if saved and saved != identity:
         raise ValueError('Starting checkpoint or frozen opponent differs from the saved launch')
     return parent, recipe, identity
 
 
-def selected_checkpoint(stage, parent_sha, standard):
+def selected_checkpoint(stage, parent_sha, standard, supplement=None):
     selection = read(stage / 'selection.json')
     model = stage / 'selected/policy.keras'
     winner = selection['winner']
@@ -48,10 +51,30 @@ def selected_checkpoint(stage, parent_sha, standard):
     verify_model(model, winner['model_sha256'])
     receipt = read(model.with_suffix('.pretraining.json'))
     trained = selection['pretraining_status'] == 'trained'
-    if (receipt != dict(standard, policy_sha256=winner['model_sha256'], parent_sha256=receipt.get('parent_sha256'))
-            or not receipt.get('parent_sha256') or (trained and receipt['parent_sha256'] != parent_sha)
-            or (not trained and winner['model_sha256'] != parent_sha)
-            or winner['update'] != (standard['updates'] if trained else 0)):
+    expected = dict(standard, policy_sha256=winner['model_sha256'], parent_sha256=receipt.get('parent_sha256'))
+    updates = standard['updates']
+    if supplement is not None:
+        extra = selection.get('supplement', {})
+        expected_extra = {key: supplement[key] for key in ('dataset_sha256', 'source_manifest_sha256', 'updates')}
+        expected_extra['parent_sha256'] = extra.get('parent_sha256')
+        if not expected_extra['parent_sha256'] or extra != expected_extra:
+            raise ValueError('Selected model differs from the registered ETB curriculum or training dose')
+        if trained:
+            # A fresh start trains the base then the supplement. A base-complete
+            # parent goes straight into the supplement with its original hash.
+            base = stage / 'base'
+            if (base / 'selection.json').exists():
+                _, expected_parent = selected_checkpoint(base, parent_sha, standard)
+            else:
+                expected_parent = parent_sha
+            if extra['parent_sha256'] != expected_parent:
+                raise ValueError('ETB supplement trained from a different base checkpoint')
+        expected['supplement'] = extra
+        updates = supplement['updates']
+    elif trained and receipt.get('parent_sha256') != parent_sha:
+        raise ValueError('Selected model differs from the registered curriculum or training dose')
+    if (receipt != expected or not receipt.get('parent_sha256') or (not trained and winner['model_sha256'] != parent_sha)
+            or winner['update'] != (updates if trained else 0)):
         raise ValueError('Selected model differs from the registered curriculum or training dose')
     return model, winner['model_sha256']
 
@@ -88,10 +111,12 @@ def stages(args, root, bench, engine, lock_fd):
     standard = read(bench / PROMOTED_STAGE)
     stage = root / 'supervised'
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=os.pathsep.join(map(str, (PROJECT / 'src', PROJECT))))
-    stage_command = [sys.executable, '-u', '-m', 'examples.train_tactical_stage', '--protocol', 'control',
+    supplement = identity.get('supplement')
+    stage_command = [sys.executable, '-u', '-m', 'examples.train_tactical_stage',
+                     '--protocol', 'standard' if supplement is not None else 'control',
                      '--parent', str(parent), '--parent-sha256', identity['parent_sha256'], '--output', str(stage)]
-    for name in ('curriculum', 'curriculum_cache', 'replay'):
-        if (path := getattr(args, name)) is not None:
+    for name in ('curriculum', 'curriculum_cache', 'replay', 'supplement'):
+        if (path := getattr(args, name, None)) is not None:
             stage_command.extend(['--' + name.replace('_', '-'), str(path.resolve())])
 
     check_files(engine, SUPERVISORS)
@@ -110,7 +135,7 @@ def stages(args, root, bench, engine, lock_fd):
         if not (stage / 'selection.json').exists():
             subprocess.run(stage_command, cwd=PROJECT, env=env, pass_fds=(lock_fd,), check=True)
     ready = (stage / 'selection.json').exists()
-    model, model_sha = selected_checkpoint(stage, identity['parent_sha256'], standard) if ready else (parent, identity['parent_sha256'])
+    model, model_sha = selected_checkpoint(stage, identity['parent_sha256'], standard, supplement) if ready else (parent, identity['parent_sha256'])
     argv = native_arguments(e, bench, root, gate, model, model_sha)
     opts = trainer.parser().parse_args(argv)
     trainer.staged_environment(opts)
@@ -128,7 +153,12 @@ def stages(args, root, bench, engine, lock_fd):
         if receipt.is_file() and read(receipt) != provenance:
             raise ValueError('PPO parent or its selection receipt changed after launch')
     if args.check_only:
-        print(json.dumps(dict(**identity, reward='universal', rounds=config['rounds'],
+        preview = {}
+        if supplement is not None and not ready:
+            inspected = subprocess.run([*stage_command, '--check-only'], cwd=PROJECT, env=env,
+                                       stdout=subprocess.PIPE, text=True, check=True)
+            preview['pretraining_plan'] = json.loads(inspected.stdout)
+        print(json.dumps(dict(**identity, **preview, reward='universal', rounds=config['rounds'],
             gate_sha256=sha(gate), pretraining_command=stage_command, selected_sha256=model_sha if ready else None,
             pretraining_selection='verified' if ready else 'pending', endpoint_weighted_games=1000), sort_keys=True))
         return
@@ -161,5 +191,6 @@ if __name__ == '__main__':
     p.add_argument('--curriculum', type=Path)
     p.add_argument('--curriculum-cache', type=Path)
     p.add_argument('--replay', type=Path)
+    p.add_argument('--supplement', type=Path, help='Relocated packed/dataset.json for the ETB removal curriculum')
     p.add_argument('--check-only', action='store_true', help='Verify inputs and universal PPO configuration without training')
     run(p.parse_args())

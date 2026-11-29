@@ -25,12 +25,20 @@ def test_launch_keeps_frozen_source_and_opponent_on_resume(tmp_path, monkeypatch
     monkeypatch.setattr(launcher, 'verify_model', lambda m, expected: None)
     parent, _, identity = launcher.starting_points(run, bench, None, None)
     assert parent.parent == promoted
+    assert identity['supplement'] == launcher.SUPPLEMENT
     launcher.pin(run / 'launch.json', identity)
     alias.unlink()
     alias.symlink_to(later)
     assert launcher.starting_points(run, bench, None, None) == (parent, {}, identity)
     with pytest.raises(ValueError, match='saved launch'):
         launcher.starting_points(run, bench, later / 'policy.keras', None)
+    legacy = dict(identity)
+    del legacy['supplement']
+    (run / 'launch.json').write_text(json.dumps(legacy))
+    assert launcher.starting_points(run, bench, None, None)[2] == legacy
+    (run / 'launch.json').write_text(json.dumps(dict(identity, supplement='different release')))
+    with pytest.raises(ValueError, match='saved launch'):
+        launcher.starting_points(run, bench, None, None)
 
 
 def test_standard_stage_then_native_ppo_then_weighted_endpoint(tmp_path, monkeypatch, capsys):
@@ -117,3 +125,30 @@ def test_standard_stage_then_native_ppo_then_weighted_endpoint(tmp_path, monkeyp
     args.check_only = False
     launcher.run(args)
     assert len(calls) == 4 and 'evaluate_control_curriculum.py' in calls[-1][2]
+
+
+def test_selected_checkpoint_binds_both_curriculum_receipts(tmp_path, monkeypatch):
+    stage = tmp_path / 'supervised'
+    model = stage / 'selected/policy.keras'
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b'ETB-trained checkpoint')
+    model_sha = launcher.sha(model)
+    standard = dict(completed=True, archive_receipt_sha256='g-archive', dataset_sha256='g-pack',
+        manifest_sha256=launcher.MANIFEST, parent_sha256='e', policy_sha256='g', updates=9825)
+    spec = dict(dataset_sha256='supplement-pack', source_manifest_sha256='supplement-source', updates=48)
+    extra = dict(spec, parent_sha256='g')
+    receipt = dict(standard, policy_sha256=model_sha, supplement=extra)
+    selection = dict(status='selected', pretraining_status='trained', checkpoint='selected/policy.keras',
+        parent_sha256='g', supplement=extra, winner=dict(update=48, model_sha256=model_sha, manifest_sha256=launcher.MANIFEST))
+    launcher.pin(stage / 'selection.json', selection)
+    sidecar = model.with_suffix('.pretraining.json')
+    launcher.pin(sidecar, receipt)
+    monkeypatch.setattr(launcher, 'verify_model', lambda p, h: None)
+    assert launcher.selected_checkpoint(stage, 'g', standard, spec) == (model, model_sha)
+    for field in ('dataset_sha256', 'source_manifest_sha256', 'updates', 'parent_sha256'):
+        sidecar.write_text(json.dumps(dict(receipt, supplement=dict(extra, **{field:'different'}))))
+        with pytest.raises(ValueError, match='registered curriculum'):
+            launcher.selected_checkpoint(stage, 'g', standard, spec)
+    sidecar.write_text(json.dumps(standard))
+    with pytest.raises(ValueError, match='registered curriculum'):
+        launcher.selected_checkpoint(stage, 'g', standard, spec)

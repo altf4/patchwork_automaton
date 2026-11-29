@@ -168,7 +168,7 @@ def run(args):
                 if not args.finalize_at_cutoff and (root/'data/cutoff.json').exists():
                     raise ValueError('A sealed corpus requires --finalize-at-cutoff')
                 execute('-m','examples.produce_tactical_curriculum',root/'data','--runtime',runtime,
-                        '--stage','full','--seed',43,'--holdout-card-seed',3,'--pilot-training',100,
+                        '--control-families','--stage','full','--seed',43,'--holdout-card-seed',3,'--pilot-training',100,
                         '--full-training',PER_ROUTINE,'--validation',100,'--test',100,
                         '--workers',args.workers,'--max-proposals',3_000_000,
                         *(['--finalize-at-cutoff'] if args.finalize_at_cutoff else []))

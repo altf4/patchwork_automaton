@@ -18,7 +18,7 @@ from patchwork_automaton.replay.tactical_combo import FAMILIES as COMBO, certifi
 from patchwork_automaton.replay.tactical_combo_decks import MECHANISMS, packages
 from patchwork_automaton.replay.tactical_coverage import DiversityAudit, count_role_cards, training_acceptance
 from patchwork_automaton.replay.tactical_dataset import (
-    FAMILIES, PARTITIONS, VERSION, canonical, digest, file_hash, position_partition, runtime_fingerprint)
+    CONTROL_FAMILIES, FAMILIES, PARTITIONS, VERSION, canonical, digest, file_hash, position_partition, runtime_fingerprint)
 from patchwork_automaton.replay.tactical_holdout import card_holdout
 from patchwork_automaton.replay.tactical_setup import SetupRejected
 from patchwork_automaton.replay.tactical_standard_pool import standard_pool_provenance
@@ -430,8 +430,11 @@ def main():
                         help='Stop at the current committed training counts and publish with complete original holdouts')
     parser.add_argument('--workers', type=int, default=min(16, os.cpu_count() or 1))
     parser.add_argument('--families', nargs='+', choices=FAMILIES, help='Assign a disjoint subset of the declared families to this coordinator')
-    parser.add_argument('--corpus-families', nargs='+', choices=FAMILIES, default=list(FAMILIES),
-                        help='Experiment-wide family list; defaults to all 38. Use a separate output for a reduced smoke.')
+    family_options = parser.add_mutually_exclusive_group()
+    family_options.add_argument('--corpus-families', nargs='+', choices=FAMILIES,
+                                help='Families for the entire corpus. New corpora default to all current families.')
+    family_options.add_argument('--control-families', action='store_const', const=CONTROL_FAMILIES, dest='corpus_families',
+                                help='Generate the frozen 38-family F/G corpus.')
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--holdout-card-seed', type=int, default=3)
     parser.add_argument('--pilot-training', type=int, default=100)
@@ -448,7 +451,19 @@ def main():
             or args.full_training < args.pilot_training or min(args.validation, args.test, args.natural_validation) < 0
             or args.validation < args.natural_validation):
         parser.error('Invalid worker, proposal, solver, training, evaluation or natural validation limits')
-    all_families = sorted(set(args.corpus_families))
+    declared = args.corpus_families
+    ledger = root / 'progress.sqlite'
+    if declared is None and ledger.exists():
+        # An installation can gain a family between an interrupted generation and its resume.
+        conn = sqlite3.connect(f'{ledger.as_uri()}?mode=ro', uri=True, timeout=90)
+        try:
+            if conn.execute("select 1 from sqlite_master where name='protocol'").fetchone():
+                prior = conn.execute('select spec from protocol').fetchone()
+                if prior:
+                    declared = json.loads(prior[0])['families']
+        finally:
+            conn.close()
+    all_families = sorted(set(declared or FAMILIES))
     families = sorted(set(args.families or all_families))
     if not set(families) <= set(all_families):
         parser.error('--families must be a subset of --corpus-families')

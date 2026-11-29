@@ -82,7 +82,7 @@ def run(args):
         for label, count in [('pilot', 100), ('full', 1000)]:
             with stage(root, label + '_curriculum'):
                 execute('-m', 'examples.produce_tactical_curriculum', data, '--runtime', runtime,
-                        '--workers', args.workers, '--stage', label, '--seed', 42, '--holdout-card-seed', 3)
+                        '--control-families', '--workers', args.workers, '--stage', label, '--seed', 42, '--holdout-card-seed', 3)
                 manifest = read(data / label / 'manifest.json')
                 if (len(manifest['challenge']['families']) != 38 or
                         manifest['independent_parents'] != 38 * (count + 200)):

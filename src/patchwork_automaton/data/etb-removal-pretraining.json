@@ -1,0 +1,7 @@
+{
+  "family": "etb_removal",
+  "dataset_sha256": "df82fa35823e9b057999a7d9424b4e45651cbc0a2e497294dd5a722203fecf38",
+  "source_manifest_sha256": "7de97b39faef9ac7265c70dc0753c06f7c7f280be9721002e0b66f04a1d25f36",
+  "training_parents": 10000,
+  "updates": 430
+}
