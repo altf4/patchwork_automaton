@@ -192,7 +192,7 @@ def balanced_corpus(runtime, output, *, families, quotas, seed=42, purpose='cove
     return manifest
 
 
-def verify_challenge(runtime, manifest, records_path):
+def verify_challenge(runtime, manifest, records_path, *, cutoff_path=None):
     """Recheck quotas and pair evidence after the ordinary native verifier passes."""
     config = manifest['challenge']
     if (config['purpose'] not in ('coverage', 'flips') or not config['families']
@@ -202,6 +202,16 @@ def verify_challenge(runtime, manifest, records_path):
             or set(config['quotas']) != set(PARTITIONS)
             or any(type(n) is not int or n < 0 for n in config['quotas'].values())):
         raise ValueError('Invalid challenge families, purpose, or partition quotas')
+    expected = Counter({(family, part): n for family in config['families']
+                        for part, n in config['quotas'].items() if n})
+    production = manifest.get('production', {})
+    if 'training_by_family' in config or 'cutoff_sha256' in production:
+        from .tactical_cutoff import sealed_training_counts
+        if cutoff_path is None:
+            cutoff_path = Path(records_path).parent.parent / 'cutoff.json'
+        actual, _ = sealed_training_counts(manifest, cutoff_path)
+        for family, n in actual.items():
+            expected[family, 'training'] = n
     counts = Counter()
     combo_keys = {part: set() for part in PARTITIONS}
     pending = None
@@ -227,8 +237,6 @@ def verify_challenge(runtime, manifest, records_path):
                 pending = None
             else:
                 raise ValueError('Unexpected or orphaned challenge sibling')
-    expected = Counter({(family, part): n for family in config['families']
-                        for part, n in config['quotas'].items() if n})
     if pending is not None or counts != expected:
         raise ValueError('Challenge did not fulfill its declared independent-parent quotas')
     if config['quotas']['training'] and combo_keys['validation'] - combo_keys['training']:

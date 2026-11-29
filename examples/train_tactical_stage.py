@@ -19,6 +19,8 @@ def main():
     p.add_argument('--min-tactical-presentations', type=int,
                    help='Fixed-dose total procedural decision presentations, after covering every training parent')
     p.add_argument('--parents-per-routine', type=int, help='Fixed-dose number of distinct training positions per routine')
+    p.add_argument('--cutoff-source', type=Path,
+                   help='Published cutoff manifest with sealed actual counts under the original per-routine target')
     p.add_argument('--updates', type=int, help='Upper bound per arm; the smaller data budget limits both arms')
     p.add_argument('--checkpoints', type=int, default=4)
     p.add_argument('--max-tactical-passes', type=int, default=2)
@@ -35,7 +37,7 @@ def main():
     if args.protocol == 'fixed-dose':
         if args.updates is not None or args.min_tactical_presentations is None or args.parents_per_routine is None:
             p.error('Fixed-dose requires --min-tactical-presentations and --parents-per-routine and sets updates from the dose')
-    elif args.min_tactical_presentations is not None or args.parents_per_routine is not None:
+    elif args.min_tactical_presentations is not None or args.parents_per_routine is not None or args.cutoff_source is not None:
         p.error('Fixed-dose budgets require --protocol fixed-dose')
     elif args.updates is None:
         args.updates = 1000

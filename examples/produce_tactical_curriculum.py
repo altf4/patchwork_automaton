@@ -213,13 +213,19 @@ def write_batch(conn, config, stage, family, cursor, rows, rejected, counts_by_r
     return remaining
 
 
+def lock_families(root, families, stack):
+    for family in sorted(families):
+        f = stack.enter_context((root / f'{family}.lock').open('a'))
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def produce(root, runtime, config, stage, families, workers, max_proposals):
     # Disjoint family sets may run simultaneously, including in different invocations.
     # One owner reduces each family's result stream strictly by its batch index.
     with ExitStack() as locks:
-        for family in sorted(families):
-            f = locks.enter_context((root / f'{family}.lock').open('a'))
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock_families(root, families, locks)
+        if (root / 'cutoff.json').exists():
+            raise ValueError('Generation has been finalized at its committed cutoff')
         conn = connect(root, config)
         locks.callback(conn.close)
         active = {f: needed_counts(conn, config, stage, f) for f in families}
@@ -288,10 +294,53 @@ def produce(root, runtime, config, stage, families, workers, max_proposals):
                     report_at = time.monotonic()
 
 
-def publish(root, config, runtime, stage):
+def finalize_at_cutoff(root, config, runtime):
+    """Seal every committed parent, then run the normal export and diversity audits."""
+    if not (root / 'progress.sqlite').is_file():
+        raise FileNotFoundError(root / 'progress.sqlite')
+    with ExitStack() as locks:
+        lock_families(root, config['families'], locks)
+        marker = root / 'cutoff.json'
+        if (root / 'full').exists() and not marker.exists():
+            raise ValueError('A full corpus has already been published without a cutoff')
+        conn = connect(root, config)
+        locks.callback(conn.close)
+        conn.execute('begin')
+        counts = {(f, part): n for f, part, n in conn.execute(
+            "select family,part,count(*) from records group by family,part")}
+        goal = quotas(config, 'full')
+        actual = {f: counts.get((f, 'training'), 0) for f in config['families']}
+        expected = {(f, part): actual[f] if part == 'training' else n
+                    for f in config['families'] for part, n in goal.items() if n}
+        if counts != expected or any(not 0 < n <= goal['training'] for n in actual.values()):
+            raise ValueError('Cutoff requires training in every family and complete original held-out quotas')
+        highest, = conn.execute('select max(id) from records').fetchone()
+        cutoff = dict(format='tactical-curriculum-cutoff-v1', protocol_sha256=digest(config),
+                      highest_record_id=highest, training_by_family=actual,
+                      validation_per_family=goal['validation'], test_per_family=goal['test'])
+        conn.commit()
+        if marker.exists():
+            if json.loads(marker.read_text()) != cutoff:
+                raise ValueError('Committed ledger differs from the sealed cutoff')
+        else:
+            with tempfile.TemporaryDirectory(dir=root, prefix='.cutoff-') as tmp:
+                ready = Path(tmp) / 'cutoff.json'
+                with ready.open('w') as f:
+                    json.dump(cutoff, f, sort_keys=True, indent=2)
+                    f.write('\n')
+                    f.flush()
+                    os.fsync(f.fileno())
+                ready.rename(marker)
+        print(f'Frozen {sum(actual.values()):,} training parents at row {highest:,}', flush=True)
+        return publish(root, config, runtime, 'full', cutoff=cutoff)
+
+
+def publish(root, config, runtime, stage, *, cutoff=None):
     """Write the existing verifiable, packable schema from the global uniqueness ledger."""
     with (root / 'publish.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if stage == 'full' and cutoff is None and (root / 'cutoff.json').exists():
+            raise ValueError('Use --finalize-at-cutoff for the frozen ledger')
         conn = connect(root, config)
         try:
             target = root / stage
@@ -299,8 +348,13 @@ def publish(root, config, runtime, stage):
                 manifest = json.loads((target / 'manifest.json').read_text())
                 if manifest['production']['protocol_sha256'] != digest(config):
                     raise ValueError('Published production manifest uses another protocol')
+                if cutoff is None and 'cutoff_sha256' in manifest['production']:
+                    raise ValueError('Frozen manifest requires its generation cutoff')
+                if cutoff is not None and (manifest['challenge'].get('training_by_family') != cutoff['training_by_family']
+                        or manifest['production'].get('cutoff_sha256') != file_hash(root / 'cutoff.json')):
+                    raise ValueError('Published production manifest uses another cutoff')
                 return True
-            if any(any(needed_counts(conn, config, stage, f).values()) for f in config['families']):
+            if cutoff is None and any(any(needed_counts(conn, config, stage, f).values()) for f in config['families']):
                 return False
             audit, parents, axes = DiversityAudit(), Counter(), Counter()
             cells = {p:Counter() for p in PARTITIONS}
@@ -355,7 +409,10 @@ def publish(root, config, runtime, stage):
                                     max_proposals_per_family=max(proposals.values())),
                                 production=dict(protocol_sha256=digest(config), stage=stage,
                                     natural_validation_family=NATURAL_FAMILY,natural_validation_parents=natural))
-                verify_challenge(runtime, manifest, path)
+                if cutoff is not None:
+                    manifest['challenge']['training_by_family'] = cutoff['training_by_family']
+                    manifest['production']['cutoff_sha256'] = file_hash(root / 'cutoff.json')
+                verify_challenge(runtime, manifest, path, cutoff_path=root / 'cutoff.json')
                 (out / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
                 out.rename(target)
                 print(f'Published {count} independent parents in {target}', flush=True)
@@ -369,6 +426,8 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--runtime', required=True, type=Path)
     parser.add_argument('--stage', required=True, choices=('pilot','full'))
+    parser.add_argument('--finalize-at-cutoff', action='store_true',
+                        help='Stop at the current committed training counts and publish with complete original holdouts')
     parser.add_argument('--workers', type=int, default=min(16, os.cpu_count() or 1))
     parser.add_argument('--families', nargs='+', choices=FAMILIES, help='Assign a disjoint subset of the declared families to this coordinator')
     parser.add_argument('--corpus-families', nargs='+', choices=FAMILIES, default=list(FAMILIES),
@@ -399,6 +458,11 @@ def main():
                   pilot_training=args.pilot_training, full_training=args.full_training, validation=args.validation,
                   test=args.test, natural_validation=args.natural_validation, runtime=runtime_fingerprint(runtime),
                   solver=dict(max_nodes=args.max_nodes,horizon='return_attack'))
+    if args.finalize_at_cutoff:
+        if args.stage != 'full' or args.families:
+            parser.error('--finalize-at-cutoff publishes the full corpus across all assigned families')
+        finalize_at_cutoff(root, config, runtime)
+        return
     check_mechanisms(runtime, config)
     for stage in (('pilot','full') if args.stage == 'full' else ('pilot',)):
         produce(root, runtime, config, stage, families, args.workers, args.max_proposals)

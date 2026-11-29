@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from .cache_hartford_native import atomic_json, digest
+from .tactical_cutoff import cutoff_training_counts
 from .tactical_learning import score_shard, training_shards
 from .train_hartford_native import arrays_at
 
@@ -166,6 +167,9 @@ class BoundedStage:
         packed = json.loads(args.tactical.read_text())
         self.families = packed['families']
         self.fixed_dose = getattr(args, 'protocol', 'matched') == 'fixed-dose'
+        cutoff = getattr(args, 'cutoff_source', None)
+        if cutoff is not None and not self.fixed_dose:
+            raise ValueError('A generation cutoff requires fixed-dose training')
         if self.fixed_dose and (args.min_tactical_presentations <= 0 or args.parents_per_routine <= 0
                                 or packed.get('checkpoint_sha256') != args.parent_sha256):
             raise ValueError('Fixed-dose training needs positive budgets and data packed for the starting policy')
@@ -244,7 +248,13 @@ class BoundedStage:
             replay_validation_schedule_sha256=audit_replay_schedule(self.validation_batches, partitions['validation']))
 
         if self.fixed_dose:
-            if any(len(counts) != args.parents_per_routine for counts in by_family.values()):
+            expected = dict.fromkeys(self.families, args.parents_per_routine)
+            if cutoff is not None:
+                expected, cutoff_sha = cutoff_training_counts(cutoff, self.families, args.parents_per_routine,
+                                                             source_sha256=packed['source_manifest_sha256'])
+                self.protocol.update(registered_parents_by_family=expected, cutoff_sha256=cutoff_sha)
+            if ({f:len(counts) for f,counts in by_family.items()} != expected
+                    or len(exposures) != sum(expected.values())):
                 raise ValueError('Fixed-dose schedule does not train on the requested independent parents per routine')
             self.protocol.update(format='fixed-dose-tactical-v1', requested_updates=None,
                                  min_tactical_presentations=args.min_tactical_presentations,
