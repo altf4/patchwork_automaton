@@ -8,13 +8,13 @@
 </style>
 </head>
 <body><main>
-<header><div><small>Experiment G</small><h1>Control + 10× curriculum</h1></div><aside><output id="stage" aria-live="polite">Connecting…</output><span id="updated" class="subtle"></span> <button id="refresh">Refresh</button></aside></header>
+<header><div><small>Experiment G</small><h1 id="title">Control + procedural curriculum</h1></div><aside><output id="stage" aria-live="polite">Connecting…</output><span id="updated" class="subtle"></span> <button id="refresh">Refresh</button></aside></header>
 <p id="notice" role="status" hidden></p>
-<section><h2>Independent situations</h2><div class="grid" id="situations"></div></section>
+<section><h2>Independent situations</h2><p id="cutoffStatus" class="subtle" hidden></p><div class="grid" id="situations"></div></section>
 <details><summary id="routineTitle">Progress by routine</summary><div class="scroll"><table><thead><tr><th scope="col">Routine</th><th scope="col">Training</th><th scope="col">Validation</th><th scope="col">Test</th></tr></thead><tbody id="routines"></tbody></table></div></details>
 <section><h2>Native packing</h2><p id="packStatus" class="subtle">Waiting for generation.</p><dl id="pack"></dl></section>
 <section><h2>Supervised training</h2><p id="trainStatus" class="subtle">Waiting for the packed dataset.</p><dl id="train"></dl><p class="subtle" id="checkpoint"></p></section>
-<section><h2>Head-to-head against Control</h2><p class="subtle">1,000 games across weighted deck families. Naturally finished games determine the match score. The paired interval appears when evaluation finishes.</p><div class="scroll"><table><thead><tr><th scope="col">Attempts</th><th scope="col">Wins</th><th scope="col">Losses</th><th scope="col">Draws</th><th scope="col">Skipped</th><th scope="col">Match score</th><th scope="col">Paired 95% interval</th></tr></thead><tbody id="evaluation"></tbody></table></div></section>
+<section><h2>Head-to-head against Control</h2><p class="subtle"><span id="gameTarget">Games</span> across weighted deck families. Naturally finished games determine the match score. The paired interval appears when evaluation finishes.</p><div class="scroll"><table><thead><tr><th scope="col">Attempts</th><th scope="col">Wins</th><th scope="col">Losses</th><th scope="col">Draws</th><th scope="col">Skipped</th><th scope="col">Match score</th><th scope="col">Paired 95% interval</th></tr></thead><tbody id="evaluation"></tbody></table></div></section>
 <footer>Updates every 10 seconds while this page is open.</footer>
 </main>
 <script>
@@ -27,20 +27,27 @@ function render(s){
  byId('stage').textContent=s.status==='blocked'||s.status==='failed'?'Stopped during '+stages[s.stage].toLowerCase():s.status==='pending'?'Waiting for generation':stages[s.stage];
  byId('updated').textContent=new Date(s.observed_unix*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
  const g=s.generation,host=byId('situations');host.replaceChildren();
+ const title=g.cutoff?'Control + procedural curriculum':'Control + 10× curriculum';
+ byId('title').textContent=title;document.title='Experiment G · '+title;
+ const cutoff=byId('cutoffStatus');cutoff.hidden=!g.cutoff;
+ if(g.cutoff){
+  cutoff.textContent='Generation closed early with '+fmt(g.totals.training)+' training situations ('+pct(g.totals.training/g.targets.training)+' of the original target).';
+  if(s.stage==='generating'&&s.status==='running')byId('stage').textContent='Publishing saved situations';
+ }
  for(const [key,label] of [['training','Training'],['validation','Held-out validation'],['test','Held-out test']]){
   const box=add('div',host);add('h3',box,label);add('div',box,fmt(g.totals[key])).className='quantity';
   const bar=add('progress',box);bar.max=g.targets[key];bar.value=g.totals[key];bar.setAttribute('aria-label',label+' situations');
-  add('small',box,'of '+fmt(g.targets[key])).className='subtle';
+  add('small',box,'of '+fmt(g.targets[key])+(g.cutoff&&key==='training'?' originally planned':'')).className='subtle';
  }
  const table=byId('routines');table.replaceChildren();const names=Object.keys(g.routines).sort();
  const complete=names.filter(k=>['training','validation','test'].every(p=>g.routines[k][p]>=g.quotas[p])).length;
- byId('routineTitle').textContent='Progress by routine · '+complete+' of '+(names.length||38)+' filled';
+ byId('routineTitle').textContent=g.cutoff?'Saved positions by routine · '+complete+' of '+names.length+' reached the original target':'Progress by routine · '+complete+' of '+(names.length||38)+' filled';
  for(const key of names){
   const tr=add('tr',table),label=key.replaceAll('_',' ');add('td',tr,label.charAt(0).toUpperCase()+label.slice(1));
   for(const p of ['training','validation','test'])add('td',tr,fmt(g.routines[key][p])+' / '+fmt(g.quotas[p]));
  }
  const p=s.packing,t=s.training;byId('packStatus').textContent=p.published?'Packed dataset published.':s.stage==='packing'?'Encoding decisions.':'Waiting for generation.';
- info('pack',[['Situations verified',p.parents==null?null:fmt(p.parents)+' / '+fmt(p.target??Object.values(g.targets).reduce((a,b)=>a+b,0))],['Packed decisions',p.decisions==null?null:fmt(p.decisions)]]);
+ info('pack',[['Situations verified',p.parents==null?null:fmt(p.parents)+' / '+fmt(p.target??Object.values(g.published?g.totals:g.targets).reduce((a,b)=>a+b,0))],['Packed decisions',p.decisions==null?null:fmt(p.decisions)]]);
  byId('trainStatus').textContent=t.selected?'Final checkpoint selected for evaluation.':s.stage==='training'?'Mixed updates from replay and procedural examples.':'Waiting for the packed dataset.';
  info('train',[
   ['Optimizer updates',t.target_updates==null?null:fmt(t.updates??0)+' / '+fmt(t.target_updates)],
@@ -53,6 +60,7 @@ function render(s){
  const ck=byId('checkpoint');ck.replaceChildren();if(t.checkpoint){ck.append('Trained checkpoint · ');add('code',ck,t.checkpoint);}
  const evaluation=byId('evaluation');evaluation.replaceChildren();
  const v=s.panels.weighted,tr=add('tr',evaluation),started=v.completed>0||v.final;
+ byId('gameTarget').textContent=fmt(v.target)+' games';
  for(const value of [fmt(v.completed)+' / '+fmt(v.target),...['wins','losses','draws','skipped'].map(k=>started?fmt(v[k]):'—'),pct(v.score),v.ci?v.ci.map(pct).join('–'):'—'])add('td',tr,value);
 }
 let busy=false;
