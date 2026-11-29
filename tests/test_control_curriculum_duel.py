@@ -1,6 +1,7 @@
 """Run the standalone dual-checkpoint evaluator against real frozen receipt/admission code."""
 import asyncio
 from collections import defaultdict
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,53 @@ import tarfile
 from unittest.mock import Mock, patch
 
 import pytest
+
+
+def test_control_alias_follows_promotion_and_existing_runs_keep_their_opponent(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import evaluate_control_curriculum as duel
+
+    old = tmp_path / 'experiment-e-round-0050'
+    promoted = tmp_path / 'experiment-g-post-training'
+    old.mkdir()
+    promoted.mkdir()
+    recipe = old / 'training-manifest.json'
+    recipe.write_text('{"config": {"seed": 43}}')
+    monkeypatch.setattr(duel, 'TRAINING_MANIFEST', duel.sha(recipe))
+    monkeypatch.setattr(duel, 'MANIFEST', hashlib.sha256(b'encoder').hexdigest())
+    ids = {}
+    for directory in (old, promoted):
+        (directory / 'policy.keras').write_bytes(directory.name.encode())
+        (directory / 'policy.manifest.json').write_bytes(b'encoder')
+        ids[directory] = duel.sha(directory / 'policy.keras')
+        files = {'policy.keras': ids[directory], 'policy.manifest.json': duel.MANIFEST}
+        card = dict(policy_sha256=ids[directory], files=files)
+        if directory == promoted:
+            card['evaluation'] = dict(recipe=f'../{old.name}/{recipe.name}', recipe_sha256=duel.sha(recipe))
+        duel.pin(directory / 'base-model.json', card)
+    monkeypatch.setattr(duel, 'CONTROL', ids[old])
+    alias = tmp_path / 'control'
+    alias.symlink_to(promoted.name, target_is_directory=True)
+    monkeypatch.setattr(duel, 'default_control_dir', lambda: alias)
+    fresh = tmp_path / 'new-run'
+    model = promoted / 'policy.keras'
+    assert duel.resolve_control(None, fresh) == (model, ids[promoted], duel.read(recipe))
+    with pytest.raises(ValueError, match='requested checkpoint'):
+        duel.resolve_control(None, fresh, ids[old])
+
+    historical = tmp_path / 'historical-run'
+    duel.pin(historical / 'protocol.json', dict(opponent_checkpoint_sha256=ids[old]))
+    assert duel.resolve_control(None, historical)[:2] == (old / 'policy.keras', ids[old])
+    with pytest.raises(ValueError, match='already in this directory'):
+        duel.resolve_control(alias, historical, ids[promoted])
+
+    duel.pin(fresh / 'protocol.json', dict(opponent_checkpoint_sha256=ids[promoted], opponent_release=promoted.name))
+    alias.unlink()
+    alias.symlink_to(old.name, target_is_directory=True)
+    assert duel.resolve_control(None, fresh)[:2] == (model, ids[promoted])
+    recipe.write_text('{}')
+    with pytest.raises(ValueError, match='recipe differs'):
+        duel.resolve_control(None, fresh)
 
 
 def test_weighted_only_resume_preserves_originals_and_rejects_unrelated_changes(monkeypatch, tmp_path):
@@ -55,6 +103,16 @@ def test_weighted_only_resume_preserves_originals_and_rejects_unrelated_changes(
     assert duel.read(legacy_path) == legacy
     with pytest.raises(ValueError, match='Resume data changed'):
         duel.pin_evaluation_protocol(legacy_path, dict(protocol, deal_sha256={'weighted':duel.WEIGHTED_10K_DEALS_SHA256}))
+
+    completed = tmp_path / 'historical-10k/protocol.json'
+    expanded = dict(protocol, deal_sha256={'weighted': duel.WEIGHTED_10K_DEALS_SHA256})
+    duel.pin(completed, dict(expanded, driver_sha256=duel.EXPERIMENT_G_DRIVER_SHA256))
+    original_hash = duel.sha(completed)
+    duel.pin_evaluation_protocol(completed, expanded)
+    assert duel.sha(completed) == original_hash
+    assert duel.read(completed.parent / 'driver-continuations/new-driver.json')['original_protocol_sha256'] == original_hash
+    with pytest.raises(ValueError, match='Resume data changed'):
+        duel.pin_evaluation_protocol(completed, dict(expanded, opponent='different release'))
 
     weighted = {'scheduled': 1000, 'score': .5}
     for path, extra, previous_extra in ((root/'completion.json', {'protocol_sha256': duel.sha(p)},
@@ -130,12 +188,13 @@ def exercise():
 
     root = Path('eval')
     focal_sha = '0' * 64
+    opponent_sha = '2' * 64
     domain = dict(seed=10, decks=['a', 'b'], block_id=0, evaluation_pool='weighted',
                   outcome_only=True, opponent_kind='frozen_neural')
     deals = [dict(domain, index=leg, learner_seat=leg//2, learner_deck=domain['decks'][leg//2],
                   opponent_deck=domain['decks'][1-leg//2], starting_player=f'P{leg%2}') for leg in range(4)]
-    plan = duel.bind_deals(deals, focal_sha)
-    assert all(r['learner_checkpoint_sha256'] == focal_sha and r['opponent_checkpoint_sha256'] == duel.CONTROL for r in plan)
+    plan = duel.bind_deals(deals, focal_sha, opponent_sha)
+    assert all(r['learner_checkpoint_sha256'] == focal_sha and r['opponent_checkpoint_sha256'] == opponent_sha for r in plan)
     rejected = ('Traceback (most recent call last):\n'
                 '  File "/project/src/patchwork_automaton/rl/standard_imitation.py", line 371, in play\n'
                 '  File "/project/replay/runtime_213.py", line 128, in project_action\n'
@@ -149,9 +208,12 @@ def exercise():
     with patch.dict(sys.modules, {'patchwork_automaton.replay.experiment_d_training': Mock()}):
         summary = asyncio.run(duel.score_panel(root, plan, 'weighted', Path('no-model'), Path('no-control'), 1, .5))
         resumed = asyncio.run(duel.score_panel(root, plan, 'weighted', Path('no-model'), Path('no-control'), 1, .5))
-        changed = duel.bind_deals(deals, '1' * 64)
+        changed = duel.bind_deals(deals, '1' * 64, opponent_sha)
         with pytest.raises(ValueError, match='Resume data changed'):
             asyncio.run(duel.score_panel(root, changed, 'weighted', Path('no-model'), Path('no-control'), 1, .5))
+        changed_opponent = duel.bind_deals(deals, focal_sha, duel.CONTROL)
+        with pytest.raises(ValueError, match='Resume data changed'):
+            asyncio.run(duel.score_panel(root, changed_opponent, 'weighted', Path('no-model'), Path('no-control'), 1, .5))
     assert summary == resumed
     assert summary['scheduled'] == 4 and summary['skipped'] == 1
     assert summary['overall']['natural'] == 3 and summary['overall']['natural_score'] == 2/3

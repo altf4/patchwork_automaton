@@ -206,7 +206,7 @@ def run(args):
                 raise ValueError('The final mixed checkpoint differs from the predeclared dose or parent')
         with stage(root,'evaluating'):
             execute(PROJECT/'scripts/evaluate_control_curriculum.py','--checkpoint',candidate,
-                    '--checkpoint-sha256',candidate_sha,'--output',evaluation,'--control-dir',control_dir,
+                    '--checkpoint-sha256',candidate_sha,'--output',evaluation,'--control-dir',control_dir,'--control-sha256',CONTROL,
                     '--engine-project',engine,'--runtime',runtime,'--workers',args.eval_workers,
                     '--games',args.evaluation_games)
             outcome = read(evaluation/'completion.json')

@@ -2,32 +2,32 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Experiment G · Control + 10× curriculum</title>
+<title>Experiment G · Procedural training from Experiment E</title>
 <style>
 :root{color-scheme:light;--ink:#152c27;--muted:#4b665d;--edge:#cedad1;--green:#246444;--paper:#f3f5ee;--panel:#fcfdf8;font-family:"Atkinson Hyperlegible Next","Segoe UI",sans-serif;font-variant-numeric:tabular-nums}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);line-height:1.5}main{max-width:1050px;margin:auto;padding:2.5rem 1.2rem 4rem}header,section,details{margin-bottom:1.05rem}header{display:flex;justify-content:space-between;align-items:flex-end;gap:1rem}h1,h2,h3,p{margin:0}h1{font-size:clamp(1.8rem,6vw,3.4rem);line-height:1.08;letter-spacing:-.045em}h2{font-size:1.35rem}h3{font-size:.94rem}header small,.subtle,dt,th{color:var(--muted)}header small{font-weight:700}header aside{text-align:right;min-width:10rem}section,details{border:1px solid var(--edge);padding:1rem 1.2rem;border-radius:.65rem;background:var(--panel)}header output{font-weight:650;display:block}#updated{font-size:.83rem}strong,.quantity{font-weight:700}#stage{color:var(--green)}section>h2{margin-bottom:.55rem}.quantity{font-size:clamp(1.4rem,4vw,2.1rem);letter-spacing:-.04em;line-height:1.25}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.9rem}progress{height:.55rem;width:100%;max-width:32rem;accent-color:var(--green);display:block;margin-top:.3rem}.subtle{font-size:.89rem}summary{cursor:pointer;font-weight:650}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;margin:.4rem 0}th,td{padding:.42rem .55rem;border-bottom:1px solid var(--edge);text-align:right;white-space:nowrap;font-size:.91rem}th:first-child,td:first-child{text-align:left;padding-left:0}thead th{font-size:.8rem}tbody tr:last-child td{border-bottom:0}#routines td:first-child{white-space:normal}#notice{margin:.4rem 0 .8rem;color:#8c341c}dl{margin:.7rem 0 0;display:flex;flex-wrap:wrap;gap:1rem 2.5rem}dt{font-size:.87rem}dd{font-weight:650;margin:0}code{white-space:normal;overflow-wrap:anywhere}button{font:inherit;padding:.22rem .65rem;border:1px solid var(--edge);background:var(--panel);border-radius:.4rem;color:var(--ink);cursor:pointer}button:focus-visible,summary:focus-visible{outline:2px solid var(--green);outline-offset:2px}footer{font-size:.85rem;color:var(--muted)}[hidden]{display:none!important}@media(max-width:580px){main{padding:1.3rem .75rem}header{display:block}header aside{text-align:left;margin-top:.7rem}section,details{padding:.8rem}}
 </style>
 </head>
 <body><main>
-<header><div><small>Experiment G</small><h1 id="title">Control + procedural curriculum</h1></div><aside><output id="stage" aria-live="polite">Connecting…</output><span id="updated" class="subtle"></span> <button id="refresh">Refresh</button></aside></header>
+<header><div><small>Experiment G · Promoted to Control</small><h1 id="title">Procedural training from Experiment E</h1></div><aside><output id="stage" aria-live="polite">Connecting…</output><span id="updated" class="subtle"></span> <button id="refresh">Refresh</button></aside></header>
 <p id="notice" role="status" hidden></p>
 <section><h2>Independent situations</h2><p id="cutoffStatus" class="subtle" hidden></p><div class="grid" id="situations"></div></section>
 <details><summary id="routineTitle">Progress by routine</summary><div class="scroll"><table><thead><tr><th scope="col">Routine</th><th scope="col">Training</th><th scope="col">Validation</th><th scope="col">Test</th></tr></thead><tbody id="routines"></tbody></table></div></details>
 <section><h2>Native packing</h2><p id="packStatus" class="subtle">Waiting for generation.</p><dl id="pack"></dl></section>
 <section><h2>Supervised training</h2><p id="trainStatus" class="subtle">Waiting for the packed dataset.</p><dl id="train"></dl><p class="subtle" id="checkpoint"></p></section>
-<section><h2>Head-to-head against Control</h2><p class="subtle"><span id="gameTarget">Games</span> across weighted deck families. Naturally finished games determine the match score. The paired interval appears when evaluation finishes.</p><div class="scroll"><table><thead><tr><th scope="col">Attempts</th><th scope="col">Wins</th><th scope="col">Losses</th><th scope="col">Draws</th><th scope="col">Skipped</th><th scope="col">Match score</th><th scope="col">Paired 95% interval</th></tr></thead><tbody id="evaluation"></tbody></table></div></section>
+<section><h2>Head-to-head against Experiment E (previous Control)</h2><p class="subtle"><span id="gameTarget">Games</span> across weighted deck families. Naturally finished games determine the match score. The paired interval appears when evaluation finishes.</p><div class="scroll"><table><thead><tr><th scope="col">Attempts</th><th scope="col">Wins</th><th scope="col">Losses</th><th scope="col">Draws</th><th scope="col">Skipped</th><th scope="col">Match score</th><th scope="col">Paired 95% interval</th></tr></thead><tbody id="evaluation"></tbody></table></div></section>
 <footer>Updates every 10 seconds while this page is open.</footer>
 </main>
 <script>
 'use strict';
 const byId=id=>document.getElementById(id), fmt=v=>Number.isFinite(v)?v.toLocaleString('en-US'):'—', pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
-const stages={generating:'Generating situations',packing:'Packing decisions',training:'Training the Control checkpoint',evaluating:'Evaluating play strength',complete:'Complete'};
+const stages={generating:'Generating situations',packing:'Packing decisions',training:'Training from the Experiment E checkpoint',evaluating:'Evaluating play strength',complete:'Complete'};
 function add(tag,parent,text){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;parent.append(e);return e;}
 function info(id,values){const dl=byId(id);dl.replaceChildren();for(const [k,v] of values){if(v===null||v===undefined)continue;const pair=add('div',dl);add('dt',pair,k);add('dd',pair,v);}}
 function render(s){
  byId('stage').textContent=s.status==='blocked'||s.status==='failed'?'Stopped during '+stages[s.stage].toLowerCase():s.status==='pending'?'Waiting for generation':stages[s.stage];
  byId('updated').textContent=new Date(s.observed_unix*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
  const g=s.generation,host=byId('situations');host.replaceChildren();
- const title=g.cutoff?'Control + procedural curriculum':'Control + 10× curriculum';
+ const title=g.cutoff?'Procedural training from Experiment E':'10× procedural training from Experiment E';
  byId('title').textContent=title;document.title='Experiment G · '+title;
  const cutoff=byId('cutoffStatus');cutoff.hidden=!g.cutoff;
  if(g.cutoff){
@@ -55,7 +55,7 @@ function render(s){
   [t.selected?'Distinct procedural decisions':'Scheduled distinct decisions',t.decisions==null?null:fmt(t.decisions)],
   [t.selected?'Procedural presentations':'Scheduled presentations',t.presentations==null?null:fmt(t.presentations)],
   ['Presentation target',fmt(t.minimum)],
-  ['Tactical validation · Control',t.baseline==null?null:pct(t.baseline)],['Tactical validation · trained',t.final==null?null:pct(t.final)]
+  ['Tactical validation · Experiment E',t.baseline==null?null:pct(t.baseline)],['Tactical validation · Experiment G',t.final==null?null:pct(t.final)]
  ]);
  const ck=byId('checkpoint');ck.replaceChildren();if(t.checkpoint){ck.append('Trained checkpoint · ');add('code',ck,t.checkpoint);}
  const evaluation=byId('evaluation');evaluation.replaceChildren();
