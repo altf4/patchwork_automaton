@@ -1,5 +1,6 @@
 """Run the standalone dual-checkpoint evaluator against real frozen receipt/admission code."""
 import asyncio
+from collections import defaultdict
 import json
 import os
 from pathlib import Path
@@ -45,6 +46,16 @@ def test_weighted_only_resume_preserves_originals_and_rejects_unrelated_changes(
     assert duel.sha(root/'before-weighted-only/protocol.json') == old_protocol_hash
     assert set(duel.read(p)['schedules']) == set(duel.read(p)['deal_sha256']) == {'weighted'}
 
+    # Legacy 1,000-game receipts stay tied to their original protocol; a different
+    # game count or schedule may never take over partially collected games.
+    legacy_path = tmp_path/'legacy-1k/protocol.json'
+    legacy = dict(protocol, driver_sha256=duel.WEIGHTED_1K_DRIVER_SHA256)
+    duel.pin(legacy_path, legacy)
+    duel.pin_evaluation_protocol(legacy_path, protocol)
+    assert duel.read(legacy_path) == legacy
+    with pytest.raises(ValueError, match='Resume data changed'):
+        duel.pin_evaluation_protocol(legacy_path, dict(protocol, deal_sha256={'weighted':duel.WEIGHTED_10K_DEALS_SHA256}))
+
     weighted = {'scheduled': 1000, 'score': .5}
     for path, extra, previous_extra in ((root/'completion.json', {'protocol_sha256': duel.sha(p)},
                                          {'protocol_sha256': old_protocol_hash}), (tmp_path/'completion.json', {}, {})):
@@ -73,6 +84,44 @@ def test_paired_duel_can_resume_without_a_training_report(tmp_path):
                    cwd=tmp_path, check=True)
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (tmp_path, tmp_path/'src', repo, repo/'scripts'))))
     subprocess.run([sys.executable, __file__], cwd=tmp_path, env=env, check=True)
+
+
+def test_expanded_schedule_keeps_original_deals_and_crosses_all_2500_blocks(tmp_path):
+    repo = Path(__file__).resolve().parents[1]
+    engine = next((p/'.worktrees/hartford-intermediate-rewards' for p in repo.parents
+                   if (p/'.worktrees/hartford-intermediate-rewards').is_dir()), None)
+    if engine is None:
+        pytest.skip('Requires the frozen weighted Control sampler and deck catalog')
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (engine/'src', repo/'scripts'))))
+    subprocess.run([sys.executable, __file__, '--weighted-schedule', engine.parents[1]],
+                   cwd=tmp_path, env=env, check=True)
+
+
+def check_expanded_schedule(workspace):
+    from patchwork_automaton.baselines import family_decks
+    from patchwork_automaton.replay.experiment_e_training import paired_deals
+    import evaluate_control_curriculum as duel
+
+    manifest = duel.read(workspace/'replays/numpy/base-models/experiment-e-round-0050/training-manifest.json')
+    assert duel.sha(family_decks.__file__) == manifest['source']['src/patchwork_automaton/baselines/family_decks.py']
+    config = manifest['config']
+    catalog = workspace/'outputs/hartford-experiment-d-diagnostics-20261126/receipts/family-decks.json'
+    config['family_deck_catalog'] = str(catalog)
+    original = duel.weighted_schedule(config, 1000, paired_deals)
+    extended = duel.weighted_schedule(config, 10000, paired_deals)
+    assert len(extended) == 10000 and extended[:1000] == original
+    assert len({row['index'] for row in extended}) == len(extended)
+    blocks = defaultdict(list)
+    for row in extended:
+        assert row['evaluation_pool'] == 'weighted' and row['deck_catalog'] == 'family'
+        assert row['learner_deck'] == row['decks'][row['learner_seat']]
+        assert row['opponent_deck'] == row['decks'][1 - row['learner_seat']]
+        blocks[row['block_id']].append(row)
+    assert len({row['seed'] for row in extended}) == len(blocks) == 2500
+    for rows in blocks.values():
+        assert len(rows) == 4
+        assert len({(r['seed'],tuple(r['decks']),tuple(r['deck_variants'])) for r in rows}) == 1
+        assert {(r['learner_seat'],r['starting_player']) for r in rows} == {(0,'P0'),(0,'P1'),(1,'P0'),(1,'P1')}
 
 
 def exercise():
@@ -112,4 +161,7 @@ def exercise():
 
 
 if __name__ == '__main__':
-    exercise()
+    if sys.argv[1:2] == ['--weighted-schedule']:
+        check_expanded_schedule(Path(sys.argv[2]))
+    else:
+        exercise()

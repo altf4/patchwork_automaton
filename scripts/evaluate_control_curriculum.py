@@ -23,10 +23,15 @@ ENGINE_CHANGES = {
 DEALS_SHA256 = {
     'weighted': '629b9a0ed463c8f845b999c551a6a5447884c655d929573b0b4992653fc1b77c',
 }
+WEIGHTED_10K_DEALS_SHA256 = '15eca4f064ffcdc1fbcf3bc4686fc805bffc25524f5d100735eda06c6573e7f8'
+COHORT_GAMES = 1000
+COHORT_BLOCKS = COHORT_GAMES // 4
+COHORT_SEED_STRIDE = 1_000_000
 # These identify existing two-panel G receipts during a weighted-only resume.
 PREVIOUS_DEALS_SHA256 = {**DEALS_SHA256, 'ten-deck': '08a81f1e86300707efc41c57a64b121b1f8da74b7ed7518fd300484dec933a83'}
 PREVIOUS_DRIVER_SHA256 = 'd786bde6df0abcc1dfc160f0b75c14fce09f252fd028f8bb9ecbf7bec6e9aa25'
 PREVIOUS_SCORER_SHA256 = '8170841b14d502cf98cb77eac5cc6c46606ee6a2313f3bd9a4954be180153a16'
+WEIGHTED_1K_DRIVER_SHA256 = 'a38ee3fddc647d002b94ecc1e56a46251b7f6dabfa6ce95b27ee63a1b447d50d'
 # These numbers distinguish two frozen inference replicas; neither checkpoint is updated.
 CANDIDATE_VERSION = 1
 CONTROL_VERSION = 0
@@ -48,6 +53,23 @@ def bind_deals(deals, candidate_sha):
                  opponent_checkpoint_sha256=CONTROL) for row in deals]
 
 
+def weighted_schedule(config, games, paired_deals):
+    """Use the frozen family sampler for each independent set of four-leg deal blocks."""
+    if games not in (1000, 10000):
+        raise ValueError('The registered weighted evaluations have 1000 or 10000 games')
+    deals = paired_deals(config, 'weighted')
+    if len(deals) != COHORT_GAMES or digest_object(deals) != DEALS_SHA256['weighted']:
+        raise ValueError('Weighted decks, deals, seats or starting players differ from the registered first cohort')
+    for cohort in range(1, games // COHORT_GAMES):
+        seed = config['seed'] + cohort * COHORT_SEED_STRIDE
+        rows = paired_deals(dict(config, seed=seed), 'weighted')
+        deals.extend(dict(row, index=row['index'] + cohort * COHORT_GAMES,
+                          block_id=row['block_id'] + cohort * COHORT_BLOCKS) for row in rows)
+    if games == 10000 and digest_object(deals) != WEIGHTED_10K_DEALS_SHA256:
+        raise ValueError('Expanded weighted schedule differs from its registered hash')
+    return deals
+
+
 def pin_amendment(path, current, matches_previous):
     """Under the caller's stage lock, preserve the prior receipt before an authorized amendment."""
     if path.is_file():
@@ -60,6 +82,14 @@ def pin_amendment(path, current, matches_previous):
 
 
 def pin_evaluation_protocol(path, protocol):
+    # Old weighted-only jobs can resume with an identical plan. Keep their original
+    # protocol digest for completed receipts and record the newly verified driver.
+    if (protocol['deal_sha256'] == DEALS_SHA256 and path.is_file()
+            and read(path) == dict(protocol, driver_sha256=WEIGHTED_1K_DRIVER_SHA256)
+            and protocol['driver_sha256'] != WEIGHTED_1K_DRIVER_SHA256):
+        pin(path.parent / 'weighted-1k-driver-continuation.json',
+            dict(original_protocol_sha256=sha(path), driver_sha256=protocol['driver_sha256']))
+        return
     def matches_previous(old):
         schedules = old.get('schedules', {})
         if set(schedules) != {'weighted', 'ten-deck'}:
@@ -180,9 +210,7 @@ def evaluate(args):
         raise ValueError('Direct runtime differs from the Control release')
     configure_workers(config)
 
-    deals = paired_deals(config, 'weighted')
-    if digest_object(deals) != DEALS_SHA256['weighted']:
-        raise ValueError('Weighted decks, deals, seats or starting players differ from the registered panel')
+    deals = weighted_schedule(config, args.games, paired_deals)
     plan = bind_deals(deals, args.checkpoint_sha256)
     protocol = dict(learner_checkpoint_sha256=args.checkpoint_sha256, opponent_name='Control',
                     opponent_checkpoint_sha256=CONTROL, policy_manifest_sha256=MANIFEST,
@@ -190,7 +218,11 @@ def evaluate(args):
                     driver_sha256=sha(__file__), scoring_source_sha256=sha(Path(__file__).with_name('run_curriculum_e_ppo.py')),
                     runtime=manifest['runtime'], sampled_temperature=config['policy_temperature'],
                     sampling_seed=config['seed'], family_catalog_sha256=config['family_deck_catalog_sha256'],
-                    deal_sha256=DEALS_SHA256, schedules={'weighted': digest_object(plan)})
+                    deal_sha256={'weighted': digest_object(deals)}, schedules={'weighted': digest_object(plan)})
+    if args.games == 10000:
+        protocol.update(weighted_panel_games=args.games, independent_seed_blocks=args.games // 4,
+                        cohort_seeds=[config['seed'] + i * COHORT_SEED_STRIDE for i in range(args.games // COHORT_GAMES)],
+                        first_cohort_deals_sha256=DEALS_SHA256['weighted'])
     if args.check_only:
         print(json.dumps(protocol, sort_keys=True), flush=True)
         return
@@ -221,5 +253,6 @@ if __name__ == '__main__':
     parser.add_argument('--runtime', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--workers', type=int, default=32)
+    parser.add_argument('--games', type=int, choices=(1000, 10000), default=1000)
     parser.add_argument('--check-only', action='store_true', help='Verify both checkpoint identities, engine and weighted schedule')
     evaluate(parser.parse_args())

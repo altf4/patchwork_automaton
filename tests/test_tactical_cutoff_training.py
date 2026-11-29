@@ -58,6 +58,53 @@ def test_coordinator_admits_only_explicit_cutoff_and_keeps_original_goal(tmp_pat
         admit_source(tmp_path, recipe, True)
 
 
+def test_expanding_evaluation_preserves_both_prior_recipes_and_sealed_training(tmp_path, monkeypatch, cutoff):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]/'scripts'))
+    import run_control_curriculum_10x as pipeline
+    recipe = dict(cutoff[0], weighted_panel_games=1000, deals_sha256=pipeline.DEALS_SHA256)
+    two_panel = dict(recipe, deals_sha256=pipeline.PREVIOUS_DEALS_SHA256, ten_deck_panel_games=2000)
+    path = tmp_path/'protocol.json'
+    # Use the production recipe encoding and start before either amendment.
+    path.unlink()
+    pipeline.pin(path, two_panel)
+    original = path.read_bytes()
+    pipeline.pin_recipe(path, recipe)
+    primary_only = path.read_bytes()
+    pipeline.admit_source(tmp_path, recipe, True)
+    cutoff_receipt = (tmp_path/'generation-cutoff.json').read_bytes()
+    expanded = dict(recipe, weighted_panel_games=10_000, deals_sha256={'weighted':pipeline.WEIGHTED_10K_DEALS_SHA256})
+    with pytest.raises(ValueError, match='Resume data changed'):
+        pipeline.pin_recipe(path, dict(expanded, seed=100))
+    pipeline.pin_recipe(path, expanded)
+    pipeline.pin_recipe(path, expanded)
+    pipeline.admit_source(tmp_path, expanded, True)
+    assert (tmp_path/'generation-cutoff.json').read_bytes() == cutoff_receipt
+    assert (tmp_path/'before-weighted-only/protocol.json').read_bytes() == original
+    assert (tmp_path/'before-10000-games/protocol.json').read_bytes() == primary_only
+    assert pipeline.read(path) == expanded
+    with pytest.raises(ValueError, match='Resume data changed'):
+        pipeline.pin_recipe(path, recipe)
+
+
+def test_weighted_result_requires_distinct_paired_seeds_even_if_logical_game_count_matches(monkeypatch,tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]/'scripts'))
+    import run_control_curriculum_10x as pipeline
+    rows = [dict(index=4*b+i,block_id=b,seed=100+b,learner_seat=i//2,starting_player=f'P{i%2}',
+                 decks=['a','b'],learner_checkpoint_sha256='trained',opponent_checkpoint_sha256=pipeline.CONTROL)
+            for b in range(2) for i in range(4)]
+    recipe={'weighted_panel_games':8, 'deals_sha256':{'weighted':'deals'}}
+    def publish():
+        write(tmp_path/'protocol.json',dict(deal_sha256=recipe['deals_sha256'],
+                                           schedules={'weighted':pipeline.digest_object(rows)}))
+        write(tmp_path/'weighted/schedule.json',rows)
+    publish()
+    assert pipeline.verify_weighted_schedule(tmp_path,recipe,'trained')==2
+    for row in rows: row['seed']=100
+    publish()
+    with pytest.raises(ValueError,match='paired deal schedule'):
+        pipeline.verify_weighted_schedule(tmp_path,recipe,'trained')
+
+
 def test_trainer_uses_all_sealed_parents_and_full_presentation_dose(tmp_path, monkeypatch, cutoff):
     _, manifest, source_sha, counts, seal = cutoff
     parent = tmp_path/'policy.keras'

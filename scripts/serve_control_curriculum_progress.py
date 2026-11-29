@@ -12,6 +12,8 @@ from threading import Lock
 import time
 from urllib.parse import urlsplit
 
+from archive_control_curriculum import cutoff_counts, published_counts
+
 
 CONTROL = 'eaca3a61820373b32fa03c23dd661b01d38fe33e828bf87399777477c625de02'
 PARTS = ('training', 'validation', 'test')
@@ -29,12 +31,11 @@ def generation(root):
     manifest = read(root / 'data/full/manifest.json')
     quotas = dict(training=10000, validation=100, test=100)
     counts = {}
+    cutoff = False
     if manifest:
-        challenge = manifest['challenge']
-        families, quotas = challenge['families'], challenge['quotas']
-        if manifest['independent_parents'] != len(families) * sum(quotas.values()):
-            raise ValueError('The published generation manifest disagrees with its quotas')
-        counts = {family: dict(quotas) for family in families}
+        quotas = manifest['challenge']['quotas']
+        counts = published_counts(root, manifest)
+        cutoff = 'cutoff_sha256' in manifest['production']
     elif (db := root / 'data/progress.sqlite').is_file():
         with closing(sqlite3.connect(db.resolve().as_uri()+'?mode=ro', uri=True, timeout=.5)) as connection:
             connection.execute('BEGIN')
@@ -47,8 +48,12 @@ def generation(root):
                 for name, part, n in connection.execute(
                         "SELECT family,part,count(*) FROM records WHERE stage IN ('pilot','full') GROUP BY family,part"):
                     counts[name][part] = n
+                if (receipt := read(root / 'data/cutoff.json')):
+                    if counts != cutoff_counts(receipt, config['families'], quotas):
+                        raise ValueError('The live ledger disagrees with its generation cutoff')
+                    cutoff = True
     totals = {key: sum(values[key] for values in counts.values()) for key in PARTS}
-    return dict(published=bool(manifest), routines=counts, quotas=quotas, totals=totals,
+    return dict(published=bool(manifest), cutoff=cutoff, routines=counts, quotas=quotas, totals=totals,
                 targets={k: v * (len(counts) or 38) for k, v in quotas.items()})
 
 
@@ -92,10 +97,27 @@ def training(root):
                 final=selected.get('tactical',{}).get('family_macro'))
 
 
-@lru_cache(maxsize=4096)
+def weighted_target(root, candidate):
+    recipe = read(root / 'protocol.json')
+    target = recipe['weighted_panel_games'] if recipe else 1000
+    if (type(target) is not int or target < 4 or target % 4
+            or recipe.get('control_sha256', CONTROL) != CONTROL):
+        raise ValueError('Invalid weighted comparison target or Control checkpoint')
+    evaluation = read(root / 'head-to-head/protocol.json')
+    if evaluation and (evaluation['opponent_checkpoint_sha256'] != CONTROL
+                       or evaluation['learner_checkpoint_sha256'] != candidate
+                       or evaluation.get('weighted_panel_games', target) != target
+                       or evaluation['deal_sha256']['weighted'] != recipe['deals_sha256']['weighted']):
+        raise ValueError('The weighted comparison differs from the registered protocol')
+    return target
+
+
+# Keep every immutable game receipt in the 10,000-game comparison across refreshes.
+@lru_cache(maxsize=16384)
 def game_result(path, mtime_ns, size, candidate):
     row = read(path)
     if (row.get('opponent_checkpoint_sha256') != CONTROL or row.get('learner_checkpoint_sha256') != candidate
+            or row.get('evaluation_pool', 'weighted') != 'weighted'
             or path.name != f"game-{row.get('index', -1):06d}.json"):
         raise ValueError('An evaluation receipt has a different checkpoint or game identity')
     if row.get('adjudicated') or row.get('reason') or row.get('status') not in ('win','loss','draw'):
@@ -109,9 +131,13 @@ def panel(directory, candidate, target):
     summary = read(directory / 'summary.json')
     if summary:
         if (not candidate or summary.get('learner_checkpoint_sha256') != candidate
-                or summary.get('opponent_checkpoint_sha256') != CONTROL or summary.get('opponent_name') != 'Control'):
+                or summary.get('opponent_checkpoint_sha256') != CONTROL or summary.get('opponent_name') != 'Control'
+                or summary.get('panel', 'weighted') != 'weighted'):
             raise ValueError('The final evaluation is for different checkpoints')
         s = summary['overall']
+        natural = s['wins'] + s['losses'] + s['draws']
+        if (s['scheduled'] != target or s.get('natural', natural) != natural or natural + s['skipped'] > target):
+            raise ValueError('The final weighted result disagrees with its registered game count')
         return dict(final=True, target=target, completed=s['scheduled'], wins=s['wins'], losses=s['losses'],
                     draws=s['draws'], skipped=s['skipped'], score=s['natural_score'], ci=s['natural_score_ci95'])
     counts = Counter()
@@ -124,6 +150,8 @@ def panel(directory, candidate, target):
             if kind == 'unscored' and (directory / 'skipped' / path.name).is_file():
                 skipped += 1
     scored = counts['wins']+counts['losses']+counts['draws']
+    if sum(counts.values()) > target:
+        raise ValueError('The live weighted evaluation exceeds its registered game count')
     return dict(final=False, target=target, completed=sum(counts.values()), skipped=skipped, wins=counts['wins'],
                 losses=counts['losses'], draws=counts['draws'], ci=None,
                 score=(counts['wins']+.5*counts['draws'])/scored if scored else None)
@@ -132,7 +160,7 @@ def panel(directory, candidate, target):
 def snapshot(root):
     pipeline = read(root/'pipeline-status.json')
     generated, packed, trained = generation(root), packing(root), training(root)
-    weighted = panel(root/'head-to-head/weighted', trained['checkpoint'], 1000)
+    weighted = panel(root/'head-to-head/weighted', trained['checkpoint'], weighted_target(root, trained['checkpoint']))
     stage = pipeline.get('stage')
     if stage not in STAGES:
         stage = ('evaluating' if trained['selected'] else 'training' if packed['published']
