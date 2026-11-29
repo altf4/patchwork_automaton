@@ -132,16 +132,15 @@ def panel(directory, candidate, target):
 def snapshot(root):
     pipeline = read(root/'pipeline-status.json')
     generated, packed, trained = generation(root), packing(root), training(root)
-    panels = {name: panel(root/'head-to-head'/name, trained['checkpoint'], total)
-              for name, total in (('weighted',1000),('ten-deck',2000))}
+    weighted = panel(root/'head-to-head/weighted', trained['checkpoint'], 1000)
     stage = pipeline.get('stage')
     if stage not in STAGES:
         stage = ('evaluating' if trained['selected'] else 'training' if packed['published']
                  else 'packing' if generated['published'] else 'generating')
-    complete = read(root/'completion.json').get('success') is True and all(p['final'] for p in panels.values())
+    complete = read(root/'completion.json').get('success') is True and weighted['final']
     status = 'complete' if complete else pipeline.get('status', 'running' if generated['routines'] else 'pending')
     return dict(experiment='Experiment G', observed_unix=time.time(), stage='complete' if complete else stage,
-                status=status, generation=generated, packing=packed, training=trained, panels=panels)
+                status=status, generation=generated, packing=packed, training=trained, panels={'weighted': weighted})
 
 
 def run(root, bind, port):

@@ -333,13 +333,13 @@ def frozen_games(directory, number, bucket, skips, control_sha=None):
         modified(directory / 'results'), modified(directory / 'skipped'))
 
 
-def evaluation_score(directory, pool, number, control_sha):
-    report = read(directory / 'versus-control' / pool / f'round-{number:04d}.json')
-    if (not control_sha or report.get('opponent_sha256') != control_sha or report.get('pool') != pool
+def evaluation_score(directory, number, control_sha):
+    report = read(directory / 'versus-control' / 'weighted' / f'round-{number:04d}.json')
+    if (not control_sha or report.get('opponent_sha256') != control_sha or report.get('pool') != 'weighted'
             or report.get('round') != number or report.get('opponent_name') != 'Control'):
         return None
     fields = ('scheduled', 'natural', 'skipped', 'wins', 'losses', 'draws', 'incomplete', 'natural_score', 'natural_score_ci95')
-    return dict(pool=pool, round=number, **{group: {k: report[group].get(k) for k in fields}
+    return dict(pool='weighted', round=number, **{group: {k: report[group].get(k) for k in fields}
                 for group in ('overall', 'combo_learner') if isinstance(report.get(group), dict)})
 
 
@@ -347,6 +347,8 @@ def ppo(root, protocol, recipe=None):
     directory = root / 'rl'
     runner = read(root / 'rl-progress.json')
     phase = runner.get('phase')
+    if phase == 'hartford_evaluation':
+        phase = 'finalizing'
     audited = read(root / 'rl-protocol.json')
     config = audited.get('config', {})
     end = read(root / 'rl-completion.json')
@@ -363,7 +365,7 @@ def ppo(root, protocol, recipe=None):
     active_round = runner.get('round') or (inner.get('round') if phase == 'failed' else None)
     current = max(rounds, default=0) if runner or rounds else None
     tallies = Counter()
-    skips = dict(buckets=dict.fromkeys(('training', 'validation', 'monitoring', 'endpoint', 'supplemental'), 0),
+    skips = dict(buckets=dict.fromkeys(('training', 'validation', 'monitoring', 'endpoint'), 0),
                  reasons=Counter(), latest=None)
     for number, cohort in rounds.items():
         tallies.update(cohort['partitions'])
@@ -407,7 +409,7 @@ def ppo(root, protocol, recipe=None):
         n, updated = frozen_games(weighted, number, 'endpoint' if number == rounds_total else 'monitoring',
                                   skips, recipe.get('control_sha256') if recipe else None)
         if recipe:
-            score = evaluation_score(directory, 'weighted', number, recipe.get('control_sha256'))
+            score = evaluation_score(directory, number, recipe.get('control_sha256'))
             if score:
                 evaluations.append(score)
         date = latest(date, updated)
@@ -416,20 +418,8 @@ def ppo(root, protocol, recipe=None):
         elif n is not None:
             monitoring = (monitoring or 0) + n
         if phase == 'frozen_evaluation' and number == active_round:
-            current_eval = phase_count('Frozen-opponent evaluation', n, protocol.get('rl_endpoint_games'), 'games')
-    hartford = None
-    hartford_total = audited.get('frozen_evaluation_games', {}).get('hartford')
-    if recipe is not None and rounds_total:
-        supplemental = directory / 'hartford-opponent' / f'round-{rounds_total:04d}'
-        hartford, updated = frozen_games(supplemental, rounds_total, 'supplemental', skips, recipe.get('control_sha256'))
-        date = latest(date, updated)
-        score = evaluation_score(directory, 'hartford', rounds_total, recipe.get('control_sha256'))
-        if score:
-            evaluations.append(score)
-        if phase == 'hartford_evaluation':
-            current_eval = phase_count('10-deck evaluation against Control', hartford, hartford_total, 'games')
-        elif current_eval:
-            current_eval['label'] = 'Weighted evaluation against Control'
+            label = 'Weighted evaluation against Control' if recipe else 'Frozen-opponent evaluation'
+            current_eval = phase_count(label, n, protocol.get('rl_endpoint_games'), 'games')
     # If an established round loses its report, its prior population is unknown.
     before_rounds = (isinstance(phase, str) and phase.startswith('diagnostic_')) or active_round == 1
     before_rounds = before_rounds or phase in ('preflight', 'training_preflight')
@@ -445,9 +435,6 @@ def ppo(root, protocol, recipe=None):
         endpoint = end.get('reserved_games', endpoint)
         monitoring = end.get('monitoring_replays', monitoring)
         current = end.get('completed_rounds', current)
-        hartford = end.get('secondary_hartford_games', hartford)
-    if runner and recipe and hartford is None and phase != 'failed':
-        hartford = 0
     active = None
     if recipe is not None and phase in (None, 'preflight', 'training_preflight'):
         active = phase_count('Universal PPO preflight', None, None, '')
@@ -473,7 +460,6 @@ def ppo(root, protocol, recipe=None):
                   holdout_games=holdout, holdout_games_total=audited.get('mirror_holdout_games', protocol.get('rl_mirror_games')),
                   endpoint_games=endpoint, endpoint_games_total=audited.get('final_holdout_games', protocol.get('rl_endpoint_games')),
                   monitoring_games=monitoring, monitoring_games_total=audited.get('monitoring_replays', 2000 if fixed else None),
-                  hartford_games=hartford, hartford_games_total=hartford_total,
                   evaluations=evaluations, skipped=skips if recipe else None, recipe=recipe, diagnostics=diagnostic,
                   updated_at=timestamp(date), error=runner.get('error'))
     return result, date, active, bool(end.get('success'))
