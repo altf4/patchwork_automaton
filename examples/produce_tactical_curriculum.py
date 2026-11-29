@@ -1,6 +1,6 @@
 """Generate and resume an all-family, quota-balanced tactical corpus on CPU."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import ExitStack
 from functools import lru_cache
@@ -16,7 +16,7 @@ import time
 from patchwork_automaton.replay.tactical_challenges import _candidate, verify_challenge
 from patchwork_automaton.replay.tactical_combo import FAMILIES as COMBO, certified
 from patchwork_automaton.replay.tactical_combo_decks import MECHANISMS, packages
-from patchwork_automaton.replay.tactical_coverage import DiversityAudit
+from patchwork_automaton.replay.tactical_coverage import DiversityAudit, count_role_cards, training_acceptance
 from patchwork_automaton.replay.tactical_dataset import (
     FAMILIES, PARTITIONS, VERSION, canonical, digest, file_hash, position_partition, runtime_fingerprint)
 from patchwork_automaton.replay.tactical_holdout import card_holdout
@@ -79,9 +79,10 @@ def mechanism_targets(conn, config, family, stage, needed):
     targets = {}
     for part in ('training', 'test'):
         if quotas(config, stage)[part] >= len(MECHANISMS) and needed[part]:
-            rows = conn.execute(f"""select distinct json_extract(record,'$.diversity.mechanism') from records
-                                    where pkg is not null and part=? and {_where(stage)}""", (part,))
-            missing = sorted(set(MECHANISMS) - {row[0] for row in rows})
+            # EXISTS seeks directly into the mechanism index even in a large corpus.
+            missing = [m for m in sorted(MECHANISMS) if not conn.execute(
+                f"""select 1 from records where pkg is not null and part=? and {_where(stage)}
+                    and json_extract(record,'$.diversity.mechanism')=? limit 1""", (part, m)).fetchone()]
             if missing:
                 targets[part] = missing
     return targets
@@ -159,10 +160,12 @@ def needed_counts(conn, config, stage, family):
     return target
 
 
-def write_batch(conn, config, stage, family, cursor, rows, rejected, audit):
+def write_batch(conn, config, stage, family, cursor, rows, rejected, counts_by_role, remaining):
     with conn:
         conn.execute('begin immediate')
-        remaining = needed_counts(conn, config, stage, family)
+        # produce holds the family lock for the entire run. Avoid rescanning its
+        # growing SQLite cell every eight proposals and isolate submitted worker arguments.
+        remaining = dict(remaining)
         targets = mechanism_targets(conn, config, family, stage, remaining)
         for row in rows:
             part, meta = row['partition'], row['diversity']
@@ -188,7 +191,7 @@ def write_batch(conn, config, stage, family, cursor, rows, rejected, audit):
                     if count >= max(2, (len(COMBO) * config[f'{stage}_training'] + 9) // 10):
                         rejected['training package cap'] += 1
                         continue
-                if cursor % 4 and random.Random(row['parent_id']).random() > audit.training_acceptance(family, meta['decision_card_roles']):
+                if cursor % 4 and random.Random(row['parent_id']).random() > training_acceptance(counts_by_role, meta['decision_card_roles']):
                     rejected['card prevalence sampling'] += 1
                     continue
             try:
@@ -201,7 +204,8 @@ def write_batch(conn, config, stage, family, cursor, rows, rejected, audit):
             remaining[part] -= 1
             if meta.get('mechanism') in missing:
                 missing.remove(meta['mechanism'])
-            audit.add(row)
+            if part == 'training':
+                count_role_cards(counts_by_role, meta['decision_card_roles'])
         conn.executemany('insert into reasons values(?,?,?,?) on conflict(stage,family,reason) do update set n=n+excluded.n',
                          ((stage,family,reason,n) for reason,n in rejected.items()))
         conn.execute('insert into state values(?,?,?) on conflict(stage,family) do update set cursor=excluded.cursor',
@@ -220,10 +224,14 @@ def produce(root, runtime, config, stage, families, workers, max_proposals):
         locks.callback(conn.close)
         active = {f: needed_counts(conn, config, stage, f) for f in families}
         active = {f:n for f,n in active.items() if any(n.values())}
-        audit = DiversityAudit()
-        if active:
-            for row, in conn.execute(f"select record from records where part='training' and {_where(stage)} order by id"):
-                audit.add(json.loads(row))
+        role_counts = defaultdict(lambda: defaultdict(Counter))
+        # Sampling uses only training card frequencies. Publication computes the
+        # full diversity report once from the global uniqueness ledger.
+        for family in active:
+            rows = conn.execute(f"""select json_extract(record,'$.diversity.decision_card_roles') from records
+                                    where family=? and part='training' and {_where(stage)}""", (family,))
+            for (roles,) in rows:
+                count_role_cards(role_counts[family], json.loads(roles))
         cursors = {f:0 for f in active}
         for f,i in conn.execute('select family,cursor from state where stage=?', (stage,)):
             if f in active:
@@ -236,7 +244,7 @@ def produce(root, runtime, config, stage, families, workers, max_proposals):
             while active:
                 known = {f:tuple(sorted(r[0] for r in conn.execute(
                     "select distinct pkg from records where family=? and part='training' and pkg is not null", (f,))))
-                         for f in active if f in COMBO}
+                         for f in active if f in COMBO and active[f]['validation']}
                 while len(pending) < workers and active:
                     # Spread capacity evenly, then let a straggling family use all cores.
                     f = min(active, key=lambda k: (allocated[k] - cursors[k], allocated[k]))
@@ -268,7 +276,7 @@ def produce(root, runtime, config, stage, families, workers, max_proposals):
                     while cursors[f] in completed[f]:
                         i = cursors[f]
                         rows, rejected = completed[f].pop(i)
-                        active[f] = write_batch(conn, config, stage, f, i, rows, rejected, audit)
+                        active[f] = write_batch(conn, config, stage, f, i, rows, rejected, role_counts[f], active[f])
                         cursors[f] += 1
                         if not any(active[f].values()):
                             print(f'{stage} {f} reached quotas after {cursors[f] * BATCH} proposals', flush=True)
