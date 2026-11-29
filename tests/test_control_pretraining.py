@@ -23,7 +23,7 @@ def test_default_control_and_frozen_experiment_arguments(parent, tmp_path):
     common = ['--parent', str(parent), '--output', str(tmp_path/'run')]
     args = parse_args(common)
     assert (args.protocol, args.parents_per_routine, args.min_tactical_presentations, args.updates) == (
-        'control', 10_000, 1_106_690, None)
+        'standard', 10_000, 1_106_690, None)
     historical = common + ['--replay', 'replay', '--tactical', 'labels', '--parent-sha256', 'sha']
     assert parse_args(historical).protocol == 'matched'
     assert parse_args(historical).updates == 1000
@@ -63,7 +63,7 @@ def test_training_checkpoint_publication_and_pass_through(parent, tmp_path, monk
                 history=[checkpoint], updates=control.UPDATES)))
     monkeypatch.setattr(train_hartford_native, 'fit', fit)
     where = tmp_path/'training'
-    args = parse_args(['--parent', str(parent), '--output', str(where), '--replay', str(replay),
+    args = parse_args(['--protocol','control','--parent', str(parent), '--output', str(where), '--replay', str(replay),
                        '--curriculum', str(tmp_path/'archive')])
     result = tactical_stage.run(args)
     assert result['pretraining_status'] == 'trained'
@@ -78,7 +78,7 @@ def test_training_checkpoint_publication_and_pass_through(parent, tmp_path, monk
     monkeypatch.setattr(train_hartford_native, 'fit', unexpected)
     monkeypatch.setattr(train_hartford_native, 'checked_dataset', unexpected)
     passthrough = tmp_path/'passthrough'
-    args = parse_args(['--parent', str(selected), '--output', str(passthrough)])
+    args = parse_args(['--protocol','control','--parent', str(selected), '--output', str(passthrough)])
     skipped = tactical_stage.run(args)
     assert tactical_stage.run(args) == skipped
     assert skipped['pretraining_status'] == 'already_pretrained' and skipped['winner']['update'] == 0
@@ -86,7 +86,7 @@ def test_training_checkpoint_publication_and_pass_through(parent, tmp_path, monk
     assert json.loads((passthrough/'selected/policy.pretraining.json').read_text()) == receipt
     selected.write_bytes(b'changed checkpoint')
     with pytest.raises(ValueError, match='receipt differs'):
-        tactical_stage.run(parse_args(['--parent', str(selected), '--output', str(passthrough)]))
+        tactical_stage.run(parse_args(['--protocol','control','--parent', str(selected), '--output', str(passthrough)]))
 
 
 def test_model_card_certifies_already_trained_descendant(parent, tmp_path):
@@ -95,12 +95,12 @@ def test_model_card_certifies_already_trained_descendant(parent, tmp_path):
                 files={parent.name: digest(parent), manifest.name: digest(manifest)})
     path = parent.parent/'base-model.json'
     path.write_text(json.dumps(card))
-    result = tactical_stage.run(parse_args(['--parent', str(parent), '--output', str(tmp_path/'run')]))
+    result = tactical_stage.run(parse_args(['--protocol','control','--parent', str(parent), '--output', str(tmp_path/'run')]))
     assert result['pretraining_status'] == 'already_pretrained'
     card['files'][manifest.name] = 'another manifest'
     path.write_text(json.dumps(card))
     with pytest.raises(ValueError, match='registered model card'):
-        tactical_stage.run(parse_args(['--parent', str(parent), '--output', str(tmp_path/'run')]))
+        tactical_stage.run(parse_args(['--protocol','control','--parent', str(parent), '--output', str(tmp_path/'run')]))
 
 
 def test_raw_ppo_descendant_binds_origin_and_committed_weights(parent, tmp_path):

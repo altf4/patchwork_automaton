@@ -51,7 +51,7 @@ def prior_pretraining(parent, policy_sha, manifest_sha):
     if (files.get('policy.keras') != policy_sha or files.get('policy.manifest.json') != manifest_sha
             or files.get('state.json') != digest(where/'state.json')):
         raise ValueError('PPO descendant differs from its committed checkpoint receipt')
-    return completion_receipt(policy_sha, manifest_sha, trained['parent_sha256'])
+    return dict(trained, policy_sha256=policy_sha, manifest_sha256=manifest_sha)
 
 
 def registered_pretraining(parent, policy_sha, manifest_sha):
@@ -63,6 +63,12 @@ def registered_pretraining(parent, policy_sha, manifest_sha):
     if sidecar.exists():
         receipt = json.loads(sidecar.read_bytes())
         expected = completion_receipt(policy_sha, manifest_sha, receipt['parent_sha256'])
+        if 'supplement' in receipt:
+            from .etb_pretraining import supplement_receipt
+            item = receipt['supplement']
+            if not isinstance(item, dict) or not item.get('parent_sha256'):
+                raise ValueError('Invalid supplement provenance')
+            expected['supplement'] = supplement_receipt(item['parent_sha256'])
         if receipt != expected:
             raise ValueError('Checkpoint or pre-training receipt differs from the completed Control stage')
         return expected
@@ -72,7 +78,8 @@ def registered_pretraining(parent, policy_sha, manifest_sha):
         if card.get('checkpoint') != parent.name:
             return None
         stage = card.get('pretraining', {})
-        if stage.get('completed') and stage.get('dataset_sha256') == DATASET_SHA256:
+        certified_base = stage.get('completed') is True and stage.get('dataset_sha256') == DATASET_SHA256
+        if certified_base:
             if stage.get('archive_receipt_sha256') != ARCHIVE_SHA256 or stage.get('updates') != UPDATES:
                 raise ValueError('Model card pre-training provenance differs from the Control curriculum')
             stage_parent = stage['parent_sha256']
@@ -83,7 +90,14 @@ def registered_pretraining(parent, policy_sha, manifest_sha):
         if (card['files'].get(parent.name) != policy_sha
                 or card['files'].get(parent.with_suffix('.manifest.json').name) != manifest_sha):
             raise ValueError('Pre-trained checkpoint differs from the registered model card')
-        return completion_receipt(policy_sha, manifest_sha, stage_parent)
+        prior = completion_receipt(policy_sha, manifest_sha, stage_parent)
+        if certified_base and 'supplement' in stage:
+            from .etb_pretraining import supplement_receipt
+            item = stage['supplement']
+            if not isinstance(item, dict) or not item.get('parent_sha256') or item != supplement_receipt(item['parent_sha256']):
+                raise ValueError('Registered model card has invalid supplement provenance')
+            prior['supplement'] = item
+        return prior
     return None
 
 

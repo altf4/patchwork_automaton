@@ -167,7 +167,7 @@ class BoundedStage:
         packed = json.loads(args.tactical.read_text())
         self.families = packed['families']
         protocol = getattr(args, 'protocol', 'matched')
-        self.fixed_dose = protocol in ('fixed-dose', 'control')
+        self.fixed_dose = protocol in ('fixed-dose', 'control', 'etb-removal')
         cutoff = getattr(args, 'cutoff_source', None)
         if cutoff is not None and not self.fixed_dose:
             raise ValueError('A generation cutoff requires fixed-dose training')
@@ -176,12 +176,18 @@ class BoundedStage:
         if protocol == 'control':
             from .control_pretraining import admit_pack
             admit_pack(args.tactical, packed, replay)
+        elif protocol == 'etb-removal':
+            from .etb_pretraining import admit_pack
+            admit_pack(args.tactical, packed, replay)
         elif self.fixed_dose and packed.get('checkpoint_sha256') != args.parent_sha256:
             raise ValueError('Fixed-dose training needs data packed for the starting policy')
-        if getattr(args, 'require_all_families', True):
-            from .tactical_dataset import FAMILIES
-            if set(self.families) != set(FAMILIES):
-                raise ValueError('The production tactical stage requires all 38 curriculum families')
+        if protocol != 'etb-removal' and getattr(args, 'require_all_families', True):
+            from .tactical_dataset import CONTROL_FAMILIES, FAMILIES
+            registered = {frozenset(CONTROL_FAMILIES)}
+            if protocol != 'control':
+                registered.add(frozenset(FAMILIES))
+            if frozenset(self.families) not in registered:
+                raise ValueError('The production tactical stage requires a complete registered curriculum')
         if (not self.families or len(self.families) != len(set(self.families))
                 or (not self.fixed_dose and not 1 <= args.updates <= 1000) or not 1 <= args.max_tactical_passes <= 2
                 or min(args.max_parent_presentations, args.batch_size, args.tactical_batch_size,
@@ -267,6 +273,11 @@ class BoundedStage:
                                  replay_presentations=sum(len(ids) for _, ids in self.replay_batches),
                                  max_replay_passes=replay_passes, checkpoint_selection='final_update',
                                  training_arms=['mixed'])
+        if protocol == 'etb-removal':
+            from .etb_pretraining import RELEASE
+            if n != RELEASE['updates']:
+                raise ValueError('ETB removal update count differs from the registered full pass')
+            self.protocol.update(format='etb-removal-pretraining-v1', source_manifest_sha256=RELEASE['source_manifest_sha256'])
         if protocol == 'control':
             from .control_pretraining import ARCHIVE_SHA256, PRESENTATIONS, UPDATES
             if n != UPDATES or self.protocol['tactical_presentations'] != PRESENTATIONS:
@@ -361,6 +372,9 @@ def run(args):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError('Another process is already training this supervised stage') from error
+        if getattr(args, 'protocol', None) == 'standard':
+            from .etb_pretraining import run_standard
+            return run_standard(args)
         return _run(args)
 
 

@@ -186,6 +186,7 @@ class DiversityAudit:
         self._cells = defaultdict(_Cell)
         self._families = defaultdict(_Cell)
         self._combos = defaultdict(lambda: defaultdict(Counter))
+        self._etb_choices = defaultdict(lambda: defaultdict(Counter))
 
     def add(self, row):
         if row['variant'] != 'base':
@@ -213,6 +214,10 @@ class DiversityAudit:
         self._owners[parent] = family, part
         self._cells[family, part].add(*observation)
         self._families[family].add(*observation)
+        if family == 'etb_removal':
+            source = row['setup']['tags']['source']
+            choices = sorted({action['kind'] for action in solution['accepted_actions']})
+            self._etb_choices[part][source][' + '.join(choices)] += 1
         if 'package' in meta:
             cell = self._combos[part]
             for key in ('mechanism', 'package', 'deck', 'build_group', 'opponent'):
@@ -260,6 +265,8 @@ class DiversityAudit:
                 )
                 for family, cell in sorted(self._families.items())},
         )
+        if self._etb_choices:
+            result['etb_root_choices_by_source'] = self._etb_choices
         if self._combos:
             train = self._combos['training']
             result['combo'] = {

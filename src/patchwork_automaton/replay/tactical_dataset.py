@@ -31,11 +31,16 @@ from .tactical_solver import solve_combat
 from .tactical_spells import FAMILIES as SPELL_FAMILIES, MENU_VERSION, generate_spell_setup, menu_version, solve_spell
 
 VERSION = 1
-FAMILIES = (
-    'combat', *SPELL_FAMILIES, 'protection', *RESOURCE_FAMILIES, *PLANNING_FAMILIES,
-    *ZONE_FAMILIES, *BOARD_FAMILIES, *OPENING_FAMILIES, *EXCHANGE_FAMILIES, *SELECTION_FAMILIES,
-    *COMMITMENT_FAMILIES, *STACK_CHOICE_FAMILIES, *TURN_FAMILIES, *combo.FAMILIES,
+# Frozen membership of the F/G corpus, kept for reproduction and base-stage admission.
+CONTROL_FAMILIES = (
+    'combat', 'stack', 'timing', 'removal', 'protection', 'symmetry', 'expiring', 'land_sequencing',
+    'landfall', 'ramp', 'life_resource', 'library_clock', 'hand_disruption', 'graveyard', 'bounce',
+    'equipment', 'planeswalker', 'mulligan', 'bottom', 'anthem', 'sacrifice', 'modes', 'second_spell',
+    'card_selection', 'playing_to_outs', 'sweeper_commitment', 'spell_batching', 'x', 'trigger_order',
+    'combat_development', 'answer_allocation', 'combo_execution', 'combo_threshold', 'combo_assembly',
+    'combo_development', 'combo_interaction', 'combo_recovery', 'combo_pivot',
 )
+FAMILIES = (*CONTROL_FAMILIES, 'etb_removal')
 PARTITIONS = ('training', 'validation', 'test')
 
 
@@ -298,6 +303,12 @@ def describe_position(raw, setup):
         nonlands = [o for o in visible if not o['kinds'] & 2]
         zone_roles = sorted((o['zone'], o['controller'] == actor, role(o)) for o in nonlands)
         structure.extend([shape, zone_roles, len(raw.get('exile_permissions', []))])
+    if family == 'etb_removal':
+        # A creature-free position can still offer an artifact, an enchantment, or a
+        # friendly permanent. Distinguish those public structures across the splits.
+        nonlands = sorted((o['controller'] == actor, role(o), o['tapped']) for o in visible
+                          if o['zone'] == 'Battlefield' and not o['kinds'] & 2)
+        structure.extend([shape, nonlands])
     if family in ('second_spell', 'spell_batching'):
         hand = sorted(role(o) for o in visible if o['zone'] == 'Hand' and o['owner'] == actor)
         structure.extend([raw['players'][int(actor[1])]['spells_cast_this_turn'], hand])
@@ -432,6 +443,9 @@ def _grade(family, game, raw, *, max_nodes, horizon, select_action, setup, runti
     options = dict(max_nodes=max_nodes)
     if select_action is not None:
         options['select_action'] = select_action
+    if family == 'etb_removal':
+        from .tactical_etb_removal import solve_etb_removal
+        return solve_etb_removal(game, raw, **options)
     if family in TURN_FAMILIES:
         return solve_turn_choice(family, game, raw, **options)
     if family in STACK_CHOICE_FAMILIES:
@@ -469,6 +483,9 @@ def build_setup(runtime, seed, family, decision, variant, combat_matchup=None, *
         return combo.generate_combo(runtime, seed, family, variant=variant, package=combo_package,
                                     mechanism=combo_mechanism, opening=combo_start,
                                     deck_seed=combo_deck_seed, opponent_seed=combo_opponent_seed)
+    if family == 'etb_removal':
+        from .tactical_etb_removal import generate_etb_removal
+        return generate_etb_removal(runtime, seed)
     if family in TURN_FAMILIES:
         return generate_turn_choice(runtime, seed, family)
     if family in STACK_CHOICE_FAMILIES:

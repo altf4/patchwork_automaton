@@ -1,4 +1,4 @@
-"""Pre-train on ordinary replay and the saved 38-routine Control curriculum before RL."""
+"""Pre-train on ordinary replay and the saved tactical curricula before RL."""
 import argparse
 import json
 import os
@@ -12,12 +12,13 @@ def parse_args(argv=None):
     p.add_argument('--replay', type=Path, help='Admitted ordinary replay dataset.json (defaults to the Control replay on Raytracer)')
     p.add_argument('--curriculum', type=Path, help='Saved Control curriculum archive directory (discovered by default)')
     p.add_argument('--curriculum-cache', type=Path, help='Directory for the verified, reusable training arrays')
+    p.add_argument('--supplement', type=Path, help='Relocated packed/dataset.json for the registered ETB removal supplement')
     p.add_argument('--tactical', type=Path, help='Explicit packed dataset for a historical or custom protocol')
     p.add_argument('--parent', required=True, type=Path, help='Frozen starting policy.keras')
     p.add_argument('--parent-sha256', help='Expected starting checkpoint hash (required for matched and fixed-dose experiments)')
     p.add_argument('--output', required=True, type=Path, help='Supervised stage experiment directory')
-    p.add_argument('--protocol', choices=('control', 'matched', 'fixed-dose'),
-                   help='Defaults to control with the saved curriculum or matched with an explicit --tactical dataset')
+    p.add_argument('--protocol', choices=('standard', 'control', 'matched', 'fixed-dose'),
+                   help='Defaults to standard with both saved curricula. Use control for the original 38-routine stage.')
     p.add_argument('--min-tactical-presentations', type=int,
                    help='Fixed-dose total procedural decision presentations, after covering every training parent')
     p.add_argument('--parents-per-routine', type=int, help='Fixed-dose number of distinct training positions per routine')
@@ -33,11 +34,20 @@ def parse_args(argv=None):
     p.add_argument('--replay-ce-tolerance', type=float, default=.02, help='Maximum replay validation CE increase in nats over imitation')
     p.add_argument('--learning-rate', type=float, default=3e-5)
     p.add_argument('--seed', type=int, default=42)
+    p.add_argument('--check-only', action='store_true', help='Verify the saved supplement and report the planned standard stages')
     p.add_argument('--device', choices=('cpu', 'gpu'), default='gpu')
     p.add_argument('--reserve-gib', type=int, default=10)
     args = p.parse_args(argv)
-    args.protocol = args.protocol or ('matched' if args.tactical is not None else 'control')
-    if args.protocol == 'control':
+    if args.protocol is None:
+        args.protocol = 'matched' if args.tactical is not None else 'standard'
+        saved = args.output / 'protocol.json'
+        if args.protocol == 'standard' and saved.is_file() and json.loads(saved.read_bytes()).get('format') == 'control-pretraining-v1':
+            args.protocol = 'control'
+    if args.check_only and args.protocol != 'standard':
+        p.error('--check-only requires the standard curriculum')
+    if args.supplement is not None and args.protocol != 'standard':
+        p.error('--supplement requires the standard curriculum')
+    if args.protocol in ('standard', 'control'):
         if any(getattr(args, k) is not None for k in ('tactical', 'updates', 'min_tactical_presentations',
                                                      'parents_per_routine', 'cutoff_source')):
             p.error('Control uses the sealed curriculum, cutoff and fixed presentation budget')
@@ -69,6 +79,10 @@ def main():
     args = parse_args()
     os.environ.setdefault('KERAS_BACKEND', 'tensorflow')
     os.environ.setdefault('MPLCONFIGDIR', '/tmp/arena-native-mpl')
+    if args.check_only:
+        from patchwork_automaton.replay.etb_pretraining import plan
+        print(json.dumps(plan(args)), flush=True)
+        return
     result = run(args)
     summary = dict(status=result['status'], selection=str(args.output/'selection.json'))
     if 'pretraining_status' in result:
