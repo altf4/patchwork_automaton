@@ -96,6 +96,26 @@ class _CombatCreatures:
         )
 
 
+def count_role_cards(counts_by_role, card_roles):
+    for key, names in card_roles.items():
+        counts_by_role[key].update(set(names) - _BASIC_NAMES)
+
+
+def training_acceptance(counts_by_role, card_roles):
+    """Throttle overrepresented decisions where alternate role cards exist."""
+    chances = [1.]
+    for role, names in card_roles.items():
+        counts = counts_by_role.get(role)
+        names = set(names) - _BASIC_NAMES
+        if not counts or not names or len(counts) < 2:
+            continue
+        prevalence = min(counts[n] for n in names)
+        average = sum(counts.values()) / len(counts)
+        chances.append((1 + average) / (1 + prevalence))
+    return min(chances)
+
+
+
 class _Cell:
     def __init__(self):
         self.parents = 0
@@ -112,8 +132,7 @@ class _Cell:
     def add(self, structure, combination, roles, answers, actor, starter, combat_creatures, card_roles):
         self.parents += 1
         self.roles.update(roles)
-        for key, names in card_roles.items():
-            self.role_counts[key].update(set(names) - _BASIC_NAMES)
+        count_role_cards(self.role_counts, card_roles)
         self.actors[actor] += 1
         self.starters[starter] += 1
         self.actor_started += actor == starter
@@ -217,18 +236,7 @@ class DiversityAudit:
         return self._combos.get('training', {}).get('package', {})
 
     def training_acceptance(self, family, card_roles):
-        """Throttle overrepresented decisions where alternate role cards exist."""
-        counts_by_role = self._cells[family, 'training'].role_counts
-        chances = [1.]
-        for role, names in card_roles.items():
-            counts = counts_by_role.get(role)
-            names = set(names) - _BASIC_NAMES
-            if not counts or not names or len(counts) < 2:
-                continue
-            prevalence = min(counts[n] for n in names)
-            average = sum(counts.values()) / len(counts)
-            chances.append((1 + average) / (1 + prevalence))
-        return min(chances)
+        return training_acceptance(self._cells[family, 'training'].role_counts, card_roles)
 
     def _partition_report(self, family, part):
         cell = self._cells[family, part]
