@@ -32,6 +32,7 @@ PREVIOUS_DEALS_SHA256 = {**DEALS_SHA256, 'ten-deck': '08a81f1e86300707efc41c57a6
 PREVIOUS_DRIVER_SHA256 = 'd786bde6df0abcc1dfc160f0b75c14fce09f252fd028f8bb9ecbf7bec6e9aa25'
 PREVIOUS_SCORER_SHA256 = '8170841b14d502cf98cb77eac5cc6c46606ee6a2313f3bd9a4954be180153a16'
 WEIGHTED_1K_DRIVER_SHA256 = 'a38ee3fddc647d002b94ecc1e56a46251b7f6dabfa6ce95b27ee63a1b447d50d'
+EXPERIMENT_G_DRIVER_SHA256 = '93d8bef943855746a440c90e470c762b7ecdf4f0206189625cdec380e81404b4'
 # These numbers distinguish two frozen inference replicas; neither checkpoint is updated.
 CANDIDATE_VERSION = 1
 CONTROL_VERSION = 0
@@ -47,10 +48,64 @@ def verify_model(path, expected):
         raise ValueError(f'Checkpoint or policy manifest differs: {path}')
 
 
-def bind_deals(deals, candidate_sha):
+def default_control_dir():
+    raytracer = Path.home() / 'benchmarks/base-models/control'
+    if raytracer.is_dir():
+        return raytracer
+    for parent in Path(__file__).resolve().parents:
+        local = parent / 'replays/numpy/base-models/control'
+        if local.is_dir():
+            return local
+    return raytracer
+
+
+def resolve_control(requested, output, expected=None):
+    """Pin the alias once. An existing evaluation keeps the release named in its protocol."""
+    directory = requested or default_control_dir()
+    previous = output / 'protocol.json'
+    if directory.name == 'control' and previous.is_file():
+        old = read(previous)
+        pinned = old['opponent_checkpoint_sha256']
+        if expected is not None and pinned != expected:
+            raise ValueError('Requested Control differs from the evaluation already in this directory')
+        expected = pinned
+        release = old.get('opponent_release')
+        if release is None and pinned == CONTROL:
+            release = 'experiment-e-round-0050'
+        if not release or Path(release).name != release or release in ('.','..','control'):
+            raise ValueError('Existing evaluation lacks a valid frozen Control release')
+        directory = directory.parent / release
+    directory = directory.resolve(strict=True)
+    model = directory / 'policy.keras'
+    card_path = directory / 'base-model.json'
+    if card_path.is_file():
+        card = read(card_path)
+        opponent = card['policy_sha256']
+        if (card['files'].get('policy.keras') != opponent
+                or card['files'].get('policy.manifest.json') != MANIFEST):
+            raise ValueError('Control release does not identify its model and encoder manifest')
+    else:
+        # Some archived deployments of E contain only its frozen model and training manifest.
+        card, opponent = {}, CONTROL
+    if expected is not None and opponent != expected:
+        raise ValueError('Control release differs from the requested checkpoint')
+    verify_model(model, opponent)
+    evaluation = card.get('evaluation', {})
+    if opponent == CONTROL and not evaluation:
+        recipe = directory / 'training-manifest.json'
+    else:
+        if evaluation.get('recipe_sha256') != TRAINING_MANIFEST:
+            raise ValueError('Control release does not identify the registered weighted recipe')
+        recipe = directory / evaluation['recipe']
+    if sha(recipe) != TRAINING_MANIFEST:
+        raise ValueError('Weighted evaluation recipe differs from its registered checksum')
+    return model, opponent, read(recipe)
+
+
+def bind_deals(deals, candidate_sha, opponent_sha):
     return [dict(row, partition='evaluation', behavior_version=CANDIDATE_VERSION,
                  opponent_version=CONTROL_VERSION, learner_checkpoint_sha256=candidate_sha,
-                 opponent_checkpoint_sha256=CONTROL) for row in deals]
+                 opponent_checkpoint_sha256=opponent_sha) for row in deals]
 
 
 def weighted_schedule(config, games, paired_deals):
@@ -84,12 +139,15 @@ def pin_amendment(path, current, matches_previous):
 def pin_evaluation_protocol(path, protocol):
     # Old weighted-only jobs can resume with an identical plan. Keep their original
     # protocol digest for completed receipts and record the newly verified driver.
-    if (protocol['deal_sha256'] == DEALS_SHA256 and path.is_file()
-            and read(path) == dict(protocol, driver_sha256=WEIGHTED_1K_DRIVER_SHA256)
-            and protocol['driver_sha256'] != WEIGHTED_1K_DRIVER_SHA256):
-        pin(path.parent / 'weighted-1k-driver-continuation.json',
-            dict(original_protocol_sha256=sha(path), driver_sha256=protocol['driver_sha256']))
-        return
+    if path.is_file():
+        old = read(path)
+        old_driver = old.get('driver_sha256')
+        registered = (old_driver == EXPERIMENT_G_DRIVER_SHA256
+                      or (old_driver == WEIGHTED_1K_DRIVER_SHA256 and protocol['deal_sha256'] == DEALS_SHA256))
+        if registered and old_driver != protocol['driver_sha256'] and old == dict(protocol, driver_sha256=old_driver):
+            pin(path.parent / 'driver-continuations' / (protocol['driver_sha256'] + '.json'),
+                dict(original_protocol_sha256=sha(path), driver_sha256=protocol['driver_sha256']))
+            return
     def matches_previous(old):
         schedules = old.get('schedules', {})
         if set(schedules) != {'weighted', 'ten-deck'}:
@@ -123,6 +181,7 @@ async def score_panel(directory, plan, pool, candidate, control, workers, temper
 
     pin(directory / 'schedule.json', plan)
     expected = {r['index']: r for r in plan}
+    opponent_sha, = {r['opponent_checkpoint_sha256'] for r in plan}
 
     def checked(raw):
         row = evaluation_row(raw)
@@ -160,7 +219,7 @@ async def score_panel(directory, plan, pool, candidate, control, workers, temper
             await collector.run_schedule(jobs, game_runner='standard_ppo', output=None, game_timeout=60,
                 max_turns=50, max_decisions=6000, greedy=False, temperature=temperature,
                 staged_failure_budget=5, combat_declaration_guard=True, payment_reset_limit=3,
-                opponent_sha256=CONTROL, diagnostics=str(directory / 'diagnostics'),
+                opponent_sha256=opponent_sha, diagnostics=str(directory / 'diagnostics'),
                 completed_result_directory=str(directory / 'handoffs'), progress=completed)
         finally:
             await collector.close()
@@ -178,14 +237,9 @@ async def score_panel(directory, plan, pool, candidate, control, workers, temper
 
 def evaluate(args):
     engine = args.engine_project.resolve(strict=True)
-    control_dir = args.control_dir.resolve(strict=True)
     candidate = args.checkpoint.resolve(strict=True)
-    control = control_dir / 'policy.keras'
     verify_model(candidate, args.checkpoint_sha256)
-    verify_model(control, CONTROL)
-    if sha(control_dir / 'training-manifest.json') != TRAINING_MANIFEST:
-        raise ValueError('Control training manifest differs')
-    manifest = read(control_dir / 'training-manifest.json')
+    control, opponent_sha, manifest = resolve_control(args.control_dir, args.output, args.control_sha256)
     config = manifest['config']
     if args.workers < 1:
         raise ValueError('At least one game worker is required')
@@ -211,14 +265,17 @@ def evaluate(args):
     configure_workers(config)
 
     deals = weighted_schedule(config, args.games, paired_deals)
-    plan = bind_deals(deals, args.checkpoint_sha256)
+    plan = bind_deals(deals, args.checkpoint_sha256, opponent_sha)
     protocol = dict(learner_checkpoint_sha256=args.checkpoint_sha256, opponent_name='Control',
-                    opponent_checkpoint_sha256=CONTROL, policy_manifest_sha256=MANIFEST,
+                    opponent_checkpoint_sha256=opponent_sha, policy_manifest_sha256=MANIFEST,
                     control_manifest_sha256=TRAINING_MANIFEST, source_changes=ENGINE_CHANGES,
                     driver_sha256=sha(__file__), scoring_source_sha256=sha(Path(__file__).with_name('run_curriculum_e_ppo.py')),
                     runtime=manifest['runtime'], sampled_temperature=config['policy_temperature'],
                     sampling_seed=config['seed'], family_catalog_sha256=config['family_deck_catalog_sha256'],
                     deal_sha256={'weighted': digest_object(deals)}, schedules={'weighted': digest_object(plan)})
+    if opponent_sha != CONTROL:
+        protocol['opponent_release'] = control.parent.name
+        protocol['opponent_release_manifest_sha256'] = sha(control.parent / 'base-model.json')
     if args.games == 10000:
         protocol.update(weighted_panel_games=args.games, independent_seed_blocks=args.games // 4,
                         cohort_seeds=[config['seed'] + i * COHORT_SEED_STRIDE for i in range(args.games // COHORT_GAMES)],
@@ -235,11 +292,11 @@ def evaluate(args):
         summary = asyncio.run(score_panel(output / 'weighted', plan, 'weighted', candidate, control,
                                           args.workers, config['policy_temperature']))
         weighted = dict(panel='weighted', learner_checkpoint_sha256=args.checkpoint_sha256,
-                        opponent_name='Control', opponent_checkpoint_sha256=CONTROL, **summary)
+                        opponent_name='Control', opponent_checkpoint_sha256=opponent_sha, **summary)
         pin(output / 'weighted/summary.json', weighted)
         print(json.dumps(dict(panel='weighted', **summary['overall'])), flush=True)
         verify_model(candidate, args.checkpoint_sha256)
-        verify_model(control, CONTROL)
+        verify_model(control, opponent_sha)
         pin_completion(output / 'completion.json', dict(success=True, protocol_sha256=sha(output / 'protocol.json'),
                                                         panels={'weighted': weighted}))
 
@@ -248,7 +305,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--checkpoint', required=True, type=Path)
     parser.add_argument('--checkpoint-sha256', required=True)
-    parser.add_argument('--control-dir', required=True, type=Path)
+    parser.add_argument('--control-dir', type=Path, help='Defaults to the promoted base-models/control release')
+    parser.add_argument('--control-sha256', help='Require this frozen Control identity')
     parser.add_argument('--engine-project', required=True, type=Path)
     parser.add_argument('--runtime', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)

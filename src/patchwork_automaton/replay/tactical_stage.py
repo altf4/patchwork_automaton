@@ -1,4 +1,4 @@
-"""Matched fixed-budget behavior cloning and validation for the Hartford tactical curriculum."""
+"""Fixed-budget behavior cloning and validation for the procedural Magic curriculum."""
 from collections import Counter, defaultdict, deque
 from functools import lru_cache
 import fcntl
@@ -166,13 +166,18 @@ class BoundedStage:
         replay, _, partitions = admission
         packed = json.loads(args.tactical.read_text())
         self.families = packed['families']
-        self.fixed_dose = getattr(args, 'protocol', 'matched') == 'fixed-dose'
+        protocol = getattr(args, 'protocol', 'matched')
+        self.fixed_dose = protocol in ('fixed-dose', 'control')
         cutoff = getattr(args, 'cutoff_source', None)
         if cutoff is not None and not self.fixed_dose:
             raise ValueError('A generation cutoff requires fixed-dose training')
-        if self.fixed_dose and (args.min_tactical_presentations <= 0 or args.parents_per_routine <= 0
-                                or packed.get('checkpoint_sha256') != args.parent_sha256):
-            raise ValueError('Fixed-dose training needs positive budgets and data packed for the starting policy')
+        if self.fixed_dose and min(args.min_tactical_presentations, args.parents_per_routine) <= 0:
+            raise ValueError('Fixed-dose training needs positive budgets')
+        if protocol == 'control':
+            from .control_pretraining import admit_pack
+            admit_pack(args.tactical, packed, replay)
+        elif self.fixed_dose and packed.get('checkpoint_sha256') != args.parent_sha256:
+            raise ValueError('Fixed-dose training needs data packed for the starting policy')
         if getattr(args, 'require_all_families', True):
             from .tactical_dataset import FAMILIES
             if set(self.families) != set(FAMILIES):
@@ -262,6 +267,12 @@ class BoundedStage:
                                  replay_presentations=sum(len(ids) for _, ids in self.replay_batches),
                                  max_replay_passes=replay_passes, checkpoint_selection='final_update',
                                  training_arms=['mixed'])
+        if protocol == 'control':
+            from .control_pretraining import ARCHIVE_SHA256, PRESENTATIONS, UPDATES
+            if n != UPDATES or self.protocol['tactical_presentations'] != PRESENTATIONS:
+                raise ValueError('The Control update schedule differs from the registered training dose')
+            self.protocol.update(format='control-pretraining-v1', archive_receipt_sha256=ARCHIVE_SHA256,
+                                 packing_checkpoint_sha256=packed['checkpoint_sha256'])
 
     def fit_arm(self, model, optimizer, partitions, step, mixed_step, evaluate, save, root, actor_initial, critic_initial):
         from ..neural.inference_processes import weights_digest
@@ -353,18 +364,65 @@ def run(args):
         return _run(args)
 
 
+def freeze_protocol(root, protocol):
+    path = root/'protocol.json'
+    if path.exists() and json.loads(path.read_text()) != protocol:
+        raise ValueError('Cannot resume a different supervised-stage protocol')
+    atomic_json(path, protocol)
+
+
+def publish_selected(root, source, policy_sha, manifest_sha, *, pretraining=None):
+    final = root/'selected'
+    if not final.exists():
+        with TemporaryDirectory(dir=root) as tmp:
+            out = Path(tmp)/'selected'
+            out.mkdir()
+            shutil.copyfile(source, out/'policy.keras')
+            shutil.copyfile(source.with_suffix('.manifest.json'), out/'policy.manifest.json')
+            if pretraining is not None:
+                atomic_json(out/'policy.pretraining.json', pretraining)
+            if digest(out/'policy.keras') != policy_sha or digest(out/'policy.manifest.json') != manifest_sha:
+                raise ValueError('Checkpoint or manifest changed during publication')
+            out.rename(final)
+    if digest(final/'policy.keras') != policy_sha or digest(final/'policy.manifest.json') != manifest_sha:
+        raise ValueError('Published checkpoint differs from selected weights')
+    if pretraining is not None and json.loads((final/'policy.pretraining.json').read_bytes()) != pretraining:
+        raise ValueError('Published pre-training receipt differs from the selected weights')
+    return 'selected/policy.keras'
+
+
 def _run(args):
     from .train_hartford_native import checked_dataset, fit
     from types import SimpleNamespace
-    if digest(args.parent) != args.parent_sha256:
+    parent_sha = digest(args.parent)
+    standard = getattr(args, 'protocol', 'matched') == 'control'
+    if standard and args.parent_sha256 is None:
+        args.parent_sha256 = parent_sha
+    if parent_sha != args.parent_sha256:
         raise ValueError('Starting policy checksum differs')
+    if standard:
+        from . import control_pretraining as control
+        from .precomputed_curriculum import restore_curriculum
+        manifest_sha = digest(args.parent.with_suffix('.manifest.json'))
+        prior = control.prior_pretraining(args.parent, parent_sha, manifest_sha)
+        if prior is not None:
+            freeze_protocol(args.output, dict(format='control-pretraining-v1', updates=0,
+                            parent_sha256=parent_sha, parent_manifest_sha256=manifest_sha,
+                            archive_receipt_sha256=control.ARCHIVE_SHA256, pretraining_status='already_pretrained'))
+            checkpoint = publish_selected(args.output, args.parent, parent_sha, manifest_sha, pretraining=prior)
+            selection = dict(status='selected', pretraining_status='already_pretrained', checkpoint=checkpoint,
+                             parent_sha256=parent_sha, winner=dict(update=0, model_sha256=parent_sha, manifest_sha256=manifest_sha))
+            atomic_json(args.output/'selection.json', selection)
+            return selection
+        if digest(args.replay) != control.REPLAY_SHA256:
+            raise ValueError('Ordinary replay differs from the registered Control replay dataset')
+        corpus = restore_curriculum(args.curriculum, args.curriculum_cache)
+        args.tactical = corpus/'packed/dataset.json'
+        args.cutoff_source = corpus/'data/full/manifest.json'
     admission = checked_dataset(args.replay)
     stage = BoundedStage(args, admission)
     root = args.output
-    frozen = root/'protocol.json'
-    if frozen.exists() and json.loads(frozen.read_text()) != stage.protocol:
-        raise ValueError('Cannot resume a different supervised-stage protocol')
-    atomic_json(frozen, stage.protocol)
+    freeze_protocol(root, stage.protocol)
     results = {}
     for arm in (('mixed',) if stage.fixed_dose else ('replay-only', 'mixed')):
         where = root/arm
@@ -407,16 +465,11 @@ def _run(args):
                 tactical_gain_over_imitation=winner['tactical']['family_macro']-parent['tactical']['family_macro'],
                 tactical_gain_over_control=winner['tactical']['family_macro']-match['tactical']['family_macro'])
     if winner is not None:
-        final = root/'selected'
-        if not final.exists():
-            with TemporaryDirectory(dir=root) as tmp:
-                out = Path(tmp)/'selected'; out.mkdir()
-                source = root/'mixed'/winner['model']
-                shutil.copyfile(source, out/'policy.keras')
-                shutil.copyfile(source.with_suffix('.manifest.json'), out/'policy.manifest.json')
-                out.rename(final)
-        if digest(final/'policy.keras') != winner['model_sha256'] or digest(final/'policy.manifest.json') != winner['manifest_sha256']:
-            raise ValueError('Published checkpoint differs from selected mixed weights')
-        selection['checkpoint'] = 'selected/policy.keras'
+        pretraining = None
+        if standard:
+            pretraining = control.completion_receipt(winner['model_sha256'], winner['manifest_sha256'], parent_sha)
+            selection['pretraining_status'] = 'trained'
+        selection['checkpoint'] = publish_selected(root, root/'mixed'/winner['model'], winner['model_sha256'],
+                                                   winner['manifest_sha256'], pretraining=pretraining)
     atomic_json(root/'selection.json', selection)
     return selection

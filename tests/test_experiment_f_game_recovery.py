@@ -26,7 +26,7 @@ def stopped_run(tmp_path, monkeypatch):
     control = tmp_path / 'bench/base-models/experiment-e-round-0050'
     control.mkdir(parents=True)
     patch = control / 'universal-parent.patch'
-    shutil.copyfile(base / 'replays/numpy/base-models/control/universal-parent.patch', patch)
+    shutil.copyfile(base / 'replays/numpy/base-models/experiment-e-round-0050/universal-parent.patch', patch)
     root = tmp_path / 'F'
     work = root / 'universal-ppo'
     run = work / 'rl'
