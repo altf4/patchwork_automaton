@@ -9,15 +9,20 @@ import subprocess
 import sys
 import time
 
-from curriculum_d_coverage import atomic, pin, read, sha
+from curriculum_d_coverage import atomic, read, sha
 from run_curriculum_38 import REPLAY
 from run_curriculum_e_ppo import CONTROL
-from evaluate_control_curriculum import DEALS_SHA256
+from evaluate_control_curriculum import DEALS_SHA256, PREVIOUS_DEALS_SHA256, pin_amendment, pin_completion
 
 
 PROJECT = Path(__file__).resolve().parents[1]
 PER_ROUTINE = 10_000
 PRESENTATIONS = 1_106_690
+
+
+def pin_recipe(path, recipe):
+    previous = dict(recipe, ten_deck_panel_games=2000, deals_sha256=PREVIOUS_DEALS_SHA256)
+    pin_amendment(path, recipe, lambda old: old == previous)
 
 
 @contextmanager
@@ -53,7 +58,7 @@ def run(args):
                   families=38, seed=43, holdout_card_seed=3, training_per_routine=PER_ROUTINE,
                   validation_per_routine=100, test_per_routine=100, tactical_min_presentations=PRESENTATIONS,
                   replay_loss_fraction=.8, tactical_loss_fraction=.2, endpoint='fixed final supervised update',
-                  weighted_panel_games=1000, ten_deck_panel_games=2000, deals_sha256=DEALS_SHA256)
+                  weighted_panel_games=1000, deals_sha256=DEALS_SHA256)
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONHASHSEED='0', OPENBLAS_NUM_THREADS='1',
                OMP_NUM_THREADS='1', TF_NUM_INTRAOP_THREADS='2', TF_NUM_INTEROP_THREADS='2',
                KERAS_BACKEND='tensorflow', TF_ENABLE_ONEDNN_OPTS='0',
@@ -66,7 +71,7 @@ def run(args):
             subprocess.run([sys.executable, '-u', *map(str,argv)], cwd=PROJECT, check=True,
                            env=env if gpu else dict(env,CUDA_VISIBLE_DEVICES='-1'), pass_fds=(lock.fileno(),))
 
-        pin(root / 'protocol.json', recipe)
+        pin_recipe(root / 'protocol.json', recipe)
         with stage(root, 'generating'):
             # The generator may already be filling the same ledger in a separate service.
             # After an interruption, the generator itself adopts its committed batches.
@@ -122,14 +127,18 @@ def run(args):
                     '--checkpoint-sha256',candidate_sha,'--output',evaluation,'--control-dir',control_dir,
                     '--engine-project',engine,'--runtime',runtime,'--workers',args.eval_workers)
             outcome = read(evaluation/'completion.json')
-            if (not outcome['success'] or set(outcome['panels']) != {'weighted','ten-deck'}
+            weighted = outcome['panels']['weighted']
+            if (not outcome['success'] or set(outcome['panels']) != {'weighted'}
+                    or outcome['protocol_sha256'] != sha(evaluation/'protocol.json')
+                    or weighted['learner_checkpoint_sha256'] != candidate_sha or weighted['opponent_checkpoint_sha256'] != CONTROL
+                    or weighted['overall']['scheduled'] != recipe['weighted_panel_games']
                     or sha(control) != CONTROL or sha(candidate) != candidate_sha):
                 raise ValueError('Incomplete head-to-head result or checkpoint identity changed')
         result = dict(experiment='Experiment G',success=True,control_sha256=CONTROL,candidate_sha256=candidate_sha,
                       training_parents=training['distinct_training_parents'],tactical_presentations=training['tactical_presentations'],
                       tactical_baseline=selection['baseline']['tactical']['family_macro'],
-                      tactical_final=selection['winner']['tactical']['family_macro'],panels=outcome['panels'])
-        pin(root/'completion.json',result)
+                      tactical_final=selection['winner']['tactical']['family_macro'],panels={'weighted': weighted})
+        pin_completion(root/'completion.json',result)
         atomic(root/'pipeline-status.json',(json.dumps(dict(experiment='Experiment G',stage='complete',
                status='complete',updated_unix=time.time()))+'\n').encode())
 

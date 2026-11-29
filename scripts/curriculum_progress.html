@@ -237,20 +237,21 @@ function renderRecipe(host, recipe) {
   host.append(section);
 }
 function renderEvaluations(host, scores) {
-  if (!scores?.length) return;
+  const weighted = (scores || []).filter(s => s.pool === 'weighted');
+  if (!weighted.length) return;
   const table = el('table'), group = el('div','table-scroll'), body = el('tbody'), head = el('thead'), header = el('tr');
-  for (const text of ['Panel','Round','Learner decks','Natural / scheduled','Skipped','Wins','Losses','Draws','Match score','95% interval']) {
+  for (const text of ['Round','Learner decks','Natural / scheduled','Skipped','Wins','Losses','Draws','Match score','95% interval']) {
     header.append(el('th','',text));
   }
   head.append(header);
-  for (const s of scores) {
+  for (const s of weighted) {
     for (const [key,label] of [['overall','All'],['combo_learner','Combo']]) {
       const g = s[key];
       if (!g || !number(g.scheduled) || !g.scheduled) continue;
       const row = el('tr');
       const ci = g.natural_score_ci95;
       const interval = Array.isArray(ci) && ci.length === 2 && ci.every(number) ? ci.map(percent).join('–') : '—';
-      for (const value of [s.pool === 'weighted' ? 'Weighted families' : '10-deck evaluation',fmt(s.round),label,
+      for (const value of [fmt(s.round),label,
           fmt(g.natural)+' / '+fmt(g.scheduled),fmt(g.skipped ?? 0),fmt(g.wins),fmt(g.losses),fmt(g.draws),
           number(g.natural_score) ? percent(g.natural_score) : '—',interval]) {
         row.append(el('td','',value));
@@ -263,7 +264,7 @@ function renderEvaluations(host, scores) {
   const section = el('details');
   section.open = true;
   section.append(el('summary','','Head-to-head scores against Control'),group,
-    el('p','muted','Match score counts a win as one point and a draw as half a point among naturally finished games.'));
+    el('p','muted','Games use weighted deck families. Match score counts a win as one point and a draw as half a point among naturally finished games.'));
   host.append(section);
 }
 function renderRL(data) {
@@ -318,9 +319,6 @@ function renderRL(data) {
   for (const [count,target,label] of [[coverage.rule_demonstrated_families,coverage.families,'reward families demonstrated'],[coverage.rule_demonstrated_variants,coverage.variants,'reward variants demonstrated']]) {
     if (number(count) && number(target)) detail.push(fmt(count)+' / '+fmt(target)+' '+label);
   }
-  if (universal && number(data.hartford_games_total)) {
-    detail.push('Additional 10-deck evaluation '+fmt(data.hartford_games)+' / '+fmt(data.hartford_games_total)+' attempted · '+skipNote('supplemental'));
-  }
   if (number(data.monitoring_games) && data.monitoring_games > 0) detail.push(fmt(data.monitoring_games)+' interim evaluation attempts' +
       (universal ? ' · ' + skipNote('monitoring') : ''));
   set('rl-extra',detail.join(' · '));
@@ -370,7 +368,6 @@ function render(data) {
     diagnostic_report:'Counting reward rules demonstrated across completed diagnostic games.',
     preflight:'Checking the selected checkpoint, Control and the universal reward scorer.',
     training_preflight:'Verifying the native training schedule and runtime.',
-    hartford_evaluation:'Playing the additional 10-deck panel against Control.',
     frozen_evaluation:data.ppo?.recipe?.reward === 'universal'
       ? 'Playing the weighted-family panel against Control.'
       : 'Playing the reserved deals against frozen imitation.'

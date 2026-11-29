@@ -23,6 +23,22 @@ def test_universal_recipe_only_changes_initializer():
             rl.check_recipe(changed, old, deals, runtime, {}, 'selected')
 
 
+def test_registered_evaluation_exposes_only_the_reserved_weighted_panel():
+    audit = dict(training_games=40000, mirror_holdout_games=9000, final_holdout_games=1000,
+                 training_schedule_games=50000, monitoring_replays=2000, frozen_measurements=[10, 25, 50],
+                 frozen_evaluation_games={'weighted': 1000, 'hartford': 2000},
+                 schedule_sha256=rl.SCHEDULE, distinct_seeds_including_secondary=49750)
+    rows = [{'index': i} for i in range(1000)]
+    result = rl.weighted_schedule_receipt(audit, rows)
+    assert result['frozen_evaluation_games'] == {'weighted': 1000}
+    assert result['training_schedule_games'] == 50000 and result['frozen_measurements'] == [10, 25, 50]
+    assert result['historical_schedule_sha256'] == audit['schedule_sha256']
+    assert 'distinct_seeds_including_secondary' not in result
+    assert rl.weighted_schedule_receipt(audit, rows[::-1])['weighted_deals_sha256'] != result['weighted_deals_sha256']
+    with pytest.raises(ValueError, match='reserved holdout'):
+        rl.weighted_schedule_receipt(audit, rows[:-1])
+
+
 def test_official_evaluator_binds_control_independently(tmp_path):
     repo = Path(__file__).resolve().parents[1]
     archive = next((p / 'outputs/hartford-experiment-e-20261127/release/training.tar.gz'
@@ -127,6 +143,7 @@ def test_control_endpoint_scores_only_games_with_outcomes(tmp_path, monkeypatch)
     assert report['overall']['natural'] == 999 and report['overall']['skipped'] == 1
     assert report['overall']['natural_score'] == 1. and report['overall']['draws'] == 0
     assert report['scheduled_protocol_score_including_adjudicated_draws'] == 1.
+    assert report['uncertainty'] == '95% percentile interval from 10,000 bootstrap samples of paired seed blocks'
     summary.update(skipped=0)
     with pytest.raises(ValueError, match='skipped-game totals'):
         rl.endpoint(tmp_path, 10, 'weighted', deals, game_admission=admit)

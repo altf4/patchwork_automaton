@@ -12,6 +12,53 @@ from unittest.mock import Mock, patch
 import pytest
 
 
+def test_weighted_only_resume_preserves_originals_and_rejects_unrelated_changes(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import evaluate_control_curriculum as duel
+    from run_control_curriculum_10x import pin_recipe
+
+    recipe = dict(weighted_panel_games=1000, deals_sha256=duel.DEALS_SHA256, seed=43)
+    original = dict(recipe, deals_sha256=duel.PREVIOUS_DEALS_SHA256, ten_deck_panel_games=2000)
+    recipe_path = tmp_path / 'protocol.json'
+    duel.pin(recipe_path, original)
+    with pytest.raises(ValueError, match='Resume data changed'):
+        pin_recipe(recipe_path, dict(recipe, seed=44))
+    original_bytes = recipe_path.read_bytes()
+    pin_recipe(recipe_path, recipe)
+    pin_recipe(recipe_path, recipe)
+    assert (tmp_path/'before-weighted-only/protocol.json').read_bytes() == original_bytes
+    assert duel.read(recipe_path) == recipe
+
+    root = tmp_path/'head-to-head'
+    protocol = dict(driver_sha256='new-driver', scoring_source_sha256='new-scorer',
+                    deal_sha256=duel.DEALS_SHA256, schedules={'weighted': 'weighted-schedule'}, opponent='Control')
+    old_protocol = dict(protocol, driver_sha256=duel.PREVIOUS_DRIVER_SHA256,
+                        scoring_source_sha256=duel.PREVIOUS_SCORER_SHA256, deal_sha256=duel.PREVIOUS_DEALS_SHA256,
+                        schedules={'weighted': 'weighted-schedule', 'ten-deck': 'retired-schedule'})
+    p = root/'protocol.json'
+    duel.pin(p, old_protocol)
+    old_protocol_hash = duel.sha(p)
+    with pytest.raises(ValueError, match='Resume data changed'):
+        duel.pin_evaluation_protocol(p, dict(protocol, schedules={'weighted': 'other-deals'}))
+    duel.pin_evaluation_protocol(p, protocol)
+    duel.pin_evaluation_protocol(p, protocol)
+    assert duel.sha(root/'before-weighted-only/protocol.json') == old_protocol_hash
+    assert set(duel.read(p)['schedules']) == set(duel.read(p)['deal_sha256']) == {'weighted'}
+
+    weighted = {'scheduled': 1000, 'score': .5}
+    for path, extra, previous_extra in ((root/'completion.json', {'protocol_sha256': duel.sha(p)},
+                                         {'protocol_sha256': old_protocol_hash}), (tmp_path/'completion.json', {}, {})):
+        result = dict(success=True, panels={'weighted': weighted}, **extra)
+        old = dict(success=True, panels={'weighted': weighted, 'ten-deck': {'scheduled': 2000}}, **previous_extra)
+        duel.pin(path, old)
+        with pytest.raises(ValueError, match='Resume data changed'):
+            duel.pin_completion(path, dict(result, panels={'weighted': {'scheduled': 250}}))
+        duel.pin_completion(path, result)
+        duel.pin_completion(path, result)
+        assert duel.read(path) == result
+        assert duel.read(path.parent/'before-weighted-only/completion.json') == old
+
+
 def test_paired_duel_can_resume_without_a_training_report(tmp_path):
     repo = Path(__file__).resolve().parents[1]
     archive = next((p / 'outputs/hartford-experiment-e-20261127/release/training.tar.gz'

@@ -1,4 +1,4 @@
-"""Score a saved curriculum checkpoint directly against the frozen Control on both paired panels."""
+"""Score a saved curriculum checkpoint against the frozen Control on its weighted paired deals."""
 import argparse
 import asyncio
 import fcntl
@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import sys
 
-from curriculum_d_coverage import MANIFEST, pin, read, sha
+from curriculum_d_coverage import MANIFEST, atomic, pin, read, seal, sha
 from run_curriculum_e_ppo import CONTROL, TRAINING_MANIFEST, direct_score
 
 
@@ -19,12 +19,14 @@ ENGINE_CHANGES = {
     'src/patchwork_automaton/replay/experiment_e_training.py': 'e50edd3914e147244ae52aec8f06627d128f3f3d481b2028b1cb35f12dbbca08',
     'src/patchwork_automaton/replay/runtime_227.py': 'dee5a9e3b774cf80b7ee26f92a453e97d711f8ca8b8eeba7096d844460a551a4',
 }
-PANELS = {'weighted': 'weighted', 'ten-deck': 'hartford'}
-# Hashes of the final Control-panel schedules with checkpoint bindings removed.
+# The registered weighted schedule with checkpoint bindings removed.
 DEALS_SHA256 = {
     'weighted': '629b9a0ed463c8f845b999c551a6a5447884c655d929573b0b4992653fc1b77c',
-    'ten-deck': '08a81f1e86300707efc41c57a64b121b1f8da74b7ed7518fd300484dec933a83',
 }
+# These identify existing two-panel G receipts during a weighted-only resume.
+PREVIOUS_DEALS_SHA256 = {**DEALS_SHA256, 'ten-deck': '08a81f1e86300707efc41c57a64b121b1f8da74b7ed7518fd300484dec933a83'}
+PREVIOUS_DRIVER_SHA256 = 'd786bde6df0abcc1dfc160f0b75c14fce09f252fd028f8bb9ecbf7bec6e9aa25'
+PREVIOUS_SCORER_SHA256 = '8170841b14d502cf98cb77eac5cc6c46606ee6a2313f3bd9a4954be180153a16'
 # These numbers distinguish two frozen inference replicas; neither checkpoint is updated.
 CANDIDATE_VERSION = 1
 CONTROL_VERSION = 0
@@ -44,6 +46,43 @@ def bind_deals(deals, candidate_sha):
     return [dict(row, partition='evaluation', behavior_version=CANDIDATE_VERSION,
                  opponent_version=CONTROL_VERSION, learner_checkpoint_sha256=candidate_sha,
                  opponent_checkpoint_sha256=CONTROL) for row in deals]
+
+
+def pin_amendment(path, current, matches_previous):
+    """Under the caller's stage lock, preserve the prior receipt before an authorized amendment."""
+    if path.is_file():
+        old = read(path)
+        if old != current and matches_previous(old):
+            seal(path.parent / 'before-weighted-only' / path.name, path.read_bytes())
+            atomic(path, (json.dumps(current, sort_keys=True, indent=2, allow_nan=False) + '\n').encode())
+            return
+    pin(path, current)
+
+
+def pin_evaluation_protocol(path, protocol):
+    def matches_previous(old):
+        schedules = old.get('schedules', {})
+        if set(schedules) != {'weighted', 'ten-deck'}:
+            return False
+        return old == dict(protocol, driver_sha256=PREVIOUS_DRIVER_SHA256, scoring_source_sha256=PREVIOUS_SCORER_SHA256,
+                           deal_sha256=PREVIOUS_DEALS_SHA256,
+                           schedules={**protocol['schedules'], 'ten-deck': schedules['ten-deck']})
+    pin_amendment(path, protocol, matches_previous)
+
+
+def pin_completion(path, result):
+    def matches_previous(old):
+        panels = old.get('panels', {})
+        if set(panels) != {'weighted', 'ten-deck'}:
+            return False
+        previous = dict(result, panels={**result['panels'], 'ten-deck': panels['ten-deck']})
+        if 'protocol_sha256' in result:
+            original = path.parent / 'before-weighted-only/protocol.json'
+            if not original.is_file():
+                return False
+            previous['protocol_sha256'] = sha(original)
+        return old == previous
+    pin_amendment(path, result, matches_previous)
 
 
 async def score_panel(directory, plan, pool, candidate, control, workers, temperature):
@@ -132,7 +171,7 @@ def evaluate(args):
     from patchwork_automaton.replay.experiment_d_training import configure_workers
     from patchwork_automaton.replay.experiment_e_training import paired_deals
     if trainer.PROJECT != engine or trainer.source_pins(outcome_only=True) != {**manifest['source'], **ENGINE_CHANGES}:
-        raise ValueError('Evaluation engine differs from the admitted source used for the paired panels')
+        raise ValueError('Evaluation engine differs from the admitted source used for paired play')
     runtime = args.runtime.resolve(strict=True)
     trainer.staged_environment(argparse.Namespace(intermediate_rewards='universal', playback='direct',
         rustmage_root=runtime, rustmage_library=runtime / 'librustmage.so',
@@ -141,19 +180,17 @@ def evaluate(args):
         raise ValueError('Direct runtime differs from the Control release')
     configure_workers(config)
 
-    plans = {}
-    for name, pool in PANELS.items():
-        deals = paired_deals(config, pool)
-        if digest_object(deals) != DEALS_SHA256[name]:
-            raise ValueError(f'{name} decks, deals, seats or starting players differ from the registered panel')
-        plans[name] = bind_deals(deals, args.checkpoint_sha256)
+    deals = paired_deals(config, 'weighted')
+    if digest_object(deals) != DEALS_SHA256['weighted']:
+        raise ValueError('Weighted decks, deals, seats or starting players differ from the registered panel')
+    plan = bind_deals(deals, args.checkpoint_sha256)
     protocol = dict(learner_checkpoint_sha256=args.checkpoint_sha256, opponent_name='Control',
                     opponent_checkpoint_sha256=CONTROL, policy_manifest_sha256=MANIFEST,
                     control_manifest_sha256=TRAINING_MANIFEST, source_changes=ENGINE_CHANGES,
                     driver_sha256=sha(__file__), scoring_source_sha256=sha(Path(__file__).with_name('run_curriculum_e_ppo.py')),
                     runtime=manifest['runtime'], sampled_temperature=config['policy_temperature'],
                     sampling_seed=config['seed'], family_catalog_sha256=config['family_deck_catalog_sha256'],
-                    deal_sha256=DEALS_SHA256, schedules={name: digest_object(rows) for name, rows in plans.items()})
+                    deal_sha256=DEALS_SHA256, schedules={'weighted': digest_object(plan)})
     if args.check_only:
         print(json.dumps(protocol, sort_keys=True), flush=True)
         return
@@ -161,20 +198,18 @@ def evaluate(args):
     output.mkdir(parents=True, exist_ok=True)
     with (output / 'evaluation.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        pin(output / 'protocol.json', protocol)
-        panels = {}
-        for name, pool in PANELS.items():
-            print(f'Evaluating {name} ({len(plans[name])} games)', flush=True)
-            summary = asyncio.run(score_panel(output / name, plans[name], pool, candidate, control,
-                                              args.workers, config['policy_temperature']))
-            panels[name] = dict(panel=name, learner_checkpoint_sha256=args.checkpoint_sha256,
-                                opponent_name='Control', opponent_checkpoint_sha256=CONTROL, **summary)
-            pin(output / name / 'summary.json', panels[name])
-            print(json.dumps(dict(panel=name, **summary['overall'])), flush=True)
+        pin_evaluation_protocol(output / 'protocol.json', protocol)
+        print(f'Evaluating weighted ({len(plan)} games)', flush=True)
+        summary = asyncio.run(score_panel(output / 'weighted', plan, 'weighted', candidate, control,
+                                          args.workers, config['policy_temperature']))
+        weighted = dict(panel='weighted', learner_checkpoint_sha256=args.checkpoint_sha256,
+                        opponent_name='Control', opponent_checkpoint_sha256=CONTROL, **summary)
+        pin(output / 'weighted/summary.json', weighted)
+        print(json.dumps(dict(panel='weighted', **summary['overall'])), flush=True)
         verify_model(candidate, args.checkpoint_sha256)
         verify_model(control, CONTROL)
-        pin(output / 'completion.json', dict(success=True, protocol_sha256=sha(output / 'protocol.json'),
-                                             panels=panels))
+        pin_completion(output / 'completion.json', dict(success=True, protocol_sha256=sha(output / 'protocol.json'),
+                                                        panels={'weighted': weighted}))
 
 
 if __name__ == '__main__':
@@ -186,5 +221,5 @@ if __name__ == '__main__':
     parser.add_argument('--runtime', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--workers', type=int, default=32)
-    parser.add_argument('--check-only', action='store_true', help='Verify both checkpoint identities, engine and schedules')
+    parser.add_argument('--check-only', action='store_true', help='Verify both checkpoint identities, engine and weighted schedule')
     evaluate(parser.parse_args())

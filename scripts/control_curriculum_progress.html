@@ -14,7 +14,7 @@
 <details><summary id="routineTitle">Progress by routine</summary><div class="scroll"><table><thead><tr><th scope="col">Routine</th><th scope="col">Training</th><th scope="col">Validation</th><th scope="col">Test</th></tr></thead><tbody id="routines"></tbody></table></div></details>
 <section><h2>Native packing</h2><p id="packStatus" class="subtle">Waiting for generation.</p><dl id="pack"></dl></section>
 <section><h2>Supervised training</h2><p id="trainStatus" class="subtle">Waiting for the packed dataset.</p><dl id="train"></dl><p class="subtle" id="checkpoint"></p></section>
-<section><h2>Head-to-head against Control</h2><div class="scroll"><table><thead><tr><th scope="col">Panel</th><th scope="col">Attempts</th><th scope="col">Wins</th><th scope="col">Losses</th><th scope="col">Draws</th><th scope="col">Skipped</th><th scope="col">Match score</th><th scope="col">Paired 95% interval</th></tr></thead><tbody id="panels"></tbody></table></div><p class="subtle">Wins, losses, draws and match scores use naturally finished games. Paired intervals appear when a panel finishes.</p></section>
+<section><h2>Head-to-head against Control</h2><p class="subtle">1,000 games across weighted deck families. Naturally finished games determine the match score. The paired interval appears when evaluation finishes.</p><div class="scroll"><table><thead><tr><th scope="col">Attempts</th><th scope="col">Wins</th><th scope="col">Losses</th><th scope="col">Draws</th><th scope="col">Skipped</th><th scope="col">Match score</th><th scope="col">Paired 95% interval</th></tr></thead><tbody id="evaluation"></tbody></table></div></section>
 <footer>Updates every 10 seconds while this page is open.</footer>
 </main>
 <script>
@@ -51,11 +51,9 @@ function render(s){
   ['Tactical validation · Control',t.baseline==null?null:pct(t.baseline)],['Tactical validation · trained',t.final==null?null:pct(t.final)]
  ]);
  const ck=byId('checkpoint');ck.replaceChildren();if(t.checkpoint){ck.append('Trained checkpoint · ');add('code',ck,t.checkpoint);}
- const panels=byId('panels');panels.replaceChildren();
- for(const [key,label] of [['weighted','Weighted deck families'],['ten-deck','10-deck panel']]){
-  const v=s.panels[key],tr=add('tr',panels),started=v.completed>0||v.final;
-  for(const value of [label,fmt(v.completed)+' / '+fmt(v.target),...['wins','losses','draws','skipped'].map(k=>started?fmt(v[k]):'—'),pct(v.score),v.ci?v.ci.map(pct).join('–'):'—'])add('td',tr,value);
- }
+ const evaluation=byId('evaluation');evaluation.replaceChildren();
+ const v=s.panels.weighted,tr=add('tr',evaluation),started=v.completed>0||v.final;
+ for(const value of [fmt(v.completed)+' / '+fmt(v.target),...['wins','losses','draws','skipped'].map(k=>started?fmt(v[k]):'—'),pct(v.score),v.ci?v.ci.map(pct).join('–'):'—'])add('td',tr,value);
 }
 let busy=false;
 async function refresh(){if(busy)return;busy=true;const notice=byId('notice');try{

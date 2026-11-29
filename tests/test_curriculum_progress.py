@@ -144,7 +144,7 @@ class ProgressTest(unittest.TestCase):
         self.assertIn('<h1>Experiment F</h1>', page)
         self.assertIn('<title>Experiment F</title>', page)
 
-    def test_hartford_evaluation_excluded_from_50k_and_scores_bound_to_opponent(self):
+    def test_weighted_comparison_excludes_archived_scores_counts_and_skips(self):
         self.activate_control()
         sub = 'universal-ppo/'
         self.write(sub + 'rl-protocol.json', dict(config={'rounds': 50}, training_games=40000,
@@ -161,26 +161,29 @@ class ProgressTest(unittest.TestCase):
                        combo_learner=dict(scheduled=96,natural=92,natural_score=.46)))
             self.write(sub + f'rl/frozen-opponent/round-{n:04d}/summary.json',
                        dict(round=n, opponent_checkpoint_sha256='frozen-e', overall=overall))
-        self.write(sub + 'rl/hartford-opponent/round-0050/results/game-000012.json', {})
+        self.write(sub + 'rl/hartford-opponent/round-0050/summary.json', dict(round=50, opponent_checkpoint_sha256='frozen-e',
+                   scheduled=2000, overall={'games':1995}, skipped=5, skip_reasons={'illegal_action':5}))
+        self.write(sub + 'rl/versus-control/hartford/round-0050.json', dict(round=50, pool='hartford',
+                   opponent_name='Control', opponent_sha256='frozen-e', overall=stats))
         s = self.get()
         self.assertEqual(s['stages'][-1]['completed'], 50000)
-        self.assertEqual(s['run']['phase_progress']['label'], '10-deck evaluation against Control')
-        self.assertEqual(s['run']['phase_progress']['completed'], 1)
-        self.assertEqual(s['run']['phase_progress']['total'], 2000)
+        self.assertEqual(s['run']['phase'], 'finalizing')
+        self.assertNotIn('supplemental', s['ppo']['skipped']['buckets'])
+        self.assertEqual(s['ppo']['skipped']['reasons'], {})
         self.assertEqual(s['ppo']['monitoring_games'], 2000)
         self.assertEqual([r['round'] for r in s['ppo']['evaluations']], [10,25,50])
+        self.assertEqual({r['pool'] for r in s['ppo']['evaluations']}, {'weighted'})
         self.assertEqual(s['ppo']['evaluations'][-1]['overall']['natural_score_ci95'], [.505,.535])
         self.assertEqual(s['ppo']['evaluations'][-1]['combo_learner']['natural'], 92)
-        summary_path = sub + 'rl/hartford-opponent/round-0050/summary.json'
-        self.write(summary_path, dict(round=50, opponent_checkpoint_sha256='archived-imitation', overall=overall))
-        self.write(sub + 'rl/versus-control/hartford/round-0050.json', dict(round=50, pool='hartford',
+        self.write(sub + 'rl/versus-control/weighted/round-0050.json', dict(round=50, pool='weighted',
                    opponent_name='Control', opponent_sha256='archived-imitation', overall=stats))
-        self.assertEqual(len(self.get()['ppo']['evaluations']), 3)
+        self.assertEqual([r['round'] for r in self.get()['ppo']['evaluations']], [10,25])
         self.write(sub + 'rl-completion.json', dict(success=True, completed_rounds=50, secondary_hartford_games=2000))
         self.write(sub + 'rl-progress.json', dict(phase='complete'))
         done = self.get()
         self.assertEqual(done['run']['status'], 'completed')
-        self.assertEqual(done['ppo']['hartford_games'], 2000)
+        self.assertNotIn('hartford_games', done['ppo'])
+        self.assertNotIn('hartford_games_total', done['ppo'])
 
     def test_skip_counts_survive_round_commit_without_counting_receipts_twice(self):
         self.activate_control()

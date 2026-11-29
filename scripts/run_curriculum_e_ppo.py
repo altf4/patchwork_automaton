@@ -87,6 +87,19 @@ def check_recipe(config, original, schedule, runtime, original_runtime, selected
         raise ValueError(f'Universal training configuration, runtime or deal schedule differs: {sorted(changed)}')
 
 
+def weighted_schedule_receipt(audit, weighted_deals):
+    """Describe this run's games after the original Control schedule has been verified."""
+    games = audit['frozen_evaluation_games']['weighted']
+    if len(weighted_deals) != games or games != audit['final_holdout_games']:
+        raise ValueError('Weighted evaluation size differs from the reserved holdout')
+    encoded = json.dumps(weighted_deals, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+    counts = {key: audit[key] for key in ('training_games', 'mirror_holdout_games', 'final_holdout_games',
+                                          'training_schedule_games', 'monitoring_replays', 'frozen_measurements')}
+    return dict(**counts, frozen_evaluation_games={'weighted': games},
+                historical_schedule_sha256=audit['schedule_sha256'],
+                weighted_deals_sha256=hashlib.sha256(encoded).hexdigest())
+
+
 def committed(run, number, parent_sha):
     if not (run / 'report.json').is_file():
         return False
@@ -185,7 +198,9 @@ def endpoint(run, number, pool, deals, *, game_admission=None):
                 overall=direct_score(games,pool), combo_learner=direct_score(
                     [r for r in games if r['learner_deck'].startswith('Combo /')], pool),
                 scheduled_protocol_score_including_adjudicated_draws=score,
-                uncertainty='10,000 seed-block bootstrap samples, stratified by ordered deck pair for Hartford')
+                uncertainty=('95% percentile interval from 10,000 bootstrap samples of paired seed blocks'
+                             if pool == 'weighted' else
+                             '95% percentile interval from 10,000 seed-block bootstrap samples stratified by ordered deck pair'))
 
 
 def run(args):
@@ -253,13 +268,15 @@ def run(args):
             cfg = json.loads(json.dumps(configuration(opts, {}), allow_nan=False))
             deals, runtime_receipt = e.audit(cfg), trainer.runtime_receipt(cfg)
             check_recipe(cfg,orig['config'],deals,runtime_receipt,orig['runtime'],args.parent_sha256)
+            weighted_deals = e.paired_deals(cfg, 'weighted')
+            schedule = weighted_schedule_receipt(deals, weighted_deals)
             evaluator = work / 'evaluate_control.py'
             fixed_evaluator(engine if fresh_recipe else original, evaluator, frozen, args.parent_sha256,
                             source_sha=expected[EVALUATOR_PATH] if fresh_recipe else EVALUATOR)
             recipe_metadata = dict(game_skip_policy='per-game-v1', changed_source=expected) if fresh_recipe else {}
             provenance = dict(experiment='Experiment F', parent=str(selected),parent_sha256=args.parent_sha256,opponent_name='Control',
                               frozen_opponent=str(frozen),frozen_opponent_sha256=CONTROL,policy_manifest_sha256=MANIFEST)
-            pin(work/'rl-protocol.json',dict(**provenance,**deals,config=cfg,runtime=runtime_receipt,
+            pin(work/'rl-protocol.json',dict(**provenance,**schedule,config=cfg,runtime=runtime_receipt,
                 gate=str(gate),gate_sha256=sha(gate),historical_manifest_sha256=TRAINING_MANIFEST,
                 original_evaluator_sha256=EVALUATOR,evaluator_sha256=sha(evaluator),source_project=str(original),
                 patched_source_sha256=PATCHED_ADMISSION,parent_patch_sha256=PARENT_PATCH,
@@ -285,20 +302,19 @@ def run(args):
                     execute(cmd,gpu=True)
                     if not committed(training,number,args.parent_sha256):
                         raise RuntimeError(f'PPO did not publish checkpoint {number}')
-                if number in deals['frozen_measurements']:
-                    for pool in (('weighted','hartford') if number==50 else ('weighted',)):
-                        phase = 'frozen_evaluation' if pool=='weighted' else 'hartford_evaluation'
-                        status(phase,round=number,pool=pool)
-                        execute([sys.executable,'-u',evaluator,'--run',training,'--round',str(number),
-                                 '--rustmage-root',runtime,'--workers',str(cfg['workers']),'--pool',pool],gpu=False)
-                        result = endpoint(training, number, pool, e.paired_deals(cfg,pool),
-                                          game_admission=trainer.admit_game_row if expected else None)
-                        pin(training/'versus-control'/pool/f'round-{number:04}.json',result)
+                if number in schedule['frozen_measurements']:
+                    phase = 'frozen_evaluation'
+                    status(phase, round=number, pool='weighted')
+                    execute([sys.executable, '-u', evaluator, '--run', training, '--round', str(number),
+                             '--rustmage-root', runtime, '--workers', str(cfg['workers']), '--pool', 'weighted'], gpu=False)
+                    result = endpoint(training, number, 'weighted', weighted_deals,
+                                      game_admission=trainer.admit_game_row if expected else None)
+                    pin(training/'versus-control/weighted'/f'round-{number:04}.json', result)
             pin(work/'rl-completion.json',dict(**provenance,success=True,completed_rounds=50,
                 scheduled_unique_games=50000,scheduled_training_games=40000,mirror_holdouts=9000,
-                reserved_games=1000,monitoring_replays=2000,secondary_hartford_games=2000,
+                reserved_games=1000,monitoring_replays=2000,
                 endpoint=read(training/'completion.json')['endpoint'],versus_control={
-                    pool:read(training/'versus-control'/pool/'round-0050.json') for pool in ('weighted','hartford')}))
+                    'weighted':read(training/'versus-control/weighted/round-0050.json')}))
             status('complete')
         except Exception as exc:
             status('failed',stage=phase,error=str(exc))

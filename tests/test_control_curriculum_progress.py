@@ -64,17 +64,19 @@ def test_live_evaluation_validates_identities_and_counts_learner_outcomes(tmp_pa
         monitor.panel(d, 'b'*64, 1000)
 
 
-def test_published_panels_have_paired_intervals_and_require_real_completion(tmp_path):
+def test_only_weighted_results_are_read_and_required_for_completion(tmp_path):
     candidate = 'b'*64
     winner = dict(model_sha256=candidate,update=10000,tactical={'family_macro':.55})
     write(tmp_path/'supervised/selection.json', dict(status='selected',winner=winner,baseline={'tactical':{'family_macro':.4}}))
     write(tmp_path/'supervised/protocol.json',dict(tactical_presentations=1106690,distinct_training_parents=380000))
-    for panel, n in [('weighted',1000),('ten-deck',2000)]:
-        summary = dict(learner_checkpoint_sha256=candidate,opponent_checkpoint_sha256=monitor.CONTROL,opponent_name='Control',
-                       overall=dict(scheduled=n,wins=n-5,losses=2,draws=2,skipped=1,natural_score=.997,natural_score_ci95=[.99,1.]))
-        write(tmp_path/'head-to-head'/panel/'summary.json',summary)
+    summary = dict(learner_checkpoint_sha256=candidate,opponent_checkpoint_sha256=monitor.CONTROL,opponent_name='Control',
+                   overall=dict(scheduled=1000,wins=995,losses=2,draws=2,skipped=1,natural_score=.997,natural_score_ci95=[.99,1.]))
+    write(tmp_path/'head-to-head/weighted/summary.json',summary)
     snap = monitor.snapshot(tmp_path)
     assert snap['stage']=='evaluating' and snap['training']['completed_presentations']==1106690
+    assert list(snap['panels'])==['weighted']
     assert snap['panels']['weighted']['ci']==[.99,1.]
     write(tmp_path/'completion.json',dict(success=True))
     assert monitor.snapshot(tmp_path)['status']=='complete'
+    write(tmp_path/'head-to-head/ten-deck/summary.json', dict(opponent_name='Archived'))
+    assert monitor.snapshot(tmp_path)['panels']==snap['panels']
