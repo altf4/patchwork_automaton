@@ -1,46 +1,20 @@
 """Detect sacrifices and recipient choices with a strictly better legal option."""
-import re
+from .blunder_catalogue import object_definition, token_identity
+from .blunder_rules import _field_payoff, item_program
 
-from .blunder_rules import _field_payoff, _ordinary, _text
 
-
-# Exact fixed token factories in the pinned Direct catalogue. The displayed
-# name alone cannot exclude a different token with a triggered ability.
-_PLAIN_TOKENS = {
-    '@token/59b66240bb98286822bcf47d',  # Gnome
-    '@token/e58ebd913e8be25509b853b8',  # Goblin
-    '@token/c48e9e904360e4cee1deeed8',  # Kithkin
-    '@token/626a64b3de0602628359e30d',  # 2/2 Soldier
-    '@token/dba7f52527d069d0ccdbfd5e',  # 1/1 Soldier
-    '@token/7f8a13153fafb109da3a6381',  # Rabbit
-    '@token/9d394e273e43bb7fbeedf65d',  # Glimmer
-    '@token/trk-illusion-artifact',
-    '@token/trk-borg',
-    '@token/dsk-beast-company-white',
-}
 _TOKEN_STATE = ('name', 'card', 'owner', 'controller', 'kinds', 'colors', 'keywords',
                 'abilities', 'token', 'tapped', 'summoning_sick', 'entered_this_turn',
                 'granted_subtypes', 'used_abilities', 'exhausted_abilities')
-_EDICTS = {
-    'Break Under Pressure', 'Consumed by Greed', 'Cornered by Black Mages',
-    'Deadly Brew', 'Extract a Confession', 'Grave Pact', 'Social Snub', 'Tribute to Hunger',
-}
-_STAT_EQUIPMENT = re.compile(
-    r'equipped creature gets \+([0-9]+)/\+([0-9]+)\.\nequip \{([1-9][0-9]*)\}'
-)
-_DRAW_PAYOFF = re.compile(
-    r'\b(?:draws?|drew|drawn|gain(?:s|ed)? life|hand size|cards? in (?:their|your) hand|library)\b'
-)
 _CHOICE_HAZARDS = ('temporary_controls', 'retarget', 'replacement_choice', 'delayed_sacrifices',
                    'delayed_returns', 'death_exile_replacements')
-_BENEFITS = {
-    'Combat Tutorial': ('draw', 2),
-    'Homesickness': ('draw', 2),
-    'Mind Spiral': ('draw', 3),
-    'Restorative Technique': ('life', 2),
-    "Sazacap's Brew": ('draw', 2),
-    'Unstable Experiment': ('draw', 1),
-}
+
+
+def _plain_token(obj):
+    if not token_identity(obj) or (obj.get('abilities') or {}).get('grants'):
+        return False
+    native = object_definition(obj)
+    return bool(native and native.get('is_simple_creature'))
 
 
 def _ref(ref):
@@ -60,15 +34,9 @@ def _field(raw):
 def _safe_board(raw, field, seat, benefit=False):
     if any(raw.get(key) for key in _CHOICE_HAZARDS):
         return False
+    events = {'library', 'target'} if benefit else {'death'}
     for obj in field:
-        if (obj.get('token') or {}).get('factory_identity') in _PLAIN_TOKENS:
-            if not (obj.get('abilities') or {}).get('grants'):
-                continue
-            return False
-        if _field_payoff(obj, {'library', 'target'} if benefit else {'death'}, seat):
-            return False
-        text = _text(obj.get('name')) or ''
-        if benefit and _DRAW_PAYOFF.search(text):
+        if not _plain_token(obj) and _field_payoff(obj, events, seat):
             return False
     return True
 
@@ -81,10 +49,15 @@ def _equipment(field, obj):
             continue
         if gear['controller'] != obj['controller']:
             return None
-        stat = _STAT_EQUIPMENT.fullmatch(_text(gear.get('name')) or '')
-        if not stat:
+        native = object_definition(gear) or {}
+        equipment = native.get('equipment')
+        if (not equipment or equipment.get('keywords') or native.get('triggered')
+                or native.get('has_static_modifiers') or native.get('replacements')):
             return None
-        result.append(tuple(map(int, stat.groups()[:2])))
+        power, toughness = equipment.get('power'), equipment.get('toughness')
+        if type(power) is not int or type(toughness) is not int or min(power, toughness) < 0:
+            return None
+        result.append((power, toughness))
     return result
 
 
@@ -109,6 +82,14 @@ def _better_to_keep(field, chosen, alternate):
             and chosen['toughness'] - alternate['toughness'] == toughness)
 
 
+def _edict(item):
+    program = item_program(item) or ()
+    prompts = [step for step in program if step['op'] == 'ChooseObjects']
+    return (len(prompts) == 1 and prompts[0].get('kind') == 'Sacrifice'
+            and prompts[0].get('players') in ('Each', 'Targeted', 'Opponent')
+            and prompts[0].get('amount') == 1 and prompts[0].get('optional_skip') is None)
+
+
 def _sacrifice(raw, action, seat):
     choice = raw.get('effect_choice') or {}
     item = raw.get('resolving') or {}
@@ -116,7 +97,7 @@ def _sacrifice(raw, action, seat):
     if (raw.get('decision') != 'effect_choice' or choice.get('kind') != 'Sacrifice'
             or choice.get('optional') is not False or choice.get('amount') != 1
             or raw.get('stack') or raw.get('blocks') or raw.get('attack_declarations')
-            or source not in _EDICTS):
+            or not _edict(item)):
         return None
     chosen_ref = _ref(action.get('object'))
     if chosen_ref is None:
@@ -124,7 +105,7 @@ def _sacrifice(raw, action, seat):
     field = _field(raw)
     tokens = {_ref(obj['reference']): obj for obj in field if obj.get('controller') == seat
               and obj.get('owner') == seat and obj['kinds'] & 1
-              and (obj.get('token') or {}).get('factory_identity') in _PLAIN_TOKENS}
+              and _plain_token(obj)}
     chosen = tokens.get(chosen_ref)
     if (chosen is None or (chosen.get('abilities') or {}).get('grants')
             or not _safe_board(raw, field, seat)):
@@ -141,16 +122,31 @@ def _sacrifice(raw, action, seat):
 
 
 def _benefit(item):
-    name = _source(item)
     if item.get('is_copy') or item.get('borrowed_slot') is not None:
         return None
-    if _ordinary(item, item.get('controller')):
-        if name == 'Mathemagics' and type(item.get('x')) is int and 0 <= item['x'] <= 8:
-            return 'draw', 2 ** item['x']
-        return _BENEFITS.get(name)
-    if name == 'Super-Skrull' and item.get('kind') == {'ActivatedAbility': {'ability': 3}}:
-        return 'draw', 4
-    return None
+    program = item_program(item) or ()
+    recipient_ops = []
+    for step in program:
+        if step['op'] == 'SelectGroup':
+            if step['group'] != 0:
+                break
+            continue
+        recipient_ops.append(step)
+    results = []
+    for step in recipient_ops:
+        op = step['op']
+        if op in ('IfGift', 'GiveGift', 'SearchTargetPlayer'):
+            continue
+        if step.get('players') != 'Targeted':
+            return None
+        amount = step.get('amount')
+        if op == 'DrawPowerOfTwoChosenX' and type(item.get('x')) is int and 0 <= item['x'] <= 8:
+            results.append(('draw', 2 ** item['x']))
+        elif op in ('Draw', 'GainLife') and type(amount) is int and amount > 0:
+            results.append(('draw' if op == 'Draw' else 'life', amount))
+        else:
+            return None
+    return results[0] if len(results) == 1 else None
 
 
 def _target(seat):

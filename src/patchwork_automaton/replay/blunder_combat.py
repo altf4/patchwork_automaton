@@ -1,9 +1,9 @@
 """Witness avoidable losses and gratuitous creature deaths in native combat."""
 
 from dataclasses import dataclass
-import re
 
-from .blunder_rules import _text
+from .blunder_catalogue import object_definition, spell_definition
+from .blunder_rules import _field_payoff, _harmful_body
 
 
 _PASS = {'kind': 'Pass'}
@@ -14,8 +14,6 @@ _ADMITTED = ('FinishAttackers', 'Block', 'FinishBlockers', 'AssignDamage', 'Pass
 _FIELD_RESOURCES = ('reference', 'controller', 'kinds', 'power', 'toughness', 'counters', 'keywords', 'attached_to', 'tapped')
 _PLAYER_RESOURCES = ('hand_count', 'library_count', 'poison_counters', 'other_counters', 'mana',
                      'combat_red_mana', 'life_gained_this_turn', 'nonland_permanents_entered_this_turn')
-_FOLLOWUP = re.compile(r'\b(?:damage|fight|died?|graveyard|descend|delirium|morbid|threshold|sacrifice|raid)\b')
-_GRAVEYARD_PAYOFF = re.compile(r'\b(?:from your graveyard|flashback|escape|unearth|disturb|embalm|eternalize)\b')
 _RISK = ('resolving', 'waiting_triggers', 'retarget', 'additional_combats', 'damage_doublers',
          'player_damage_shields', 'temporary_controls', 'death_exile_replacements',
          'delayed_returns', 'delayed_sacrifices', 'replacement_choice', 'zone_replacement_choice')
@@ -99,8 +97,20 @@ def _eligible_followup(raw, seat, excluded):
             continue
         if obj['zone'] not in ('Battlefield', 'Hand', 'Graveyard'):
             continue
-        text = _text(obj.get('name'))
-        if text is None or (_GRAVEYARD_PAYOFF if obj['zone'] == 'Graveyard' else _FOLLOWUP).search(text):
+        definition = object_definition(obj)
+        if definition is None:
+            return True
+        if obj['zone'] == 'Graveyard' and (
+            definition.get('alternate_permissions') or definition.get('activated')
+            or _field_payoff(obj, {'damage', 'death'}, seat)
+        ):
+            return True
+        if obj['zone'] == 'Hand' and (
+            spell_definition(obj.get('card') or obj.get('name')) or definition.get('triggered')
+            or definition.get('statics') or definition.get('has_static_modifiers')
+        ):
+            return True
+        if obj['zone'] == 'Battlefield' and _field_payoff(obj, {'damage', 'death'}, seat):
             return True
     return False
 
@@ -211,8 +221,7 @@ class CombatBlunders:
         # visible own cards could reward dying or creating marked damage.
         if _eligible_followup(raw, raw['actor'], victim['id']):
             return None
-        text = _text(victim.get('name'))
-        if text is None or _FOLLOWUP.search(text):
+        if _field_payoff(victim, {'damage', 'death'}, raw['actor']) or _harmful_body(victim):
             return None
         verified = [(alt, result) for alt in alternatives[:3]
                     if (result := _branch(game, raw, alt)) is not None]

@@ -1,35 +1,12 @@
 """Witness duplicate removal and voluntarily invalidated friendly spells."""
 
 from functools import lru_cache
-import re
 
 from .blunder_answers import HEXPROOF, INDESTRUCTIBLE, _ref
-from .blunder_rules import CREATURE, LAND, _catalogue, _field_payoff, _ordinary, _source_rule, _text
+from .blunder_catalogue import definition, spell_definition
+from .blunder_rules import CREATURE, LAND, _field_payoff, _ordinary, pure_effect
 
 
-_BOUNCE = re.compile(
-    r"return target (?:creature(?: or vehicle)?|nonland permanent|permanent) "
-    r"to its owner's hand\.(?: harmonize (?:\{[0-9wubrg]+\})+)?"
-)
-_CANTRIP = re.compile(
-    r"target creature(?: you control)? (?:gets \+[0-9]+/\+[0-9]+(?: and gains [a-z ]+)? "
-    r"until end of turn|gains [a-z ]+ until end of turn|can't be blocked this turn)\."
-    r" (?:draw a card|create a (?:treasure|clue) token)\."
-)
-_SACRIFICE_BENEFIT = re.compile(
-    r"target creature(?: you control)? gets \+\d+/\+0(?: and gains haste)? until end of turn\. "
-    r"when (?:that creature dies|it dies under your control) this turn, "
-    r"(?:you draw a card|draw two cards|create a [^.]+ token)\."
-)
-_SACRIFICE_OUTLET = re.compile(
-    r"(?:(?:\{[0-9wubrg]+\})+, )?sacrifice (?:another |a )creature(?: or artifact)?: "
-    r"(?:draw a card|surveil 1|put a \+1/\+1 counter on [^.]+)\."
-)
-_DIRECT_REMOVAL = re.compile(
-    r"(?:destroy|exile) target (?:creature(?: or (?:artifact|enchantment|planeswalker|vehicle))?|"
-    r"(?:artifact|enchantment|planeswalker|vehicle) or creature|nonland permanent|permanent)"
-    r"(?: an opponent controls)?\.(?: it can't be regenerated\.)?"
-)
 _CHANGES = (
     'retarget', 'replacement_choice', 'zone_replacement_choice', 'temporary_controls',
     'delayed_returns', 'delayed_sacrifices', 'death_exile_replacements', 'spell_copies',
@@ -37,15 +14,63 @@ _CHANGES = (
 )
 # Schema 227 keyword bits for general, typed and color-specific protection.
 _PROTECTION = (1 << 27) | (1 << 28) | (31 << 32) | (1 << 38) | (1 << 46) | (1 << 47)
+_SAFE_GRANT = 1 | 2 | 4 | 8 | 32 | 64 | 128 | 256 | 512 | 1024 | 4096 | 8192 | 16384 | 32768
+
+
+def _single_target_branch(name):
+    recipe = spell_definition(name) or {}
+    if recipe.get('has_additional_cost') or recipe.get('has_gift'):
+        return None
+    branch = recipe.get('plain')
+    if branch is None:
+        return None
+    groups = branch['target_groups']
+    if (len(groups) == 1 and groups[0]['minimum'] == groups[0]['maximum'] == 1
+            and groups[0]['zones'] in (['battlefield'], ['any'])):
+        return branch
+    return None
+
+
+def _boost(instruction):
+    if instruction.get('subject') != 'Targets':
+        return False
+    if instruction['op'] == 'Grow':
+        return instruction['power'] >= 0 and instruction['toughness'] >= 0
+    return (instruction['op'] == 'GrantKeywords' and bool(instruction['keywords'])
+            and not instruction['keywords'] & ~_SAFE_GRANT)
+
+
+def _immediate_benefit(instruction):
+    if instruction['op'] == 'Draw':
+        return instruction.get('players') == 'Controller' and instruction.get('amount') == 1
+    if instruction['op'] == 'CreateTokens' and instruction.get('amount') == 1:
+        token = definition(instruction.get('token')) or {}
+        return bool({'Clue', 'Treasure'}.intersection(token.get('subtypes', ())))
+    return False
+
+
+def _death_benefit(name, instruction):
+    if instruction['op'] != 'DelayTargetEvent' or instruction.get('event') != 'DiesOnce':
+        return False
+    rules = definition(name) or {}
+    trigger = next((t for t in rules.get('triggered', ()) if t['slot'] == instruction.get('ability')), None)
+    if not trigger or trigger['target_groups'] or len(trigger['program']) != 1:
+        return False
+    benefit, = trigger['program']
+    return _immediate_benefit(benefit) or (benefit['op'] == 'CreateTokens' and benefit.get('amount', 0) > 0)
 
 
 @lru_cache(maxsize=None)
 def _forms(name):
-    card = _catalogue().get(name)
-    if not card or not {'Instant', 'Sorcery'}.intersection(card.type_line.split(' — ')[0].split()):
+    branch = _single_target_branch(name)
+    if branch is None:
         return False, False, False
-    text = ' '.join((_text(name) or '').split())
-    return bool(_BOUNCE.fullmatch(text)), bool(_CANTRIP.fullmatch(text)), bool(_SACRIFICE_BENEFIT.fullmatch(text))
+    program = branch['program']
+    if len(program) == 1 and program[0]['op'] == 'ReturnToHand':
+        return True, False, False
+    if len(program) >= 2 and all(_boost(step) for step in program[:-1]):
+        return False, _immediate_benefit(program[-1]), _death_benefit(name, program[-1])
+    return False, False, False
 
 
 def supported_stack_cast(item):
@@ -80,20 +105,34 @@ def _creature(raw, ref):
 
 
 def _removal_zone(name, obj):
-    rule = _source_rule(name)
-    if not rule or rule[0] not in ('remove', 'burn', 'shrink') or obj.get('keywords', 0) & HEXPROOF:
+    effect = pure_effect(name)
+    branch = _single_target_branch(name)
+    if not effect or not branch or obj.get('keywords', 0) & HEXPROOF:
         return None
-    if rule[0] == 'remove':
-        text = ' '.join((_text(name) or '').split())
-        if (not _DIRECT_REMOVAL.fullmatch(text)
-                or ('nonland permanent' in text and obj['kinds'] & LAND)):
+    op = effect['op']
+    selector = branch['target_groups'][0].get('selector') or {}
+    if selector.get('kind') == 'Object':
+        if (selector['zone'] != 'battlefield' or selector['other'] or selector['tapped']
+                or selector['min_mana'] != 0 or selector['max_mana'] != 2**32 - 1
+                or (selector['kinds'] and not obj['kinds'] & selector['kinds'])
+                or (selector['nonland'] and obj['kinds'] & LAND)):
             return None
-        if text.startswith('exile target '):
-            return 'Exile'
+    elif selector.get('kind') not in ('Creature', 'Any', 'CreatureOrVehicle'):
+        return None
+    if op == 'Exile':
+        return 'Exile'
     if obj.get('keywords', 0) & INDESTRUCTIBLE:
         return None
     toughness, damage = obj.get('toughness', 0), obj.get('damage', 0)
-    if rule[0] == 'remove' or (rule[0] in ('burn', 'shrink') and 0 < toughness <= damage + rule[1][-1]):
+    counters = (obj.get('counters') or {}).get('named') or ()
+    if any(kind == 'Shield' and count > 0 for kind, count in counters):
+        return None
+    reduction = 0
+    if op == 'Damage':
+        reduction = effect['amount']
+    elif op == 'Grow' and effect.get('subject') == 'Targets' and effect['power'] <= 0:
+        reduction = -effect['toughness']
+    if op == 'Destroy' or (reduction > 0 and 0 < toughness <= damage + reduction):
         return 'Graveyard'
     return None
 
@@ -123,19 +162,34 @@ def _original(raw, seat):
     if first.get('controller') != seat or not _ordinary(first, seat):
         return None
     ref = _bound(first)
-    if ref is None or not (_source_rule(_name(first)) or any(_forms(_name(first)))):
+    if ref is None:
         return None
     obj = _creature(raw, ref)
     if (not obj or obj.get('owner') != obj.get('controller')
+            or not (_removal_zone(_name(first), obj) or any(_forms(_name(first))))
             or obj.get('keywords', 0) & _PROTECTION or not _quiet(raw, seat)):
         return None
     return first, ref, obj
 
 
 @lru_cache(maxsize=None)
-def _outlet(name):
-    abilities = [line for line in (_text(name) or '').splitlines() if ': ' in line]
-    return len(abilities) == 1 and _SACRIFICE_OUTLET.fullmatch(abilities[0]) is not None
+def _outlet(name, slot):
+    rules = definition(name) or {}
+    ability = next((a for a in rules.get('activated', ()) if a['slot'] == slot), None)
+    if not ability or ability['origin'] != 'Battlefield' or ability['guard'] != 'Always':
+        return False
+    cost = ability['cost']
+    additional = cost.get('additional') or {}
+    if (additional.get('kind') != 'Sacrifice' or not additional.get('kinds', 0) & CREATURE
+            or any(cost.get(key) for key in ('tap', 'sacrifice', 'exile_self', 'discard', 'life', 'remove', 'loyalty'))):
+        return False
+    program = ability['program']
+    if len(program) != 1:
+        return False
+    effect, = program
+    return (effect['op'] == 'Surveil' and effect.get('amount') == 1
+            or effect['op'] == 'Draw' and effect.get('players') == 'Controller' and effect.get('amount') == 1
+            or effect['op'] == 'PutCounters' and effect.get('kind') == 'PlusOne' and effect.get('amount') == 1)
 
 
 class StackBlunders:
@@ -216,8 +270,8 @@ class StackBlunders:
         if (self.activation is None or self.activation['ref'] != origin_ref
                 or origin.get('controller') != seat or origin.get('is_copy')
                 or origin.get('borrowed_slot') is not None
-                or origin.get('kind') != {'ActivatedAbility': {'ability': 0}}
-                or not _outlet(_name(origin))):
+                or origin.get('kind') != {'ActivatedAbility': {'ability': self.activation['slot']}}
+                or not _outlet(_name(origin), self.activation['slot'])):
             return
         original = _original(raw, seat)
         if original is None:
@@ -260,10 +314,13 @@ class StackBlunders:
                     first, ref, obj = original
                     self.announcement = dict(seq=seq, first=first['id'], ref=ref, owner=obj['owner'],
                                              first_zone=_removal_zone(_name(first), obj))
-            elif action.get('kind') == 'AnnounceActivate' and action.get('ability') == 0:
+            elif action.get('kind') == 'AnnounceActivate' and type(action.get('ability')) is int:
+                slot = action['ability']
                 ref = next((_ref(obj.get('reference')) for obj in raw['objects'] if obj['id'] == action['card']
-                            and obj.get('zone') == 'Battlefield' and _outlet(obj.get('name'))), None)
-                self.activation = dict(ref=ref, seq=seq) if ref else None
+                            and obj.get('zone') == 'Battlefield' and not obj.get('abilities')
+                            and not obj.get('copy_recipe') and not obj.get('temporary_copy')
+                            and _outlet(obj.get('card') or obj.get('name'), slot)), None)
+                self.activation = dict(ref=ref, seq=seq, slot=slot) if ref else None
         if self.activation and len(raw['stack']) == 1:
             for action in actions:
                 if action.get('kind') in ('Sacrifice', 'ChooseAdditionalCost'):

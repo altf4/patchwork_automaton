@@ -1,8 +1,9 @@
 """Public evidence that a pure destroy or counter spell cannot help at commitment."""
 from collections.abc import Mapping
-from functools import lru_cache
 
-from .blunder_rules import _catalogue, _field_payoff, _ordinary, _source_rule, _text
+from .blunder_catalogue import object_definition, spell_definition
+from .blunder_effects import _selected
+from .blunder_rules import _field_payoff, _ordinary, pure_effect, source_definition
 
 
 # RustMage observation schema 227, Keywords in crates/engine/src/cards.rs.
@@ -16,14 +17,13 @@ def _ref(ref):
     return None
 
 
-@lru_cache(maxsize=None)
 def _answer_kind(name):
-    rule = _source_rule(name)
-    if rule and rule[0] == 'counter':
-        return 'counter'
-    if rule and rule[0] == 'remove' and _text(name).startswith('destroy target '):
-        return 'destroy'
-    return None
+    # Payments which change public objects can provide their own payoff even
+    # when the resolution itself is ineffective.
+    if (spell_definition(name) or {}).get('payment_side_effects'):
+        return None
+    effect = pure_effect(name) or {}
+    return {'Counter': 'counter', 'Destroy': 'destroy'}.get(effect.get('op'))
 
 
 def _field(raw):
@@ -39,29 +39,20 @@ def _no_payoff(raw, field, seat):
 def _uncounterable(raw, spell, field):
     if spell['id'] in (raw.get('uncounterable_spell_ids') or ()):
         return True  # For example, Cavern of Souls actually paid for this spell.
-    source = spell.get('source') or {}
     if spell.get('is_copy') or (spell.get('cast') or {}).get('face', 'Normal') != 'Normal':
         return False
-    name = source.get('card')
-    text = _text(name)
-    if text is not None and "this spell can't be countered." in (line.strip() for line in text.splitlines()):
+    spell_rules = source_definition(spell) or {}
+    if spell_rules.get('cannot_be_countered'):
         return True
-    card = _catalogue().get(name)
-    types = set(card.type_line.split(' — ')[0].split()) if card is not None and card.layout == 'normal' else set()
     for obj in field:
-        # Native abilities=None means all printed abilities available. A suppressed
-        # source or a source whose rules identity differs from its name abstains.
-        if ((obj.get('abilities') or {}).get('printed', True) is not True
-                or obj.get('name') != obj.get('card') or obj.get('copy_recipe') or obj.get('temporary_copy')):
+        if (obj.get('abilities') is not None or obj.get('copy_recipe') or obj.get('temporary_copy')
+                or obj.get('face')):
             continue
-        lines = set((_text(obj.get('card')) or '').splitlines())
-        if "spells and abilities can't be countered." in lines:
+        rules = object_definition(obj) or {}
+        if 'StackItemsCannotBeCountered' in rules.get('statics', ()):
             return True
-        if obj.get('controller') != spell['controller']:
-            continue
-        if ("spells you control can't be countered." in lines
-                or ('Creature' in types and "creature spells you control can't be countered." in lines)
-                or (types & {'Instant', 'Sorcery'} and "instant and sorcery spells you control can't be countered." in lines)):
+        if (obj.get('controller') == spell['controller']
+                and rules.get('uncounterable_kinds', 0) & spell_rules.get('kinds', 0)):
             return True
     return False
 
@@ -83,10 +74,13 @@ def _dead_target(raw, spell, bound, by_id):
     obj = by_id.get(ref[0])
     if obj is not None and _ref(obj.get('reference')) is not None and _ref(obj['reference']) != ref:
         return True  # Same physical card, different object after a zone change.
-    # If a card is now hidden, absence alone is insufficient for an unknown
-    # target domain. Only the following pure spells necessarily meant a permanent.
-    kind = _source_rule((spell.get('source') or {}).get('card'))
-    battlefield_target = kind is not None and kind[0] in ('remove', 'pump', 'burn', 'shrink')
+    # A hidden card proves target loss only when the original compiled target
+    # group could bind it exclusively as a battlefield permanent.
+    _, branch = _selected(spell)
+    groups = (branch or {}).get('target_groups', ())
+    group = bound.get('group', 0)
+    zones = set(groups[group]['zones']) if type(group) is int and 0 <= group < len(groups) else set()
+    battlefield_target = bool(zones) and zones <= {'battlefield', 'any'}
     if obj is None or obj.get('zone') != 'Battlefield':
         return battlefield_target
     if _ref(obj.get('reference')) == ref:
@@ -138,6 +132,9 @@ def classify_answer(raw, item, cast):
     """Require the same wasted answer before announcement and after commitment."""
     before = cast.get('answer_context')
     if not before or not _ordinary(item, item['controller']) or len(item.get('targets', ())) != 1:
+        return None
+    expected = 'destroy' if before['kind'] == 'destroy_indestructible' else 'counter'
+    if _answer_kind((item.get('source') or {}).get('card')) != expected:
         return None
     field = _field(raw)
     if not _no_payoff(raw, field, item['controller']):

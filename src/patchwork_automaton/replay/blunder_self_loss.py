@@ -1,28 +1,22 @@
 """Witness an immediate native loss from a voluntary draw or life payment."""
-import re
-
-from .blunder_rules import _text
+from .blunder_rules import item_program
 
 
-# Schema 227 trigger slots distinguish, for example, Solemn's optional search
-# on entry from its optional draw on death. Armor Wars counts controlled artifacts.
-_MAY_DRAW = {
-    ('Armor Wars', 0): 'artifacts',
-    ('Byway Barterer', 0): 2,
-    ('Cactarantula', 0): 1,
-    ('Duelist of the Mind', 0): 1,
-    ('Mister Fantastic, Reed Richards', 0): 1,
-    ('Oblivious Bookworm', 0): 1,
-    ('Projektor Inspector', 0): 1,
-    ('Rook Turret', 0): 1,
-    ('Solemn Simulacrum', 1): 1,
-    ('Stadium Tidalmage', 0): 1,
-    ('Tenured Concocter', 0): 1,
-    ('Vaultguard Trooper', 0): 2,
-}
-_PAID_DRAW = re.compile(r'\byou may (discard a card|sacrifice (?:another |an? )?[^.\n]+)\. '
-                        r'if you do, draw (a card|two cards|three cards)\.(?:\n|$)')
-_DRAWS = {'a card': 1, 'two cards': 2, 'three cards': 3}
+def _draw_amount(raw, instruction, seat):
+    if instruction['op'] not in ('Draw', 'DrawScaled') or instruction.get('players') != 'Controller':
+        return None
+    amount = instruction.get('amount')
+    if type(amount) is int:
+        return amount
+    if (not isinstance(amount, dict) or amount.get('kind') != 'Count' or amount.get('zone') != 'Battlefield'
+            or amount.get('relation') != 0 or amount.get('exclude') or amount.get('subtype')
+            or amount.get('other') or amount.get('basic') or amount.get('cards_only')):
+        return None
+    kinds = amount.get('kinds')
+    if type(kinds) is not int or not kinds:
+        return None
+    return sum(obj['zone'] == 'Battlefield' and obj['controller'] == seat and obj['kinds'] & kinds != 0
+               for obj in raw['objects'])
 
 
 def _optional_draw(raw, action, seat):
@@ -30,17 +24,12 @@ def _optional_draw(raw, action, seat):
     if item.get('controller') != seat or item.get('is_copy') or item.get('borrowed_slot') is not None:
         return None
     name = (item.get('source') or {}).get('card')
-    if not name:
+    program = item_program(item)
+    if not name or not program:
         return None
     if raw['decision'] == 'optional_effect' and action == {'kind': 'ChooseOptional', 'accept': True}:
-        kind = item.get('kind')
-        if not isinstance(kind, dict):
-            return None
-        slot = kind.get('TriggeredAbility', {}).get('ability')
-        draws = _MAY_DRAW.get((name, slot))
-        if draws == 'artifacts':
-            draws = sum(1 for obj in raw['objects'] if obj['zone'] == 'Battlefield'
-                        and obj['controller'] == seat and obj['kinds'] & 16)
+        offers = [(index, step['skip']) for index, step in enumerate(program)
+                  if step['op'] in ('May', 'MayDraw') and type(step.get('skip')) is int]
         alternative = dict(kind='ChooseOptional', accept=False)
     else:
         choice = raw.get('effect_choice') or {}
@@ -48,16 +37,23 @@ def _optional_draw(raw, action, seat):
                 or choice.get('amount') != 1 or action['kind'] not in ('Discard', 'Sacrifice')
                 or choice.get('kind') != action['kind']):
             return None
-        # At this native payment prompt declining skips the draw. Admit only
-        # an unambiguous printed payment clause that ends with drawing cards.
-        text = _text(name) or ''
-        match = _PAID_DRAW.search(text)
-        if not match or text.count('you may') != 1 or not match[1].startswith(action['kind'].lower()):
-            return None
-        draws = _DRAWS[match[2]]
+        offers = [(index, step['optional_skip']) for index, step in enumerate(program)
+                  if step['op'] == 'ChooseObjects' and step.get('kind') == action['kind']
+                  and step.get('players') == 'Controller' and step.get('amount') == 1
+                  and type(step.get('optional_skip')) is int]
         alternative = dict(kind='DeclineEffectPayment')
-    if draws and alternative in raw['actions']:
-        return name, draws, alternative, item.get('id')
+    if len(offers) != 1 or alternative not in raw['actions']:
+        return None
+    index, length = offers[0]
+    accepted = program[index + 1:index + 1 + length]
+    declined = program[index + 1 + length:]
+    if any(step['op'] != 'Draw' or step.get('players') != 'Opponent' for step in declined):
+        return None
+    draws = [_draw_amount(raw, step, seat) for step in accepted
+             if not (step['op'] == 'DiscardHand' or
+                     (step['op'] == 'Draw' and step.get('players') == 'Opponent'))]
+    if len(draws) == 1 and draws[0]:
+        return name, draws[0], alternative, item.get('id')
     return None
 
 

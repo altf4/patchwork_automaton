@@ -1,52 +1,71 @@
 """Observe removal actually beating protection, and evasion applied after a block."""
 from functools import lru_cache
-import re
 
-from .blunder_rules import CREATURE, _catalogue, _field_payoff, _ordinary, _source_rule, _text
+from .blunder_catalogue import definition
+from .blunder_effects import _active_program, _selected
+from .blunder_rules import CREATURE, _field_payoff, _ordinary
 
 
 BITS = {'flying': 1, 'hexproof': 4096, "can't be blocked": 16384, 'indestructible': 8192, 'menace': 32768}
-_RECIPIENT = r'(?:another |this |target |another target )?(?:creature|permanent)(?: you control)?'
-_EVASION = re.compile(rf"{_RECIPIENT}(?: with power [0-9]+ or less)? (?:gains (flying|menace) until end of turn|"
-                      r"(can't be blocked) this turn)\.")
-_PROTECT = re.compile(r'target (?:permanent|creature)(?: you control)? (?:gets \+[0-9]+/\+[0-9]+ and )?gains '
-                      r'(?:(?:deathtouch|trample) and )?(indestructible|hexproof) until end of turn\.')
-_COST = re.compile(r'(?:\{[0-9wubrg/t]+\}(?:, )?)+')
+_EVASION = {bit: keyword for keyword, bit in BITS.items() if keyword not in ('hexproof', 'indestructible')}
+_PROTECTION = {BITS[keyword]: keyword for keyword in ('hexproof', 'indestructible')}
+_PROTECTION_RIDERS = 128 | 256  # Deathtouch and trample.
 _WINDOW = ('Blockers', 'FirstStrikeDamage', 'CombatDamage')
 
 
-@lru_cache(maxsize=None)
-def _spell_form(name):
-    card = _catalogue().get(name)
-    text = _text(name) or ''
-    if card is None or not {'Instant', 'Sorcery'}.intersection(card.type_line.split(' — ')[0].split()):
+def _spell_form(item):
+    recipe, branch = _selected(item)
+    if branch is None or (item.get('cast') or {}).get('face', 'Normal') != 'Normal':
         return None
-    match = _PROTECT.fullmatch(text)
-    if match:
-        return 'protection', match[1]
-    match = _EVASION.fullmatch(text)
-    if match:
-        return 'evasion', match[1] or match[2]
+    groups = branch['target_groups']
+    if len(groups) != 1 or groups[0]['minimum'] != 1 or groups[0]['maximum'] != 1:
+        return None
+    if set(groups[0]['zones']) != {'battlefield'}:
+        return None
+    program = _active_program(recipe, branch, item)
+    if not program:
+        return None
+    grant = program[-1]
+    if grant['op'] != 'GrantKeywords' or grant.get('subject') != 'Targets':
+        return None
+    keywords = grant['keywords']
+    if len(program) == 1 and keywords in _EVASION:
+        return 'evasion', _EVASION[keywords]
+    protection = _PROTECTION.get(keywords & ~_PROTECTION_RIDERS)
+    if protection and (len(program) == 1 or (
+        len(program) == 2 and program[0]['op'] == 'Grow' and program[0].get('subject') == 'Targets'
+        and program[0]['power'] >= 0 and program[0]['toughness'] >= 0
+    )):
+        return 'protection', protection
     return None
 
 
 @lru_cache(maxsize=None)
-def _ability_form(name):
-    """Only whole evasion abilities paid with mana/tapping, identified again at resolution."""
-    forms = []
-    for line in (_text(name) or '').splitlines():
-        cost, _, effect = line.partition(': ')
-        match = _EVASION.fullmatch(effect)
-        if match and _COST.fullmatch(cost):
-            forms.append((match[1] or match[2], effect.startswith('this creature')))
-        elif 'gains flying' in effect or 'gains menace' in effect or "can't be blocked" in effect:
-            # Multiple ways to grant evasion on the same printed source are ambiguous.
-            return None
-    return forms[0] if len(forms) == 1 else None
+def _ability_form(name, slot):
+    """Identify a specific printed ability with a pure evasion grant."""
+    rules = definition(name) or {}
+    ability = next((a for a in rules.get('activated', ()) if a['slot'] == slot), None)
+    if not ability or ability['origin'] != 'Battlefield' or ability['sorcery']:
+        return None
+    if ability['guard'] != 'Always':
+        return None
+    cost = ability['cost']
+    if not (cost['tap'] or cost['generic'] or any(cost['colored'])) or any(
+        cost.get(key) for key in ('has_additional', 'additional', 'sacrifice', 'exile_self', 'discard', 'life', 'remove', 'loyalty')
+    ):
+        return None
+    program = ability['program']
+    if len(program) != 1 or program[0]['op'] != 'GrantKeywords' or program[0]['keywords'] not in _EVASION:
+        return None
+    grant, = program
+    subject = grant.get('subject')
+    if subject in ('Source', 'Targets'):
+        return _EVASION[grant['keywords']], subject == 'Source'
+    return None
 
 
 def supported_window_cast(item):
-    return _ordinary(item, item.get('controller')) and _spell_form((item.get('source') or {}).get('card')) is not None
+    return _spell_form(item) is not None
 
 
 def _recipient(raw, item, self_only=False):
@@ -72,19 +91,14 @@ def _blocked(raw, card):
 
 
 def _safe_field(raw, seat, evasion):
+    events = {'cast', 'target', 'damage', 'death'}
+    if evasion:
+        events.add('evasion')
     for obj in raw['objects']:
         if obj.get('zone') != 'Battlefield':
             continue
-        if _field_payoff(obj, {'cast', 'target', 'damage', 'death'}, seat):
+        if _field_payoff(obj, events, seat):
             return False
-        text = _text(obj.get('name')) or ''
-        if evasion and re.search(r'(?:with|has|lose|lost|gains?) (?:flying|menace)|another combat|additional combat', text):
-            # The pure granting ability itself is expected. Other static/triggered rewards abstain.
-            if not _ability_form(obj.get('name')) or any(
-                re.search(r'with (?:flying|menace)|has (?:flying|menace)|additional combat|another combat', l)
-                for l in text.splitlines()
-            ):
-                return False
     return not any(raw.get(k) for k in ('additional_combats', 'temporary_controls', 'retarget', 'delayed_returns',
                                         'delayed_sacrifices', 'death_exile_replacements', 'replacement_choice'))
 
@@ -93,17 +107,20 @@ def _removal_zone(threat, keyword, recipient):
     seat = threat.get('controller')
     if seat == recipient['controller'] or not _ordinary(threat, seat):
         return None
-    name = (threat.get('source') or {}).get('card')
-    rule = _source_rule(name)
-    text = _text(name) or ''
-    if not rule:
+    recipe, branch = _selected(threat)
+    if branch is None:
         return None
-    if rule[0] == 'sweep' and not threat.get('targets'):
-        if 'exile all creatures' in text:
+    program = _active_program(recipe, branch, threat)
+    if len(program) != 1:
+        return None
+    effect, = program
+    # The exact recipient and destination must still be witnessed at resolution.
+    if effect['op'] == 'MoveBattlefield' and not threat.get('targets') and effect['filters']:
+        if effect['exile']:
             return 'Exile'
-        if keyword == 'hexproof' and 'destroy all creatures' in text:
+        if keyword == 'hexproof':
             return 'Graveyard'
-    if keyword == 'indestructible' and rule[0] == 'remove' and text.startswith('exile target'):
+    if keyword == 'indestructible' and effect['op'] == 'Exile':
         targets = threat.get('targets', ())
         if (len(targets) == 1 and targets[0].get('object') == recipient['reference']
                 and targets[0].get('target') == {'Card': recipient['id']}):
@@ -159,9 +176,9 @@ class WindowBlunders:
                           ids=[s['id'] for s in stack], granted=False)
 
     def commit(self, raw, item, cast, seq):
-        if not supported_window_cast(item):
-            return
-        self._start(raw, item, cast, seq, _spell_form(cast['card']))
+        form = _spell_form(item)
+        if form:
+            self._start(raw, item, cast, seq, form)
 
     def _follow(self, raw, seq):
         w = self.watch
@@ -220,7 +237,9 @@ class WindowBlunders:
             for act in actions:
                 if act.get('kind') in ('Activate', 'AnnounceActivate'):
                     obj = next((o for o in raw['objects'] if o['id'] == act['card'] and o['zone'] == 'Battlefield'), None)
-                    form = _ability_form(obj['name']) if obj else None
+                    form = (_ability_form(obj.get('card') or obj['name'], act['ability'])
+                            if obj and not obj.get('abilities') and not obj.get('copy_recipe')
+                            and not obj.get('temporary_copy') else None)
                     if form and obj.get('controller') == raw['actor'] and obj.get('reference') is not None:
                         origin = dict(seat=raw['actor'], card=obj['name'], turn=raw['turn'], step=raw['step'], seq=seq)
                         self.activation = origin, form, act['ability'], obj['reference']
