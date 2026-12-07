@@ -16,6 +16,7 @@ from patchwork_automaton.replay.tactical_standard_pool import standard_role_card
 RUNTIME = Path(os.environ.get('TACTICAL_RUNTIME', '.local/control-runtime/runtime'))
 BEAR = 'Bear Cub'
 SPACECRAFT = 'Wurmwall Sweeper'
+VEHICLE = 'Gastal Thrillroller'
 FLYER = 'Leonin Skyhunter'
 INDESTRUCTIBLE = 'Hazoret, Godseeker'
 DEATH_PAYOFF = 'Vengeful Bloodwitch'
@@ -47,6 +48,7 @@ def _play(case):
     observer = GameBlunders()
     cast = None
     committed = None
+    target_selected = False
     with open_game(RUNTIME, Setup(663, 'P0', decks, [], {})) as (game, raw):
         for seq in range(500):
             objects = {o['id']: o for o in raw['objects']}
@@ -77,9 +79,13 @@ def _play(case):
             elif option('ChooseMode') is not None and case.mode is not None:
                 move = next(a for a in menu if a['kind'] == 'ChooseMode' and a['mode'] == case.mode)
             elif decision == 'targets' and cast is not None and case.target is not None and committed is None:
-                move = next((a for a in menu if a['kind'] == 'ChooseTarget' and 'Card' in a['target']
-                             and (o := objects[a['target']['Card']])['zone'] == 'Battlefield'
-                             and (o['controller'], o['name']) == case.target), None)
+                if target_selected:
+                    move = option('FinishTargets')
+                else:
+                    move = next((a for a in menu if a['kind'] == 'ChooseTarget' and 'Card' in a['target']
+                                 and (o := objects[a['target']['Card']])['zone'] == 'Battlefield'
+                                 and (o['controller'], o['name']) == case.target), None)
+                    target_selected = move is not None
                 if any(a['kind'] == 'ChooseTarget' for a in menu):
                     assert move is not None, (case, menu)
             elif decision == 'priority' and actor == raw['active'] and raw['step'] == 'Main1' and not raw['stack']:
@@ -171,3 +177,45 @@ def test_native_spell_effect_blunder(case):
     if case.spell == 'Emergency Eject':
         assert any((o.get('token') or {}).get('subtypes') == 'Lander' and o['controller'] == 'P0' for o in field)
     assert [e['kind'] for e in events] == ([case.expected] if case.expected else [])
+
+
+@pytest.mark.skipif(not (RUNTIME / 'librustmage.so').is_file(), reason='Requires the pinned native RustMage runtime')
+@pytest.mark.parametrize('target_seat', ('P0', 'P1'))
+def test_native_role_increases_the_attached_creatures_stats(target_seat):
+    expected = 'pump_opposing_creature' if target_seat == 'P1' else None
+    item, field, events = _play(Scenario('Become Brutes', ((BEAR,), (BEAR,)), expected, (target_seat, BEAR)))
+    target_id = item['targets'][0]['target']['Card']
+    assert len(item['targets']) == 1
+    bear = next(obj for obj in field if obj['id'] == target_id)
+    assert (bear['power'], bear['toughness']) == (3, 3)
+    assert [event['kind'] for event in events] == ([expected] if expected else [])
+
+
+@pytest.mark.skipif(not (RUNTIME / 'librustmage.so').is_file(), reason='Requires the pinned native RustMage runtime')
+@pytest.mark.parametrize(('enemy', 'enemy_survives', 'expected'), [
+    ((), False, 'empty_creature_sweeper'),
+    ((INDESTRUCTIBLE,), False, None),
+    ((VEHICLE,), False, None),
+    ((SPACECRAFT,), True, 'empty_creature_sweeper'),
+])
+def test_native_compound_sweep_strips_indestructible_and_respects_vehicle_filter(enemy, enemy_survives, expected):
+    _, field, events = _play(Scenario('Spectacular Pileup', ((INDESTRUCTIBLE,), enemy), expected))
+    assert not any(obj['name'] == INDESTRUCTIBLE for obj in field)
+    assert any(obj['controller'] == 'P1' and obj['name'] in enemy for obj in field) is enemy_survives
+    assert [event['kind'] for event in events] == ([expected] if expected else [])
+
+
+@pytest.mark.skipif(not (RUNTIME / 'librustmage.so').is_file(), reason='Requires the pinned native RustMage runtime')
+@pytest.mark.parametrize(('mode', 'enemy', 'damage_to_survivors', 'expected'), [
+    (0, (), {'P0': 0}, 'empty_creature_sweeper'),
+    (1, (), {}, 'empty_creature_sweeper'),
+    (0, (BEAR,), {'P0': 0, 'P1': 0}, 'empty_creature_sweeper'),
+    (1, (BEAR,), {}, None),
+    (0, ('Deadeye Duelist',), {'P0': 0, 'P1': 2}, None),
+    (1, ('Deadeye Duelist',), {'P1': 0}, 'empty_creature_sweeper'),
+])
+def test_native_creature_subset_sweep_uses_committed_mode(mode, enemy, damage_to_survivors, expected):
+    item, field, events = _play(Scenario('Caught in the Crossfire', ((BEAR,), enemy), expected, mode=mode))
+    assert item['mode'] == mode
+    assert {obj['controller']: obj['damage'] for obj in field if obj['kinds'] & 1} == damage_to_survivors
+    assert [event['kind'] for event in events] == ([expected] if expected else [])
