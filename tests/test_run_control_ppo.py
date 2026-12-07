@@ -111,9 +111,11 @@ def test_standard_stage_then_native_ppo_then_weighted_endpoint(tmp_path, monkeyp
     launcher.run(args)
     assert json.loads(capsys.readouterr().out)['pretraining_selection'] == 'pending'
     assert not root.exists() and not calls
+    assert not (bench / launcher.LATEST_METRICS_RUN).exists()
     args.check_only = False
     launcher.run(args)
     assert len(calls) == 3
+    assert launcher.read(bench / launcher.LATEST_METRICS_RUN) == {'run_root': str(root)}
     args.check_only = True
     launcher.run(args)
     assert json.loads(capsys.readouterr().out)['selected_sha256'] == 'trained'
