@@ -161,6 +161,6 @@ class GameBlunders:
         v2 = dict(version=2, events=_unique(self.events),
                   cast_coverage={seat: counts.copy() for seat, counts in self._casts.items()})
         other = [e for e in self.events if e['kind'] not in _TYPED_FLAGS]
-        return dict(version=4, events=_unique([*other, *self._typed, *self._added]),
+        return dict(version=5, events=_unique([*other, *self._typed, *self._added]),
                     cast_coverage={seat: counts.copy() for seat, counts in self._expanded_casts.items()},
                     native_combat=self._native_combat, v2=v2)

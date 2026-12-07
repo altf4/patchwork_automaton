@@ -49,7 +49,7 @@ class BlunderMetricTests(unittest.TestCase):
             self.assertEqual([json.loads(line)['index'] for line in data.splitlines()], list(range(5)))
 
     def test_invalid_seats_or_uninstrumented_rows_are_unavailable(self):
-        evidence_cases = [None, {}, evidence(('wrong', 'counter')), dict(version=5, events=[])]
+        evidence_cases = [None, {}, evidence(('wrong', 'counter')), dict(version=6, events=[])]
         rows = [dict(status='win', learner_seat=1, blunders=obj) for obj in evidence_cases]
         rows.append(dict(status='loss', blunders=evidence()))
         summary = summarize_blunders(rows)

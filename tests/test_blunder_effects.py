@@ -85,6 +85,14 @@ def test_self_destruction_abstains_when_the_target_would_stay(protective_traits)
     ("Sarkhan's Resolve", {'pump', 'removal'}),
     ('Absorb Essence', {'pump'}),
     ('Panic Altitude', set()),
+    ('Royal Treatment', {'pump'}),
+    ('Croaking Curse', set()),
+    ('Cut In', {'removal'}),
+    ('Curse of the Werefox', {'pump', 'removal'}),
+    ('Water Wings', {'pump'}),
+    ('Metamorphic Blast', set()),
+    ('Betrayal at the Vault', {'removal'}),
+    ('Nibelheim Aflame', {'sweeper'}),
 ])
 def test_spell_roles_use_compiled_choices_and_trigger_recipes(card, roles):
     assert spell_roles(card) == frozenset(roles)

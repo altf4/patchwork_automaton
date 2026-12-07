@@ -5,6 +5,7 @@ from functools import lru_cache
 import gzip
 from importlib.resources import files
 import json
+import re
 
 from .tactical_standard_pool import standard_pool_provenance, standard_role_cards
 
@@ -18,21 +19,26 @@ _MOVE_TARGETS = {
     'Destroy', 'Exile', 'ExileAllTargets', 'ReturnToHand', 'OwnerLibrary', 'OwnerLibrarySecondFromTop',
     'OwnerLibraryNthFromTop', 'DestroyTargetsAtMostPower', 'DestroyTargetsAtMostManaValue',
     'DestroyAndCreateForController', 'DestroyThenRememberControlledOrToken', 'ExileTargetAndSearchItsController',
-    'ExileCreatureAndGraveyard', 'ExileTargetsUntilSourceLeaves',
+    'ExileCreatureAndGraveyard', 'ExileTargetsUntilSourceLeaves', 'DestroyTargetsUnlessGreaterCreaturePower',
 }
+_TEMPORARY_EXILE = {'BlinkUntilEndStep', 'BlinkExiledTargetsUntilEndStep'}
 _DAMAGE_TARGETS = {
     'Damage', 'DamageByGroup', 'DamageDivided', 'DamageDividedScaled', 'DamageScaled',
     'DamageForExcess', 'DamageWithController', 'DamageWithControllerScaled', 'DamageTargetAndController',
     'DamageByTargetPower', 'Fight', 'PowerDamage', 'ScaledPowerDamage', 'CreaturePowerDamageAny',
+    'ReflexiveFight',
 }
+_POWER_DAMAGE_GROUPS = {'GroupsPowerDamage', 'GroupPowerDamage', 'FightForExcess'}
 _GROUP_SWEEP = {
     'DestroyAllCreaturesRememberOwned', 'DestroyCreaturesByToughness', 'DestroyCreaturesWithoutKinds',
     'DestroyCreaturesWithPowerAtLeast', 'ChooseNumberDestroyPowerAtLeast', 'ChooseManaValueParityDestroyCreatures',
-    'ReturnNonlandNontokenPermanents',
+    'ReturnNonlandNontokenPermanents', 'ReturnCreaturesWithoutSubtype', 'ReturnCreaturesWithoutSubtypes',
+    'DamageCreaturesByOutlaw', 'DamageCreaturesExceptControlledTokens',
 }
 _FILTER_SWEEP = {
-    'DamageBattlefield', 'DamageBattlefieldScaled', 'DamageBattlefieldAndTargets',
+    'DamageBattlefield', 'DamageBattlefieldScaled', 'DamageBattlefieldAndTargets', 'DamageBattlefieldExceptSubtype',
     'MoveBattlefield', 'ReturnBattlefield', 'ExileBattlefieldUntilSourceLeaves',
+    'ReturnBattlefieldCountOpposingControllers',
 }
 _TARGET_GROW = {'Grow', 'GrowScaled', 'GrowUntilNextTurn', 'TargetStatsUntilNextTurn'}
 _GROUP_GROW = {
@@ -42,8 +48,11 @@ _GROUP_GROW = {
 _COUNTERS = {
     'PutCounters', 'PutCreatureCounters', 'PutCreatureCountersAndRemember', 'PutPermanentGroupCounters',
     'PutPermanentCountersScaled', 'PutRememberedPermanentCounters', 'DistributeCounters',
-    'DistributeCountersX', 'DistributeCountersAmongPermanents',
+    'DistributeCountersX', 'DistributeCountersAmongPermanents', 'PutPlayerCreatureCounters',
 }
+_ROLE_ATTACHMENTS = {'CreateRole', 'CreateRoleReflexive', 'CreateRolesMatching'}
+_IMMEDIATE_REFLEXIVES = {'Reflexive', 'MayDiscardNonlandReflexive', 'CreateRoleReflexive'}
+_BOARD_ZONES = {'battlefield', 'any'}
 
 
 @lru_cache(maxsize=1)
@@ -71,6 +80,11 @@ def _target_zones(branch):
     return set(branch.get('target_zones', ()))
 
 
+def _targets_battlefield(branch, group):
+    groups = branch.get('target_groups', ())
+    return group is not None and 0 <= group < len(groups) and bool(_BOARD_ZONES.intersection(groups[group]['zones']))
+
+
 def _could_hit_creatures(filters):
     return any(
         flt['relation'] != 0 and (
@@ -86,6 +100,10 @@ def _sweep_op(instruction):
         return True
     if op in _FILTER_SWEEP:
         return _could_hit_creatures(instruction.get('filters', ()))
+    if op == 'CreaturePowerDamageBatch':
+        return instruction.get('recipient_scope') == 'OtherCreatures'
+    if op == 'DamagePlayerCreatures':
+        return instruction.get('players') != 'Controller' and instruction['amount'] > 0
     if op not in _GROUP_GROW or instruction.get('players') == 'Controller':
         return False
     return (instruction.get('filter', {}).get('relation') != 0 and
@@ -93,23 +111,35 @@ def _sweep_op(instruction):
     )
 
 
+def _has_positive_stats(instruction):
+    return (instruction.get('power') or 0) > 0 or (instruction.get('toughness') or 0) > 0
+
+
 def _branch_roles(branch, reflexives):
     roles = set()
-    zones = _target_zones(branch)
-    battlefield = bool(zones & {'battlefield', 'any'})
+    battlefield = bool(_target_zones(branch) & _BOARD_ZONES)
     for instruction in branch['program']:
         op = instruction['op']
         if _sweep_op(instruction):
             roles.add('sweeper')
         if op in _MOVE_TARGETS and battlefield:
             roles.add('removal')
+        if op in _TEMPORARY_EXILE and any(
+            _BOARD_ZONES.intersection(group['zones']) and not group.get('own_only')
+            for group in branch.get('target_groups', ())
+        ):
+            roles.add('removal')
         if op in _DAMAGE_TARGETS and battlefield:
             roles.add('removal')
-        if op in ('SacrificeGreatestPower', 'ChooseObjects') and (
-                op == 'SacrificeGreatestPower' or instruction.get('kind') in ('Sacrifice', 'ExileCreatureAndGraveyard',
-                                                                           'ExileCreatureAndGraveyardForPlayer')):
-            if instruction.get('players') != 'Controller':
-                roles.add('removal')
+        if op in _POWER_DAMAGE_GROUPS and _targets_battlefield(branch, instruction.get('recipient')):
+            roles.add('removal')
+        if op == 'CreaturePowerDamageBatch' and _targets_battlefield(branch, instruction.get('recipient_group')):
+            roles.add('removal')
+        if (op == 'SacrificeGreatestPower' or (
+            op in ('ChooseObjects', 'ChooseHalf', 'ChooseHalfRoundedUp')
+            and instruction.get('kind') in ('Sacrifice', 'ExileCreatureAndGraveyard', 'ExileCreatureAndGraveyardForPlayer')
+        )) and instruction.get('players') != 'Controller':
+            roles.add('removal')
         if op in _TARGET_GROW | _GROUP_GROW or op == 'GrowByPower':
             power = instruction.get('power', instruction.get('power_per_count', 0))
             toughness = instruction.get('toughness', instruction.get('toughness_per_count', 0))
@@ -123,7 +153,17 @@ def _branch_roles(branch, reflexives):
             roles.add('pump')
         if op in ('MultiplyTargetStats', 'GrowEventPowerToughnessDifference'):
             roles.add('pump')
-        if op in ('Reflexive', 'MayDiscardNonlandReflexive'):
+        if op in _ROLE_ATTACHMENTS and (op == 'CreateRolesMatching' or (
+            instruction.get('subject') == 'Targets' and battlefield
+        )) and _has_positive_stats(instruction):
+            roles.add('pump')
+        if op in ('SetBaseStats', 'SetBaseStatsPermanent') and instruction.get('subject') == 'Targets' and battlefield:
+            toughness = instruction.get('toughness')
+            if toughness is not None and toughness <= 0:
+                roles.add('removal')
+            elif _has_positive_stats(instruction):
+                roles.add('pump')
+        if op in _IMMEDIATE_REFLEXIVES:
             nested = reflexives.get(str(instruction.get('ability')))
             if nested is not None:
                 roles.update(_branch_roles(nested, {}))
@@ -201,6 +241,11 @@ def _positive_pump(instruction):
     if _target_stats(instruction):
         power, toughness = instruction['power'], instruction['toughness']
         return power >= 0 and toughness >= 0 and power + toughness > 0
+    if op == 'CreateRole' and instruction.get('subject') == 'Targets':
+        power, toughness = instruction.get('power'), instruction.get('toughness')
+        return (type(power) is int and type(toughness) is int and power >= 0 and toughness >= 0
+                and power + toughness > 0 and instruction.get('has_other_effects') is False
+                and _safe_pump_keywords(instruction))
     return (op == 'PutCounters' and instruction.get('subject') == 'Targets'
             and instruction.get('kind') == 'PlusOne' and instruction.get('amount', 0) > 0)
 
@@ -208,8 +253,7 @@ def _positive_pump(instruction):
 def _pump_rider(instruction):
     return (instruction['op'] in ('GrantKeywords', 'GrantKeywordsUntilNextTurn')
             and instruction.get('subject') == 'Targets'
-            and type(instruction.get('keywords')) is int
-            and not (instruction['keywords'] & ~_BENEFICIAL_KEYWORDS))
+            and _safe_pump_keywords(instruction))
 
 
 # Exact beneficial stat-grant keywords on the pinned runtime. Restrictions,
@@ -217,11 +261,48 @@ def _pump_rider(instruction):
 _BENEFICIAL_KEYWORDS = (
     1 | 2 | 4 | 8 | 32 | 64 | 128 | 256 | 512 | 1024 | 4096 | 8192 | 16384 | 32768
 )
+_PROTECTION_EVERYTHING = 1 << 27
+_PROTECTION_OPPONENTS = 1 << 46
+_LIVE_SWEEPS = {
+    'MoveBattlefield', 'DamageBattlefield', 'DamageBattlefieldScaled', 'DamageBattlefieldExceptSubtype',
+    'DamageCreaturesByOutlaw', 'GrowCreatures', 'GrowPlayerCreatures', 'DestroyCreaturesByToughness',
+    'DestroyAllCreaturesRememberOwned', 'DestroyCreaturesWithoutKinds', 'DestroyCreaturesWithPowerAtLeast',
+    'ChooseNumberDestroyPowerAtLeast', 'ChooseManaValueParityDestroyCreatures',
+}
+_DAMAGE_SWEEPS = {
+    'DamageBattlefield', 'DamageBattlefieldScaled', 'DamageBattlefieldExceptSubtype', 'DamageCreaturesByOutlaw',
+}
+_COMBAT_RESTRICTION = re.compile(r"\b(?:can't|cannot) (?:attack(?: or block)?|block) unless you\b")
+_OUTLAW_SUBTYPES = frozenset(('Assassin', 'Mercenary', 'Pirate', 'Rogue', 'Warlock'))
+
+
+def _safe_pump_keywords(instruction):
+    keywords = instruction.get('keywords')
+    return type(keywords) is int and not (keywords & ~_BENEFICIAL_KEYWORDS)
 
 
 def _independent_caster_gain(instruction):
     return (instruction['op'] in ('Draw', 'GainLife') and instruction.get('players') == 'Controller'
             and type(instruction.get('amount')) is int and instruction['amount'] > 0)
+
+
+def _live_sweep(instruction):
+    return instruction['op'] in _LIVE_SWEEPS and _sweep_op(instruction)
+
+
+def _sweep_program(program):
+    if len(program) == 1:
+        return _live_sweep(program[0])
+    if all(effect['op'] in _DAMAGE_SWEEPS and _live_sweep(effect) for effect in program):
+        return True
+    # Accept a preparatory indestructible strip only when it has the same
+    # recipients as the destruction. Additional effects need their own proof.
+    if len(program) != 2:
+        return False
+    strip, removal = program
+    return (strip['op'] == 'RemovePermanentGroupKeywords' and strip.get('keywords') == INDESTRUCTIBLE
+            and removal['op'] == 'MoveBattlefield' and removal.get('exile') is False
+            and _live_sweep(removal) and strip.get('filters') == removal['filters'])
 
 
 def _profile(item):
@@ -235,6 +316,8 @@ def _profile(item):
         _positive_pump(i) or _pump_rider(i) or _independent_caster_gain(i) for i in program
     ):
         return 'pump', program, branch
+    if _sweep_program(program):
+        return 'sweeper', program, branch
     if len(program) != 1:
         return None
     effect = program[0]
@@ -245,17 +328,18 @@ def _profile(item):
         return 'damage', program, branch
     if _target_stats(effect) and effect.get('power', 0) <= 0 and effect.get('toughness', 0) < 0:
         return 'shrink', program, branch
-    if _sweep_op(effect) and op in {
-        'MoveBattlefield', 'DamageBattlefield', 'GrowCreatures', 'GrowPlayerCreatures',
-        'DestroyCreaturesByToughness', 'DestroyAllCreaturesRememberOwned',
-    }:
-        return 'sweeper', program, branch
     return None
 
 
 def supported_effect_cast(item):
     """Whether this exact committed spell has a supported diagnostic effect."""
     return _profile(item) is not None
+
+
+def _unattached(obj, field):
+    return obj.get('attached_to') is None and not any(
+        o.get('attached_to') is not None and o['attached_to'] in (obj['id'], obj['reference']) for o in field
+    )
 
 
 def _live_targets(item, field):
@@ -265,11 +349,9 @@ def _live_targets(item, field):
         target = row['target']
         obj = objects.get(target.get('Card')) if isinstance(target, Mapping) else None
         if (obj is None or not obj['kinds'] & CREATURE or obj.get('phased_out')
-                or obj.get('owner') != obj['controller'] or obj.get('attached_to') is not None):
+                or obj.get('owner') != obj['controller'] or not _unattached(obj, field)):
             return ()
         if row.get('object') != obj.get('reference'):
-            return ()
-        if any(o.get('attached_to') is not None and o['attached_to'] in (obj['id'], obj['reference']) for o in field):
             return ()
         targets.append(obj)
     return targets
@@ -298,9 +380,31 @@ def _could_have_subtype(obj, subtype):
     return f' {subtype.lower()} ' in printed
 
 
-def _could_match_filter(obj, flt):
+def _outlaw_status(obj):
+    granted = obj.get('granted_subtypes') or {}
+    if granted.get('land_only') or (granted.get('card_types', CREATURE) & CREATURE) == 0:
+        return False
+    if granted.get('all_creature_types') or granted.get('chosen') in _OUTLAW_SUBTYPES:
+        return True
+    if any(_OUTLAW_SUBTYPES.intersection(granted.get(key) or ())
+           for key in ('added', 'additional_creature_types', 'creature_types')):
+        return True
+    if granted.get('suppress_printed') or granted.get('creature_types') is not None:
+        return False
+    if obj.get('temporary_copy') or obj.get('copy_recipe') or obj.get('face'):
+        return None
+    card = _cards_by_name().get(obj.get('card', obj.get('name')))
+    if card is None or len(card.faces) != 1:
+        return None
+    # Printed changeling supplies every creature type unless a subtype-
+    # replacing effect has already supplied the effective types above.
+    return ('changeling' in card.keywords
+            or bool(_OUTLAW_SUBTYPES.intersection(card.type_line.partition(' — ')[2].split())))
+
+
+def _could_match_filter(obj, flt, seat):
     kinds = flt['kinds']
-    if flt['relation'] == 0:
+    if flt['relation'] in (0, 1) and (obj['controller'] == seat) != (flt['relation'] == 0):
         return False
     if kinds and not obj['kinds'] & kinds:
         return False
@@ -314,18 +418,27 @@ def _could_match_filter(obj, flt):
     return subtype is None or _could_have_subtype(obj, subtype)
 
 
+def _could_hit_permanent(obj, effect, seat):
+    if obj.get('phased_out'):
+        return False
+    if effect['op'] in _FILTER_SWEEP or 'filters' in effect:
+        return any(_could_match_filter(obj, flt, seat) for flt in effect.get('filters') or ())
+    if not obj['kinds'] & CREATURE:
+        return False
+    if effect['op'] == 'DamageCreaturesByOutlaw':
+        outlaw = _outlaw_status(obj)
+        return outlaw is None or outlaw == effect.get('outlaw')
+    # Other sweep instructions affect creatures or a subset of them. Include
+    # every creature when membership in that subset is uncertain.
+    return True
+
+
 def _could_hit_enemy(item, effect, field):
     seat = item['controller']
-    enemies = [obj for obj in field if obj['controller'] != seat and not obj.get('phased_out')]
-    op = effect['op']
-    if op in _FILTER_SWEEP:
-        filters = effect.get('filters')
-        if not filters or effect.get('players') is not None:
-            return True
-        return any(_could_match_filter(obj, flt) for flt in filters for obj in enemies)
-    # All remaining admitted instructions affect creatures or a subset of
-    # them. Include every opposing creature when that subset is uncertain.
-    return any(obj['kinds'] & CREATURE for obj in enemies)
+    if (effect['op'] in _FILTER_SWEEP or 'filters' in effect) and (
+            not effect.get('filters') or effect.get('players') is not None):
+        return True
+    return any(obj['controller'] != seat and _could_hit_permanent(obj, effect, seat) for obj in field)
 
 
 def _has_alternative_creature(cast, field, branch, target_seat):
@@ -338,6 +451,44 @@ def _has_alternative_creature(cast, field, branch, target_seat):
     before = {o['id']: o['reference'] for o in cast['field'] if o['id'] in choices}
     return any(o['id'] in before and o['reference'] == before[o['id']] and o['controller'] == target_seat
                and o['kinds'] & CREATURE and not o.get('phased_out') for o in field)
+
+
+def _role_can_attach(role, obj, seat):
+    kinds = role.get('aura_kinds')
+    relation = role.get('aura_relation')
+    colors = role.get('token_colors')
+    if type(kinds) is not int or type(colors) is not int or relation not in (-1, 0, 1):
+        return False
+    friendly = obj['controller'] == seat
+    keywords = obj.get('keywords', 0)
+    protection = _PROTECTION_EVERYTHING | (_PROTECTION_OPPONENTS if not friendly else 0)
+    return (bool(obj['kinds'] & kinds) and (relation == -1 or friendly == (relation == 0))
+            and not (keywords & protection) and not ((keywords >> 32) & colors))
+
+
+def _role_targeting_mistake(roles, targets, cast, field, branch):
+    # The caster keeps control of the new enchantment even on an opposing
+    # creature. Require legal friendly recipients for the same number of
+    # tokens, so that getting a permanent is independent of the target choice.
+    groups = branch.get('target_groups', ())
+    if len(groups) != 1:
+        return False
+    seat = cast['seat']
+    if any(not _role_can_attach(role, obj, seat) for role in roles for obj in targets):
+        return False
+    choices = {t.get('Card') for t in cast.get('effect_target_choices', ()) if isinstance(t, Mapping)}
+    before = {o['id']: o for o in cast['field']}
+    count = 0
+    for obj in field:
+        previous = before.get(obj['id'])
+        if (obj['id'] in choices and previous is not None and previous['reference'] == obj['reference']
+                and obj['controller'] == previous['controller'] == obj['owner'] == seat
+                and not obj.get('phased_out') and not previous.get('phased_out')
+                and obj['kinds'] & previous['kinds'] & CREATURE
+                and _unattached(obj, field) and _unattached(previous, cast['field'])
+                and all(_role_can_attach(role, obj, seat) and _role_can_attach(role, previous, seat) for role in roles)):
+            count += 1
+    return count >= len(targets)
 
 
 def classify_spell_blunder(raw, item, cast):
@@ -361,10 +512,9 @@ def classify_spell_blunder(raw, item, cast):
     effects = {'cast'}
     if kind != 'sweeper':
         effects.add('target')
-    if kind in ('removal', 'damage', 'shrink') or (
-            kind == 'sweeper' and any(o['kinds'] & CREATURE for o in field)):
+    if kind in ('removal', 'damage', 'shrink', 'sweeper'):
         effects.add('death')
-    if kind == 'damage' or any(i['op'] == 'DamageBattlefield' for i in program):
+    if kind == 'damage' or any(i['op'] in _DAMAGE_SWEEPS for i in program):
         effects.add('damage')
     if any(i['op'] == 'Draw' for i in program):
         effects.add('library')
@@ -372,14 +522,18 @@ def classify_spell_blunder(raw, item, cast):
         return None
     targets = item.get('targets', ())
     if kind == 'sweeper':
-        effect = program[0]
-        opposing_player_target = (effect['op'] == 'GrowPlayerCreatures' and effect.get('players') == 'Targeted'
+        sweeps = [i for i in program if _live_sweep(i)]
+        opposing_player_target = (len(sweeps) == 1 and sweeps[0]['op'] == 'GrowPlayerCreatures'
+                                   and sweeps[0].get('players') == 'Targeted'
                                    and len(targets) == 1
                                    and targets[0]['target'] == {'Player': 'P1' if seat == 'P0' else 'P0'})
-        forbidden = any(_NEGATIVE_BODY.search(_text(o.get('name')) or '')
-                        for o in (*before, *field) if o['kinds'] & CREATURE)
+        forbidden = any(_NEGATIVE_BODY.search(_COMBAT_RESTRICTION.sub('', _text(o.get('name')) or ''))
+                        for o in (*before, *field) if o['controller'] == seat
+                        and any(_could_hit_permanent(o, effect, seat) for effect in sweeps))
         if (alternate_face or (targets and not opposing_player_target) or forbidden
-                or any(_could_hit_enemy(item, effect, side) for side in (before, field))):
+                or ('damage' in effects and (item.get('source_keywords') or any(raw.get(key) for key in (
+                    'creature_damage_shields', 'damage_doublers', 'damage_prevention'))))
+                or any(_could_hit_enemy(item, effect, side) for effect in sweeps for side in (before, field))):
             return None
         return dict(kind='empty_creature_sweeper',
                     reason='The sweep could affect no opposing permanent at announcement or commitment.')
@@ -391,6 +545,9 @@ def classify_spell_blunder(raw, item, cast):
         return None
     target = dict(targets[0]['target'])
     if kind == 'pump' and all(obj['controller'] != seat for obj in creatures):
+        roles = [i for i in program if i['op'] == 'CreateRole']
+        if roles and not _role_targeting_mistake(roles, creatures, cast, field, branch):
+            return None
         if (alternate_face or any(_independent_caster_gain(i) for i in program)) and not (
             len(creatures) == 1 and _has_alternative_creature(cast, field, branch, seat)
         ):
