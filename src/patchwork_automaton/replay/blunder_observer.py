@@ -1,4 +1,5 @@
 """Passive measurements at the committed native-action boundary."""
+from ..backends.rustmage import _plain
 from .game_blunders import GameBlunders
 
 
@@ -33,7 +34,7 @@ class BlunderObserver:
         self.observe(native, 'endpoint', ())
         if self.error is None:
             try:
-                row['blunders'] = self.tracker.result()
+                row['blunders'] = _plain(self.tracker.result())
             except Exception as exc:
                 self.error = dict(seq=self.sequence, type=type(exc).__name__, message=str(exc))
         if self.error is not None:
