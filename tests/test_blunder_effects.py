@@ -86,6 +86,40 @@ def test_self_destruction_abstains_when_the_target_would_stay(protective_traits)
     assert _check(_cast('Vote Out', own), current=[own], before=[own]) is None
 
 
+@pytest.mark.parametrize(('toughness', 'damage', 'keywords', 'shield', 'expected'), [
+    (4, 0, 8192, 1, 'remove_own_creature'),
+    (5, 0, 0, 0, None),
+    (5, 1, 0, 0, 'remove_own_creature'),
+    (5, 1, 8192, 0, None),
+    (5, 1, 0, 1, 'remove_own_creature'),
+])
+def test_negative_counters_distinguish_zero_toughness_from_lethal_damage(toughness, damage, keywords, shield, expected):
+    counters = {'named': [['Shield', shield]]}
+    own = dict(_permanent(1, 'P0', counters=counters, keywords=keywords), toughness=toughness, damage=damage)
+    item = _cast('Blight Rot', own)
+    assert _check(item, current=[own], before=[own]) == expected
+
+
+def test_negative_counter_proof_abstains_when_rustmage_has_a_counter_replacement():
+    own = _permanent(1, 'P0')
+    replacement = _permanent(2, 'P0', card='Doubling Season', kinds=32)
+    board = [own, replacement]
+    assert _check(_cast('Blight Rot', own), current=board, before=board) is None
+
+
+def test_negative_counters_respect_a_typed_destruction_replacement_on_the_same_side():
+    own = dict(_permanent(1, 'P0', counters={'plus_one': 5}), toughness=5, damage=1)
+    for seat, expected in [('P0', None), ('P1', 'remove_own_creature')]:
+        surgeon = _permanent(2, seat, card='Dr. McCoy, Surly Surgeon')
+        board = [own, surgeon]
+        assert _check(_cast('Blight Rot', own), current=board, before=board) == expected
+
+
+def test_sweep_with_damage_to_opposing_players_has_an_independent_effect():
+    assert spell_roles('Soul Immolation') == frozenset({'sweeper'})
+    assert _check(_cast('Soul Immolation')) is None
+
+
 @pytest.mark.parametrize(('card', 'roles'), [
     ('Season of Gathering', {'pump'}),
     ('Glacial Dragonhunt', {'removal'}),

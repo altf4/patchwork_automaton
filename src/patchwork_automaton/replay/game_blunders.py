@@ -142,6 +142,6 @@ class GameBlunders:
                         self._pending[seat, card_id] = cast
 
     def result(self):
-        return dict(version=6, events=_unique(self.events),
+        return dict(version=7, events=_unique(self.events),
                     cast_coverage={seat: counts.copy() for seat, counts in self._casts.items()},
                     native_combat=self._native_combat)

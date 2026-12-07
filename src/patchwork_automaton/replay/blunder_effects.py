@@ -49,7 +49,7 @@ _TARGET_COUNTERS = {
 _ROLE_ATTACHMENTS = {'CreateRole', 'CreateRoleReflexive', 'CreateRolesMatching'}
 _IMMEDIATE_REFLEXIVES = {'Reflexive', 'MayDiscardNonlandReflexive', 'CreateRoleReflexive'}
 _BOARD_ZONES = {'battlefield', 'any'}
-_BATTLEFIELD_MOVES = {'Destroy', 'Exile', 'ShuffleIntoLibrary', 'Sacrifice'}
+_BATTLEFIELD_MOVES = {'Destroy', 'Exile', 'ReturnToHand', 'ShuffleIntoLibrary', 'Sacrifice'}
 _OPTIONAL_JUMPS = {
     'If', 'IfGift', 'IfAmountAtLeast', 'IfKicked', 'IfBargained', 'May', 'MayDraw', 'MayPlayer',
 }
@@ -63,6 +63,25 @@ def _targets_battlefield(branch, group):
     groups = branch.get('target_groups', ())
     return (type(group) is int and 0 <= group < len(groups)
             and bool(_BOARD_ZONES.intersection(groups[group]['zones'])))
+
+
+def _selector_accepts_creature(selector):
+    kind = selector.get('kind')
+    if kind in ('Creature', 'CreatureOrVehicle', 'Any'):
+        return True
+    if kind == 'Object':
+        kinds = selector.get('kinds', 0)
+        return selector.get('zone') == 'battlefield' and (not kinds or bool(kinds & CREATURE))
+    if kind == 'Restricted':
+        return _selector_accepts_creature(selector['base'])
+    if kind == 'Union':
+        return any(_selector_accepts_creature(member) for member in selector['selectors'])
+    return False
+
+
+def _targets_existing_creature(branch, group):
+    return (_targets_battlefield(branch, group)
+            and _selector_accepts_creature(branch['target_groups'][group]['selector']))
 
 
 def _reachable_steps(program):
@@ -98,6 +117,21 @@ def _could_hit_creatures(filters):
     )
 
 
+def _positive_amount(amount):
+    return amount > 0 if type(amount) is int else isinstance(amount, Mapping)
+
+
+def _negative_group_counter(step):
+    if step.get('kind') != 'MinusOne' or not _positive_amount(step.get('amount')):
+        return False
+    op = step['op']
+    if op in ('PutCreatureCounters', 'PutCreatureCountersAndRemember'):
+        return step['filter']['relation'] != 0
+    if op == 'PutPermanentGroupCounters':
+        return _could_hit_creatures(step['filters'])
+    return op == 'PutPlayerCreatureCounters' and step['players'] != 'Controller'
+
+
 def _sweep_op(instruction):
     op = instruction['op']
     if instruction.get('scope') == 'CreatureSet' and instruction.get('move') in _BATTLEFIELD_MOVES:
@@ -106,13 +140,16 @@ def _sweep_op(instruction):
         return True
     if op in _FILTER_SWEEP:
         return _could_hit_creatures(instruction.get('filters', ()))
+    if _negative_group_counter(instruction):
+        return True
     if op == 'CreaturePowerDamageBatch':
         return instruction.get('recipient_scope') == 'OtherCreatures'
     if op == 'DamagePlayerCreatures':
         return instruction.get('players') != 'Controller' and instruction['amount'] > 0
-    if op == 'DamagePlayerPermanents':
+    if op == 'DamagePlayerPermanents' or instruction.get('scope') == 'PlayerCreatures':
         return (instruction.get('players') not in (None, 'Controller')
-                and instruction.get('kinds', 0) & CREATURE and instruction.get('amount') != 0)
+                and bool(instruction.get('kinds', 0) & CREATURE)
+                and _positive_amount(instruction.get('amount')))
     if op not in _GROUP_GROW or instruction.get('players') == 'Controller':
         return False
     return (instruction.get('filter', {}).get('relation') != 0 and
@@ -135,6 +172,16 @@ def _counts_as_pump(step, branch, active_group, animated):
     group = step.get('group', active_group)
     return (group == active_group and group not in animated and _targets_battlefield(branch, group)
             and step.get('subject', 'Targets') == 'Targets')
+
+
+def _target_counter_removes(step, branch, active_group, animated):
+    if (step['op'] not in _TARGET_COUNTERS or step.get('kind') != 'MinusOne'
+            or step.get('subject', 'Targets') != 'Targets' or not _positive_amount(step.get('amount'))):
+        return False
+    group = step.get('group', active_group)
+    return (group not in animated and _targets_existing_creature(branch, group)
+            and not branch['target_groups'][group].get('own_only')
+            and (step['op'] != 'PutCountersOnTargetsByController' or step.get('relation') != 'You'))
 
 
 def _branch_roles(branch, reflexives):
@@ -178,6 +225,11 @@ def _branch_roles(branch, reflexives):
                 roles.add('removal')
         if _counts_as_pump(instruction, branch, active_group, animated):
             roles.add('pump')
+        if _target_counter_removes(instruction, branch, active_group, animated):
+            roles.add('removal')
+        if (op == 'ChooseObjects' and instruction.get('scope') == 'ChosenCreatures'
+                and instruction.get('kind') == 'PowerDifferenceBoost' and instruction['amount'] == 2):
+            roles.add('pump')
         if op in ('MultiplyTargetStats', 'GrowEventPowerToughnessDifference'):
             roles.add('pump')
         if op in _ROLE_ATTACHMENTS and (op == 'CreateRolesMatching' or (
@@ -190,6 +242,9 @@ def _branch_roles(branch, reflexives):
                 roles.add('removal')
             elif _has_positive_stats(instruction):
                 roles.add('pump')
+        if (op == 'AnimateTargets' and instruction.get('subject') == 'Targets'
+                and _targets_existing_creature(branch, active_group) and _has_positive_stats(instruction)):
+            roles.add('pump')
         if op in _IMMEDIATE_REFLEXIVES:
             nested = reflexives.get(str(instruction.get('ability')))
             if nested is not None:
@@ -301,6 +356,10 @@ _DAMAGE_SWEEPS = {
     'DamageBattlefield', 'DamageBattlefieldScaled', 'DamageBattlefieldExceptSubtype',
     'DamageCreaturesByOutlaw', 'DamagePlayerPermanents',
 }
+_LIVE_COUNTER_SWEEPS = {'PutCreatureCounters', 'PutCreatureCountersAndRemember', 'PutPermanentGroupCounters',
+                        'PutPlayerCreatureCounters'}
+_COUNTER_STATE_CHANGES = ('creature_counter_increases', 'permanent_counter_increases', 'resolved_stat_subjects',
+                          'live_static_sources')
 _OUTLAW_SUBTYPES = frozenset(('Assassin', 'Mercenary', 'Pirate', 'Rogue', 'Warlock'))
 
 
@@ -314,7 +373,36 @@ def _independent_caster_gain(instruction):
             and type(instruction.get('amount')) is int and instruction['amount'] > 0)
 
 
+def _minus_one_amount(instruction, item):
+    if instruction.get('kind') != 'MinusOne':
+        return None
+    amount = instruction.get('amount')
+    if isinstance(amount, Mapping) and amount.get('kind') == 'ChosenX':
+        amount = item.get('x')
+    return amount if type(amount) is int and amount > 0 else None
+
+
+def _live_counter_sweep(instruction):
+    return (instruction['op'] in _LIVE_COUNTER_SWEEPS and _negative_group_counter(instruction)
+            and _minus_one_amount(instruction, {}) is not None
+            and (instruction['op'] != 'PutPlayerCreatureCounters'
+                 or instruction['players'] in ('Each', 'Opponent', 'Targeted')))
+
+
+def _live_target_counter(instruction, branch, item):
+    group = instruction.get('group', 0)
+    return (instruction['op'] in _TARGET_COUNTERS and instruction.get('subject', 'Targets') == 'Targets'
+            and len(branch.get('target_groups', ())) == 1 and group == 0
+            and _targets_existing_creature(branch, group) and _minus_one_amount(instruction, item) is not None
+            and (instruction['op'] != 'PutCountersOnTargetsByController'
+                 or instruction.get('relation') in ('Any', 'You')))
+
+
 def _live_sweep(instruction):
+    if instruction.get('include_players'):
+        return False
+    if _live_counter_sweep(instruction):
+        return True
     group_destruction = instruction.get('scope') == 'CreatureSet' and instruction.get('move') == 'Destroy'
     return (instruction['op'] in _LIVE_SWEEPS or group_destruction) and _sweep_op(instruction)
 
@@ -347,7 +435,9 @@ def _profile(item):
         or (single_group and i['op'] == 'Untap') for i in program
     ):
         return 'pump', program, branch
-    if _sweep_program(program):
+    if _sweep_program(program) and not (
+        recipe.get('payment_side_effects') and any(_live_counter_sweep(i) for i in program)
+    ):
         return 'sweeper', program, branch
     if len(program) != 1:
         return None
@@ -357,6 +447,8 @@ def _profile(item):
         return 'removal', program, branch
     if op == 'Damage' and effect.get('amount', 0) > 0:
         return 'damage', program, branch
+    if not recipe.get('payment_side_effects') and _live_target_counter(effect, branch, item):
+        return 'negative_counters', program, branch
     if _target_stats(effect) and effect.get('power', 0) <= 0 and effect.get('toughness', 0) < 0:
         return 'shrink', program, branch
     return None
@@ -388,17 +480,60 @@ def _live_targets(item, field):
     return targets
 
 
-def _destruction_prevented(obj):
+def _has_shield_counter(obj):
     named = (obj.get('counters') or {}).get('named') or ()
-    return (obj.get('keywords', 0) & INDESTRUCTIBLE
-            or any(kind == 'Shield' and amount > 0 for kind, amount in named))
+    return any(kind == 'Shield' and amount > 0 for kind, amount in named)
+
+
+def _destruction_prevented(obj):
+    return bool(obj.get('keywords', 0) & INDESTRUCTIBLE) or _has_shield_counter(obj)
+
+
+def _can_replace_destruction(obj, field):
+    if not (obj.get('counters') or {}).get('plus_one'):
+        return False
+    for provider in field:
+        if provider['id'] == obj['id'] or provider['controller'] != obj['controller'] or provider.get('phased_out'):
+            continue
+        native = object_definition(provider)
+        if native is None or 'SaveOtherPlusOneCreatureFromDestruction' in native['statics']:
+            return True
+    return False
+
+
+def _dies_to_state_based_actions(obj, field, toughness, damage):
+    # Shield prevents an incoming damage/destruction effect. A reduction does
+    # neither, even when existing damage becomes lethal at the next SBA.
+    if toughness <= 0:
+        return True
+    # Destruction checks for the existing +1/+1 counters before cancelling
+    # them against opposing -1/-1 counters.
+    return (damage >= toughness and not (obj.get('keywords', 0) & INDESTRUCTIBLE)
+            and not _can_replace_destruction(obj, field))
+
+
+def _counter_placement_known(raw, field, creatures):
+    if any(raw.get(key) for key in _COUNTER_STATE_CHANGES):
+        return False
+    for provider in field:
+        if provider.get('phased_out'):
+            continue
+        native = object_definition(provider)
+        if native is None or native.get('has_counter_replacement') or native.get('has_static_modifiers'):
+            return False
+        kinds = native.get('counter_prohibition_kinds', 0)
+        attached = provider.get('attached_to')
+        if any(kinds & obj['kinds'] or (native.get('attached_counter_prohibition') and attached is not None
+               and attached in (obj['id'], obj['reference'])) for obj in creatures):
+            return False
+    return True
 
 
 def _could_have_subtype(obj, subtype):
     granted = obj.get('granted_subtypes') or {}
     added = granted.get('added') or ()
     if (subtype in added or granted.get('chosen') == subtype or granted.get('all_creature_types')
-            or granted.get('creature_types')):
+            or subtype in (granted.get('additional_creature_types') or ()) or granted.get('creature_types')):
         return True
     if obj.get('temporary_copy') or obj.get('copy_recipe') or obj.get('face'):
         return True
@@ -407,7 +542,7 @@ def _could_have_subtype(obj, subtype):
         return True
     if granted.get('suppress_printed'):
         return False
-    return subtype in card['subtypes']
+    return subtype in card['subtypes'] or card.get('changeling', False)
 
 
 def _outlaw_status(obj):
@@ -447,6 +582,24 @@ def _could_match_filter(obj, flt, seat):
     return subtype is None or _could_have_subtype(obj, subtype)
 
 
+def _could_match_creature_filter(obj, flt, seat):
+    relation = flt['relation']
+    if not obj['kinds'] & CREATURE or (relation in (0, 1) and (obj['controller'] == seat) != (relation == 0)):
+        return False
+    if flt.get('artifact') and not obj['kinds'] & 16:
+        return False
+    if flt.get('attacking') and obj.get('attacking') is False:
+        return False
+    tokens = flt.get('tokens')
+    if tokens is not None and 'token' in obj and bool(obj['token']) != tokens:
+        return False
+    keyword = flt.get('keyword', 0)
+    if keyword and 'keywords' in obj and obj['keywords'] & keyword != keyword:
+        return False
+    subtype = flt.get('subtype')
+    return subtype is None or _could_have_subtype(obj, subtype)
+
+
 def _could_hit_permanent(obj, effect, seat):
     if obj.get('phased_out'):
         return False
@@ -458,6 +611,10 @@ def _could_hit_permanent(obj, effect, seat):
         )
     if not obj['kinds'] & CREATURE:
         return False
+    if effect['op'] in ('PutCreatureCounters', 'PutCreatureCountersAndRemember'):
+        return _could_match_creature_filter(obj, effect['filter'], seat)
+    if effect['op'] == 'PutPlayerCreatureCounters':
+        return effect['players'] != 'Opponent' or obj['controller'] != seat
     if effect['op'] == 'DamageCreaturesByOutlaw':
         outlaw = _outlaw_status(obj)
         return outlaw is None or outlaw == effect.get('outlaw')
@@ -554,7 +711,7 @@ def classify_spell_blunder(raw, item, cast):
     effects = {'cast'}
     if kind != 'sweeper':
         effects.add('target')
-    if kind in ('removal', 'damage', 'shrink', 'sweeper'):
+    if kind in ('removal', 'damage', 'shrink', 'negative_counters', 'sweeper'):
         effects.add('death')
     if kind == 'damage' or ops & _DAMAGE_SWEEPS:
         effects.add('damage')
@@ -562,14 +719,15 @@ def classify_spell_blunder(raw, item, cast):
         effects.add('library')
     if 'CreateRole' in ops:
         effects.add('entry')
-    if ops & _TARGET_COUNTERS:
+    if ops & (_TARGET_COUNTERS | _LIVE_COUNTER_SWEEPS):
         effects.add('counters')
     if any(_field_payoff(obj, effects, seat) for obj in (*before, *field)):
         return None
     targets = item.get('targets', ())
     if kind == 'sweeper':
         sweeps = [i for i in program if _live_sweep(i)]
-        opposing_player_target = (len(sweeps) == 1 and sweeps[0]['op'] == 'GrowPlayerCreatures'
+        opposing_player_target = (len(sweeps) == 1 and sweeps[0]['op'] in ('GrowPlayerCreatures',
+                                                                          'PutPlayerCreatureCounters')
                                    and sweeps[0].get('players') == 'Targeted'
                                    and len(targets) == 1
                                    and targets[0]['target'] == {'Player': 'P1' if seat == 'P0' else 'P0'})
@@ -607,14 +765,24 @@ def classify_spell_blunder(raw, item, cast):
     if alternate_face and not _has_alternative_creature(cast, field, branch, enemy):
         return None
     effect = program[0]
-    if effect['op'] == 'Destroy' and any(_destruction_prevented(obj) for obj in creatures):
+    if effect['op'] == 'Destroy' and any(_destruction_prevented(obj) or _can_replace_destruction(obj, field)
+                                         for obj in creatures):
         return None
     if kind == 'damage':
         if (item.get('source_keywords') or any(raw.get(key) for key in
                                                ('creature_damage_shields', 'damage_doublers', 'damage_prevention'))
-                or any(_destruction_prevented(obj) or
-                       obj.get('damage', 0) + effect['amount'] < obj['toughness'] for obj in creatures)):
+                or any(_has_shield_counter(obj) or not _dies_to_state_based_actions(
+                    obj, field, obj['toughness'], obj.get('damage', 0) + effect['amount']
+                ) for obj in creatures)):
             return None
-    if kind == 'shrink' and any(obj.get('damage', 0) - effect['toughness'] < obj['toughness'] for obj in creatures):
-        return None
+    if kind == 'shrink':
+        if not all(_dies_to_state_based_actions(obj, field, obj['toughness'] + effect['toughness'],
+                                               obj.get('damage', 0)) for obj in creatures):
+            return None
+    if kind == 'negative_counters':
+        amount = _minus_one_amount(effect, item)
+        if (not _counter_placement_known(raw, (*before, *field), creatures)
+                or not all(_dies_to_state_based_actions(obj, field, obj['toughness'] - amount,
+                                                       obj.get('damage', 0)) for obj in creatures)):
+            return None
     return dict(kind='remove_own_creature', target=target, reason='The chosen removal affects only the caster’s creatures.')
