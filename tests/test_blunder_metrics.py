@@ -49,12 +49,18 @@ class BlunderMetricTests(unittest.TestCase):
             self.assertEqual([json.loads(line)['index'] for line in data.splitlines()], list(range(5)))
 
     def test_invalid_seats_or_uninstrumented_rows_are_unavailable(self):
-        evidence_cases = [None, {}, evidence(('wrong', 'counter')), dict(version=2, events=[])]
+        evidence_cases = [None, {}, evidence(('wrong', 'counter')), dict(version=3, events=[])]
         rows = [dict(status='win', learner_seat=1, blunders=obj) for obj in evidence_cases]
         rows.append(dict(status='loss', blunders=evidence()))
         summary = summarize_blunders(rows)
         self.assertEqual(summary['coverage']['unavailable_games'], len(rows))
         self.assertIsNone(summary['learner']['blunders_per_game'])
+
+    def test_mixed_rule_versions_require_separate_denominators(self):
+        rows = [dict(status='draw', learner_seat=0, blunders=dict(version=v, events=[])) for v in (1, 2)]
+        with self.assertRaisesRegex(ValueError, 'different blunder rules'):
+            summarize_blunders(rows)
+        self.assertEqual(summarize_blunders(rows[1:])['version'], 2)
 
     def test_cast_coverage_by_seat_with_missing_legacy_counters(self):
         measured = dict(P0=dict(policy_casts=8, supported_casts=2), P1=dict(policy_casts=4, supported_casts=3))

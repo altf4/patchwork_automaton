@@ -144,6 +144,22 @@ def test_paired_duel_can_resume_without_a_training_report(tmp_path):
     subprocess.run([sys.executable, __file__], cwd=tmp_path, env=env, check=True)
 
 
+def test_selfplay_samples_distinct_deals_and_balances_seats(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'scripts'))
+    import evaluate_control_curriculum as duel
+
+    def sampler(config, pool):
+        return [dict(seed=config['seed'] + block, block_id=block, learner_seat=seat, starting_player=start)
+                for block in range(250) for seat in (1, 0) for start in ('P1', 'P0')]
+
+    games = duel.selfplay_schedule({}, 5000, 1337, sampler)
+    assert len({r['seed'] for r in games}) == 5000
+    for seat in (0, 1):
+        for start in ('P0', 'P1'):
+            assert sum(r['learner_seat'] == seat and r['starting_player'] == start for r in games) == 1250
+    assert duel.selfplay_schedule({}, 257, 1337, sampler) == games[:257]
+
+
 def test_expanded_schedule_keeps_original_deals_and_crosses_all_2500_blocks(tmp_path):
     repo = Path(__file__).resolve().parents[1]
     engine = next((p/'.worktrees/hartford-intermediate-rewards' for p in repo.parents

@@ -127,6 +127,28 @@ def weighted_schedule(config, games, paired_deals):
     return deals
 
 
+def selfplay_schedule(config, games, seed, paired_deals):
+    """Take one seat/start combination per distinct weighted deal."""
+    if games < 1:
+        raise ValueError('Self-play requires at least one game')
+    deals = []
+    while len(deals) < games:
+        offset = len(deals)
+        cohort = paired_deals(dict(config, seed=seed + offset), 'weighted')
+        chosen = []
+        for row in cohort:
+            index = offset + row['block_id']
+            if (index < games and row['learner_seat'] == index % 2
+                    and row['starting_player'] == f'P{(index // 2) % 2}'):
+                chosen.append(dict(row, index=index + 1, block_id=index))
+        if not chosen:
+            raise ValueError('Missing independently sampled deals')
+        deals.extend(sorted(chosen, key=lambda row: row['index']))
+    if [r['index'] for r in deals] != list(range(1, games+1)) or len({r['seed'] for r in deals}) != games:
+        raise ValueError('Independent self-play requires one unique deal per game')
+    return deals
+
+
 def pin_amendment(path, current, matches_previous):
     """Under the caller's stage lock, preserve the prior receipt before an authorized amendment."""
     if path.is_file():
@@ -175,7 +197,7 @@ def pin_completion(path, result):
     pin_amendment(path, result, matches_previous)
 
 
-async def score_panel(directory, plan, pool, candidate, control, workers, temperature, *, blunders=False):
+async def score_panel(directory, plan, pool, candidate, control, workers, temperature, *, blunders=False, selfplay=False):
     from examples.evaluate_arena_imitation import evaluation_row
     from examples.train_native_ppo import admit_game_row, read_collection, record_skip, skip_counts
     from patchwork_automaton.replay.experiment_e_training import paired_summary
@@ -229,6 +251,10 @@ async def score_panel(directory, plan, pool, candidate, control, workers, temper
     if set(results) != set(expected):
         raise ValueError('Missing or unexpected evaluation game receipts')
     games = [checked(results[r['index']]) for r in plan]
+    if selfplay:
+        from patchwork_automaton.replay.blunder_metrics import summarize_blunders
+        measurement = summarize_blunders(games)
+        return dict(overall=measurement['coverage'], blunders=measurement, **skip_counts(games))
     # This also verifies a complete four-leg crossing for every originally scheduled deal.
     with_adjudications, _ = paired_summary(games, pool)
     overall = direct_score(games, pool)
@@ -286,7 +312,12 @@ def evaluate_engine(args, engine, expected_source, metric, candidate, control, o
         raise ValueError('Direct runtime differs from the Control release')
     configure_workers(config)
 
-    deals = weighted_schedule(config, args.games, paired_deals)
+    selfplay_seed = getattr(args, 'self_play_seed', None)
+    selfplay = selfplay_seed is not None
+    if selfplay and (metric is None or args.checkpoint_sha256 != opponent_sha):
+        raise ValueError('A self-play measurement requires the active metric and the same checkpoint in both seats')
+    deals = (selfplay_schedule(config, args.games, selfplay_seed, paired_deals) if selfplay
+             else weighted_schedule(config, args.games, paired_deals))
     plan = bind_deals(deals, args.checkpoint_sha256, opponent_sha)
     protocol = dict(learner_checkpoint_sha256=args.checkpoint_sha256, opponent_name='Control',
                     opponent_checkpoint_sha256=opponent_sha, policy_manifest_sha256=MANIFEST,
@@ -301,7 +332,10 @@ def evaluate_engine(args, engine, expected_source, metric, candidate, control, o
     if metric:
         protocol['blunder_metric'] = metric
         protocol['source_changes'] = {k: v for k, v in expected_source.items() if manifest['source'].get(k) != v}
-    if args.games == 10000:
+    if selfplay:
+        protocol.update(mode='independent-selfplay', sampling_seed=selfplay_seed,
+                        weighted_panel_games=args.games, independent_seed_blocks=len(deals))
+    elif args.games == 10000:
         protocol.update(weighted_panel_games=args.games, independent_seed_blocks=args.games // 4,
                         cohort_seeds=[config['seed'] + i * COHORT_SEED_STRIDE for i in range(args.games // COHORT_GAMES)],
                         first_cohort_deals_sha256=DEALS_SHA256['weighted'])
@@ -315,7 +349,8 @@ def evaluate_engine(args, engine, expected_source, metric, candidate, control, o
         pin_evaluation_protocol(output / 'protocol.json', protocol)
         print(f'Evaluating weighted ({len(plan)} games)', flush=True)
         summary = asyncio.run(score_panel(output / 'weighted', plan, 'weighted', candidate, control,
-                                          args.workers, config['policy_temperature'], blunders=metric is not None))
+                                          args.workers, config['policy_temperature'], blunders=metric is not None,
+                                          selfplay=selfplay))
         weighted = dict(panel='weighted', learner_checkpoint_sha256=args.checkpoint_sha256,
                         opponent_name='Control', opponent_checkpoint_sha256=opponent_sha, **summary)
         pin(output / 'weighted/summary.json', weighted)
@@ -340,7 +375,8 @@ if __name__ == '__main__':
     parser.add_argument('--runtime', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--workers', type=int, default=32)
-    parser.add_argument('--games', type=int, choices=(1000, 10000), default=1000)
+    parser.add_argument('--games', type=int, default=1000)
+    parser.add_argument('--self-play-seed', type=int, help='Play distinct weighted deals with the same checkpoint in both seats')
     parser.add_argument('--historical-protocol', action='store_true', help='Use the original evaluator for an older frozen launch')
     parser.add_argument('--check-only', action='store_true', help='Verify both checkpoint identities, engine and weighted schedule')
     evaluate(parser.parse_args())
