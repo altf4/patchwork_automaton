@@ -221,6 +221,20 @@ def test_native_sweeper_with_engine_bound_mana_threshold(opposing_creature):
 
 
 @pytest.mark.skipif(not (RUNTIME / 'librustmage.so').is_file(), reason='Requires the pinned native RustMage runtime')
+@pytest.mark.parametrize(('target', 'board', 'expected'), [
+    (('P0', BEAR), ((BEAR,), (BEAR,)), 'remove_own_creature'),
+    (('P1', BEAR), ((BEAR,), (BEAR,)), None),
+    (('P0', INDESTRUCTIBLE), ((INDESTRUCTIBLE,), (BEAR,)), 'remove_own_creature'),
+    (('P0', BEAR), ((BEAR, DEATH_PAYOFF), (BEAR,)), None),
+])
+def test_native_negative_counter_removal_uses_state_based_death(target, board, expected):
+    item, field, events = _play(Scenario('Blight Rot', board, expected, target))
+    victim = item['targets'][0]['target']['Card']
+    assert not any(obj['id'] == victim for obj in field)
+    assert [event['kind'] for event in events] == ([expected] if expected else [])
+
+
+@pytest.mark.skipif(not (RUNTIME / 'librustmage.so').is_file(), reason='Requires the pinned native RustMage runtime')
 @pytest.mark.parametrize(('mode', 'enemy', 'damage_to_survivors', 'expected'), [
     (0, (), {'P0': 0}, 'empty_creature_sweeper'),
     (1, (), {}, 'empty_creature_sweeper'),

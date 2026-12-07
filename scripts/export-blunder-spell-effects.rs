@@ -287,6 +287,11 @@ fn instruction(step: &Instruction) -> Value {
         } => {
             op!(DamagePlayerPermanents, players: name(players), kinds: kinds, amount: amount(value))
         }
+        DamagePlayersAndTheirCreatures {
+            players,
+            amount: value,
+        } => op!(DamagePlayersAndTheirCreatures, scope: "PlayerCreatures", players: name(players),
+            kinds: 1, amount: amount(value), include_players: true),
         AirbendTargets => op!(AirbendTargets, move: "Exile", scope: "Targets", recast: true),
         AirbendOtherCreatures => {
             op!(AirbendOtherCreatures, move: "Exile", scope: "CreatureSet", recast: true)
@@ -305,6 +310,8 @@ fn instruction(step: &Instruction) -> Value {
             op!(SacrificeCreaturesExceptEachPlayersChoice, move: "Sacrifice", scope: "CreatureSet",
                 kept_total_power: signed_stat(maximum))
         }
+        KeepSharedCreatureTypes => op!(KeepSharedCreatureTypes, move: "Sacrifice",
+            scope: "CreatureSet", players: "Each", selection: "KeepSharedCreatureTypes"),
         DestroyAndCreateForController { token, amount } => {
             op!(DestroyAndCreateForController, token: token.identity(), amount: amount)
         }
@@ -444,8 +451,12 @@ fn instruction(step: &Instruction) -> Value {
         ReturnCreaturesWithoutSubtypes(subtypes) => {
             op!(ReturnCreaturesWithoutSubtypes, subtypes: subtypes)
         }
+        ReturnToHandCounted => op!(ReturnToHandCounted, move: "ReturnToHand", scope: "Targets",
+            counts_moves: true),
         ReturnToHandOrSkip { skip } => op!(ReturnToHandOrSkip, skip: skip),
         BlinkUntilEndStep { under_owner } => op!(BlinkUntilEndStep, under_owner: under_owner),
+        BlinkGroupTappedUntilEndStep => op!(BlinkGroupTappedUntilEndStep, move: "Exile",
+            scope: "Targets", returns: "NextEndStep", returns_tapped: true),
         BlinkExiledTargetsUntilEndStep => op!(BlinkExiledTargetsUntilEndStep),
         BlinkUntilEndStepWithCounter {
             counter,
@@ -468,7 +479,12 @@ fn instruction(step: &Instruction) -> Value {
             kinds,
             amount: value,
         } => op!(DestroyManaValueExactly, kinds: kinds, amount: amount(value)),
-        DestroyCounted { kinds } => op!(DestroyCounted, kinds: kinds),
+        DestroyCounted { kinds } => op!(DestroyCounted, move: "Destroy", scope: "Targets",
+            kinds: kinds, count_kinds: kinds),
+        AnimateTargets(spec) => op!(AnimateTargets, subject: "Targets",
+            power: spec.base.and_then(|(power, _)| signed_stat(power)),
+            toughness: spec.base.and_then(|(_, toughness)| signed_stat(toughness)),
+            artifact: spec.artifact, keywords: spec.keywords),
         Grow {
             subject,
             power,
@@ -664,6 +680,15 @@ fn instruction(step: &Instruction) -> Value {
             optional_skip,
         } => op!(ChooseObjects, kind: "DamageAmongTargetGroup", group: group, damage: damage,
                 players: name(players), filter: filter, amount: amount, optional_skip: optional_skip),
+        ChooseObjects {
+            kind: EffectChoiceKind::PowerDifferenceBoost,
+            players,
+            filter,
+            amount,
+            optional_skip,
+        } => op!(ChooseObjects, kind: "PowerDifferenceBoost", scope: "ChosenCreatures",
+            players: name(players), filter: filter, amount: amount, optional_skip: optional_skip,
+            stat_amount: json!({ "kind": "ChosenPowerDifference" }), keywords: Keywords::TRAMPLE, draws: true),
         ChooseObjects {
             kind,
             players,
@@ -1003,7 +1028,10 @@ fn static_shape(effect: StaticAbilityFragment) -> &'static str {
             "GrantSpellKeywords"
         }
         PreventControlledPermanentGraveyardMove => "PreventControlledPermanentGraveyardMove",
+        SaveOtherPlusOneCreatureFromDestruction => "SaveOtherPlusOneCreatureFromDestruction",
         ControlledPermanentsCannotBeSacrificed => "ControlledPermanentsCannotBeSacrificed",
+        CounterProhibition(_) => "CounterProhibition",
+        AttachedCounterProhibition => "AttachedCounterProhibition",
         AttachmentStats(_) => "AttachmentStats",
         AttachmentKeywords(_) => "AttachmentKeywords",
         StartYourEngines => "StartYourEngines",
@@ -1085,6 +1113,7 @@ fn definition_metadata(card: Card) -> Value {
         .collect();
     let mut statics = BTreeSet::new();
     let mut uncounterable_kinds = 0u16;
+    let mut counter_prohibition_kinds = 0u16;
     for group in rules
         .static_groups
         .iter()
@@ -1092,8 +1121,14 @@ fn definition_metadata(card: Card) -> Value {
     {
         for &fragment in group.fragments {
             statics.insert(static_shape(fragment));
-            if let StaticAbilityFragment::ControlledSpellsUncounterable(kinds) = fragment {
-                uncounterable_kinds |= kinds;
+            match fragment {
+                StaticAbilityFragment::ControlledSpellsUncounterable(kinds) => {
+                    uncounterable_kinds |= kinds;
+                }
+                StaticAbilityFragment::CounterProhibition(kinds) => {
+                    counter_prohibition_kinds |= kinds;
+                }
+                _ => {}
             }
         }
     }
@@ -1102,6 +1137,16 @@ fn definition_metadata(card: Card) -> Value {
         .iter()
         .copied()
         .any(damage_replacement);
+    let has_counter_replacement = extras.replacement_effects.iter().any(|effect| {
+        matches!(
+            effect,
+            ReplacementSpec::Counters { .. }
+                | ReplacementSpec::CountersPlacedByController
+                | ReplacementSpec::ControlledArtifactCountersPlaced { .. }
+                | ReplacementSpec::ControlledCreatureCountersPlacedByController { .. }
+                | ReplacementSpec::DoubleCountersPlacedByController { .. }
+        )
+    });
     // Entry costs are sunk on the current battlefield. In-play trigger
     // drawbacks or a rules restriction can make disposing of this body useful.
     let has_harmful_static =
@@ -1162,6 +1207,9 @@ fn definition_metadata(card: Card) -> Value {
         "uncounterable_kinds": uncounterable_kinds, "cannot_be_countered": card.cannot_be_countered(),
         "equipment": extras.equipment.map(attachment_stats), "aura": aura,
         "has_damage_replacement": has_damage_replacement,
+        "counter_prohibition_kinds": counter_prohibition_kinds,
+        "attached_counter_prohibition": statics.contains("AttachedCounterProhibition"),
+        "has_counter_replacement": has_counter_replacement,
         "has_harmful_static": has_harmful_static,
         "has_negative_body": has_negative_body,
         "has_zone_replacement": extras.zone_replacement.is_some(),

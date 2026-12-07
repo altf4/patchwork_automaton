@@ -39,7 +39,7 @@ PATCHED = {
 def metric_identity():
     files = {name: sha(PROJECT / name) for name in (PATCH, *ASSETS)}
     encoded = json.dumps(files, sort_keys=True, separators=(',', ':')).encode()
-    return dict(version='gameplay-blunders-v6', source_sha256=hashlib.sha256(encoded).hexdigest())
+    return dict(version='gameplay-blunders-v7', source_sha256=hashlib.sha256(encoded).hexdigest())
 
 
 def _stage(original, source, directory):
