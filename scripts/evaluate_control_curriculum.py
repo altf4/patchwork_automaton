@@ -67,11 +67,11 @@ def resolve_control(requested, output, expected=None):
     previous = output / 'protocol.json'
     if directory.name == 'control' and previous.is_file():
         old = read(previous)
-        pinned = old['opponent_checkpoint_sha256']
+        pinned = old.get('sampler_control_policy_sha256', old['opponent_checkpoint_sha256'])
         if expected is not None and pinned != expected:
             raise ValueError('Requested Control differs from the evaluation already in this directory')
         expected = pinned
-        release = old.get('opponent_release')
+        release = old.get('sampler_control_release', old.get('opponent_release'))
         if release is None and pinned == CONTROL:
             release = 'experiment-e-round-0050'
         if not release or Path(release).name != release or release in ('.','..','control'):
@@ -254,7 +254,12 @@ async def score_panel(directory, plan, pool, candidate, control, workers, temper
     if selfplay:
         from patchwork_automaton.replay.blunder_metrics import summarize_blunders
         measurement = summarize_blunders(games)
-        return dict(overall=measurement['coverage'], blunders=measurement, **skip_counts(games))
+        previous = summarize_blunders(dict(game, blunders=(game.get('blunders') or {}).get('v2')) for game in games)
+        if previous['coverage'] != measurement['coverage']:
+            raise ValueError('Previous and current blunder counts require the same scored games')
+        if measurement['native_combat_games'] != measurement['coverage']['scored_games']:
+            raise ValueError('Self-play games require native combat evidence')
+        return dict(overall=measurement['coverage'], blunders=measurement, blunders_v2=previous, **skip_counts(games))
     # This also verifies a complete four-leg crossing for every originally scheduled deal.
     with_adjudications, _ = paired_summary(games, pool)
     overall = direct_score(games, pool)
@@ -314,19 +319,25 @@ def evaluate_engine(args, engine, expected_source, metric, candidate, control, o
 
     selfplay_seed = getattr(args, 'self_play_seed', None)
     selfplay = selfplay_seed is not None
-    if selfplay and (metric is None or args.checkpoint_sha256 != opponent_sha):
-        raise ValueError('A self-play measurement requires the active metric and the same checkpoint in both seats')
+    if selfplay and metric is None:
+        raise ValueError('A self-play measurement requires the active blunder metric')
+    sampler_control = control
+    sampler_sha = opponent_sha
+    if selfplay:
+        control = candidate
+        opponent_sha = args.checkpoint_sha256
+    opponent_name = 'Self-play' if selfplay else 'Control'
     deals = (selfplay_schedule(config, args.games, selfplay_seed, paired_deals) if selfplay
              else weighted_schedule(config, args.games, paired_deals))
     plan = bind_deals(deals, args.checkpoint_sha256, opponent_sha)
-    protocol = dict(learner_checkpoint_sha256=args.checkpoint_sha256, opponent_name='Control',
+    protocol = dict(learner_checkpoint_sha256=args.checkpoint_sha256, opponent_name=opponent_name,
                     opponent_checkpoint_sha256=opponent_sha, policy_manifest_sha256=MANIFEST,
                     control_manifest_sha256=TRAINING_MANIFEST, source_changes=ENGINE_CHANGES,
                     driver_sha256=sha(__file__), scoring_source_sha256=sha(Path(__file__).with_name('run_curriculum_e_ppo.py')),
                     runtime=manifest['runtime'], sampled_temperature=config['policy_temperature'],
                     sampling_seed=config['seed'], family_catalog_sha256=config['family_deck_catalog_sha256'],
                     deal_sha256={'weighted': digest_object(deals)}, schedules={'weighted': digest_object(plan)})
-    if opponent_sha != CONTROL:
+    if not selfplay and opponent_sha != CONTROL:
         protocol['opponent_release'] = control.parent.name
         protocol['opponent_release_manifest_sha256'] = sha(control.parent / 'base-model.json')
     if metric:
@@ -334,7 +345,9 @@ def evaluate_engine(args, engine, expected_source, metric, candidate, control, o
         protocol['source_changes'] = {k: v for k, v in expected_source.items() if manifest['source'].get(k) != v}
     if selfplay:
         protocol.update(mode='independent-selfplay', sampling_seed=selfplay_seed,
-                        weighted_panel_games=args.games, independent_seed_blocks=len(deals))
+                        weighted_panel_games=args.games, independent_seed_blocks=len(deals),
+                        opponent_release=control.parent.name, sampler_control_release=sampler_control.parent.name,
+                        sampler_control_policy_sha256=sampler_sha)
     elif args.games == 10000:
         protocol.update(weighted_panel_games=args.games, independent_seed_blocks=args.games // 4,
                         cohort_seeds=[config['seed'] + i * COHORT_SEED_STRIDE for i in range(args.games // COHORT_GAMES)],
@@ -352,7 +365,7 @@ def evaluate_engine(args, engine, expected_source, metric, candidate, control, o
                                           args.workers, config['policy_temperature'], blunders=metric is not None,
                                           selfplay=selfplay))
         weighted = dict(panel='weighted', learner_checkpoint_sha256=args.checkpoint_sha256,
-                        opponent_name='Control', opponent_checkpoint_sha256=opponent_sha, **summary)
+                        opponent_name=opponent_name, opponent_checkpoint_sha256=opponent_sha, **summary)
         pin(output / 'weighted/summary.json', weighted)
         metrics = {}
         if metric:
@@ -376,7 +389,7 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--workers', type=int, default=32)
     parser.add_argument('--games', type=int, default=1000)
-    parser.add_argument('--self-play-seed', type=int, help='Play distinct weighted deals with the same checkpoint in both seats')
+    parser.add_argument('--self-play-seed', type=int, help='Sample distinct weighted deals and play --checkpoint in both seats')
     parser.add_argument('--historical-protocol', action='store_true', help='Use the original evaluator for an older frozen launch')
     parser.add_argument('--check-only', action='store_true', help='Verify both checkpoint identities, engine and weighted schedule')
     evaluate(parser.parse_args())

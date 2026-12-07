@@ -21,20 +21,24 @@ ASSETS = (
     'src/patchwork_automaton/replay/blunder_answers.py',
     'src/patchwork_automaton/replay/blunder_windows.py',
     'src/patchwork_automaton/replay/blunder_self_loss.py',
+    'src/patchwork_automaton/replay/blunder_choices.py',
+    'src/patchwork_automaton/replay/blunder_combat.py',
+    'src/patchwork_automaton/replay/blunder_damage.py',
+    'src/patchwork_automaton/replay/blunder_stack.py',
     'src/patchwork_automaton/replay/tactical_standard_pool.py',
     'src/patchwork_automaton/data/tactical-standard-cards.json.gz',
 )
 PATCHED = {
     'examples/train_native_ppo.py': '7bd147a5b81235993a8865b9b1d9977a0ccf1a2b7bfcfbad177690ffc97872c3',
     'examples/evaluate_intermediate_rewards.py': '9333cc6d30f9adb1a49e13510d99938ee4062e675b7b9f32bba3476157596f49',
-    'src/patchwork_automaton/rl/standard_imitation.py': '34f8a82eb418f33df27e95fc0ceda9d986b8fd1c8fc36e5f53078f266844926c',
+    'src/patchwork_automaton/rl/standard_imitation.py': '4c25943e1679ed9a6890f21635eb18b82f7f33d9585678420bd6bb43780c4b40',
 }
 
 
 def metric_identity():
     files = {name: sha(PROJECT / name) for name in (PATCH, *ASSETS)}
     encoded = json.dumps(files, sort_keys=True, separators=(',', ':')).encode()
-    return dict(version='gameplay-blunders-v2', source_sha256=hashlib.sha256(encoded).hexdigest())
+    return dict(version='gameplay-blunders-v3', source_sha256=hashlib.sha256(encoded).hexdigest())
 
 
 def _stage(original, source, directory):

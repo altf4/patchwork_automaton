@@ -334,6 +334,8 @@ def _play_standard_game_python(game, *, output=None, model=None, batcher=None,
                         if hasattr(writer,'prepare_native_transition'):
                             writer.prepare_native_transition()
                     raw = match._raw(view.actor.value)
+                    if observer is not None:
+                        observer.prepare(raw, 'guard' if forced is not None else 'policy', (action,), match.native_game)
                     try:
                         updated = (match.native_game.step(raw, int(option.id.split(':')[1])) if option.kind == 'finite'
                                    else match.native_game.act(raw, action))

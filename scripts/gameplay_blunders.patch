@@ -26,7 +26,16 @@
                          audit['automated_dispatches'] += 1
                          audit['automated_primitives'] += len(actions)
                          counts.update(f"p{player}:{action['kind']}" for action in actions)
-@@ -412,6 +417,8 @@
+@@ -395,6 +400,8 @@
+                         if hasattr(writer,'prepare_native_transition'):
+                             writer.prepare_native_transition()
+                     raw = match._raw(view.actor.value)
++                    if observer is not None:
++                        observer.prepare(raw, 'guard' if forced is not None else 'policy', (action,), match.native_game)
+                     try:
+                         updated = (match.native_game.step(raw, int(option.id.split(':')[1])) if option.kind == 'finite'
+                                    else match.native_game.act(raw, action))
+@@ -412,6 +419,8 @@
                          break
                      counts[f"p{player}:{action['kind']}"] += 1
                      match._after_action(updated, view.actor.value, raw['revision'])
@@ -35,7 +44,7 @@
                      controller.applied(raw, action, updated)
                      row['decisions'] += 1
                      events = []
-@@ -445,6 +452,8 @@
+@@ -445,6 +454,8 @@
                  elif row.get('adjudicated') and writer.count and not hasattr(writer, 'publish'):
                      row['trajectories'].append(dict(path=str(writer.path.resolve()), samples=writer.count,
                          player=player, deck=game['decks'][player], partial=True))

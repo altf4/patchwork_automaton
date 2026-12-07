@@ -3,8 +3,12 @@
 from collections.abc import Mapping
 
 from .blunder_answers import answer_context, classify_answer
+from .blunder_choices import ChoiceBlunders
+from .blunder_combat import CombatBlunders
+from .blunder_damage import WastedDamage, supported_damage_cast
 from .blunder_rules import classify_commit, supported_cast
 from .blunder_self_loss import OptionalSelfLoss
+from .blunder_stack import StackBlunders, supported_stack_cast
 from .blunder_windows import WindowBlunders, supported_window_cast
 
 
@@ -21,18 +25,35 @@ def _cast_context(raw, card_id, seat, seq):
                 only_lands=all(obj['kinds'] == 2 for obj in field))
 
 
+def _unique(events):
+    decisions = {}
+    for event in events:
+        decisions.setdefault((event['seq'], event['seat']), event)
+    return [decisions[key] for key in sorted(decisions)]
+
+
 class GameBlunders:
     """One observer per game. Each frame precedes its successfully applied actions."""
 
-    def __init__(self):
+    def __init__(self, *, native_combat=False):
         self.events = []
+        self._added = []
         self._pending = {}
         self._entries = {}
         self._previous_stack = set()
         self._last_seq = -1
         self._windows = WindowBlunders()
         self._self_loss = OptionalSelfLoss()
+        self._stack_blunders = StackBlunders()
+        self._choices = ChoiceBlunders()
+        self._damage = WastedDamage()
+        self._combat = CombatBlunders()
+        self._native_combat = native_combat
         self._casts = {seat: dict(policy_casts=0, supported_casts=0) for seat in ('P0', 'P1')}
+        self._additional_cast_support = {seat: 0 for seat in self._casts}
+
+    def prepare(self, raw, *, source, actions, seq, native_game):
+        self._combat.prepare(raw, source=source, actions=actions, seq=seq, native_game=native_game)
 
     def observe(self, raw, *, source, actions, seq):
         if seq != self._last_seq + 1:
@@ -42,6 +63,12 @@ class GameBlunders:
         loss = self._self_loss.observe(raw, source=source, actions=actions, seq=seq)
         if loss is not None:
             self.events.append(loss)
+        self._added.extend(self._combat.advance(raw, source=source, actions=actions, seq=seq))
+        self._added.extend(self._stack_blunders.advance(raw, seq, source, actions))
+        for event in (self._choices.observe(raw, source=source, actions=actions, seq=seq),
+                      self._damage.advance(raw, seq, actions)):
+            if event is not None:
+                self._added.append(event)
         stack = raw['stack']
         current_stack = {item['id'] for item in stack}
         for item in stack:
@@ -56,8 +83,13 @@ class GameBlunders:
                     continue
                 counts = self._casts[key[0]]
                 counts['policy_casts'] += 1
-                counts['supported_casts'] += int(supported_cast(item) or supported_window_cast(item))
+                supported = supported_cast(item) or supported_window_cast(item)
+                counts['supported_casts'] += int(supported)
+                self._additional_cast_support[key[0]] += int(
+                    not supported and (supported_damage_cast(item) or supported_stack_cast(item)))
                 self._windows.commit(raw, item, cast, seq)
+                self._stack_blunders.commit(raw, item, cast, seq)
+                self._damage.commit(raw, item, cast, seq)
                 # The entry trigger belongs to the new battlefield incarnation.
                 if cast['card'] == 'Awaken the Honored Dead' and ref.get('generation') is not None:
                     self._entries[key] = (ref['generation'] + 1, cast)
@@ -83,17 +115,21 @@ class GameBlunders:
                          if key[1] == announcing_card and cast['turn'] == raw['turn']}
         self._entries = {key: entry for key, entry in self._entries.items() if entry[1]['turn'] == raw['turn']}
         if source == 'policy':
+            cast = self._pending.get((raw.get('actor'), announcing_card))
+            if cast is not None:
+                self._damage.target_menu(raw, actions, cast, announcing=True)
             for action in actions:
                 if action.get('kind') in ('AnnounceCast', 'Cast'):
                     seat, card_id = raw['actor'], action['card']
                     cast = _cast_context(raw, card_id, seat, seq)
                     if cast is not None:
+                        self._damage.target_menu(raw, actions, cast, announcing=False)
                         self._pending[seat, card_id] = cast
 
     def result(self):
-        # A single voluntary decision can satisfy more than one detector.
-        decisions = {}
-        for event in self.events:
-            decisions.setdefault((event['seq'], event['seat']), event)
-        return dict(version=2, events=[decisions[key] for key in sorted(decisions)],
-                    cast_coverage={seat: counts.copy() for seat, counts in self._casts.items()})
+        v2 = dict(version=2, events=_unique(self.events),
+                  cast_coverage={seat: counts.copy() for seat, counts in self._casts.items()})
+        counts = {seat: dict(count, supported_casts=count['supported_casts'] + self._additional_cast_support[seat])
+                  for seat, count in self._casts.items()}
+        return dict(version=3, events=_unique([*self.events, *self._added]), cast_coverage=counts,
+                    native_combat=self._native_combat, v2=v2)
