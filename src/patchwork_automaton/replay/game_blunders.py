@@ -6,10 +6,17 @@ from .blunder_answers import answer_context, classify_answer
 from .blunder_choices import ChoiceBlunders
 from .blunder_combat import CombatBlunders
 from .blunder_damage import WastedDamage, supported_damage_cast
+from .blunder_effects import classify_spell_blunder, supported_effect_cast
 from .blunder_rules import classify_commit, supported_cast
 from .blunder_self_loss import OptionalSelfLoss
 from .blunder_stack import StackBlunders, supported_stack_cast
 from .blunder_windows import WindowBlunders, supported_window_cast
+
+
+_TYPED_FLAGS = {'remove_own_creature', 'pump_opposing_creature', 'empty_creature_sweeper'}
+_ORDINARY_CAST_ACTIONS = {'AnnounceCast', 'Cast'}
+_FACE_CAST_ACTIONS = {'AnnounceAdventure', 'AnnounceOmen', 'AnnounceBack'}
+_CAST_FACES = {'Adventure', 'Omen', 'Back'}
 
 
 def _cast_context(raw, card_id, seat, seq):
@@ -38,6 +45,7 @@ class GameBlunders:
     def __init__(self, *, native_combat=False):
         self.events = []
         self._added = []
+        self._typed = []
         self._pending = {}
         self._entries = {}
         self._previous_stack = set()
@@ -50,7 +58,7 @@ class GameBlunders:
         self._combat = CombatBlunders()
         self._native_combat = native_combat
         self._casts = {seat: dict(policy_casts=0, supported_casts=0) for seat in ('P0', 'P1')}
-        self._additional_cast_support = {seat: 0 for seat in self._casts}
+        self._expanded_casts = {seat: dict(policy_casts=0, supported_casts=0) for seat in self._casts}
 
     def prepare(self, raw, *, source, actions, seq, native_game):
         self._combat.prepare(raw, source=source, actions=actions, seq=seq, native_game=native_game)
@@ -79,17 +87,32 @@ class GameBlunders:
             ref = origin.get('object') or {}
             if item['kind'] == 'Spell':
                 cast = self._pending.pop(key, None)
-                if cast is None or origin.get('card') != cast['card']:
+                if cast is None:
                     continue
-                counts = self._casts[key[0]]
+                state = item.get('cast') or {}
+                same_card = origin.get('card') == cast['card']
+                alternate_face = (cast['action_kind'] in _FACE_CAST_ACTIONS and state.get('face') in _CAST_FACES
+                                  and state.get('physical_card') and (origin.get('facts') or {}).get('name') == cast['card'])
+                if not (same_card or alternate_face):
+                    continue
+                counts = self._expanded_casts[key[0]]
                 counts['policy_casts'] += 1
-                supported = supported_cast(item) or supported_window_cast(item)
-                counts['supported_casts'] += int(supported)
-                self._additional_cast_support[key[0]] += int(
-                    not supported and (supported_damage_cast(item) or supported_stack_cast(item)))
+                legacy = same_card and cast['action_kind'] in _ORDINARY_CAST_ACTIONS
+                supported = legacy and (supported_cast(item) or supported_window_cast(item))
+                if legacy:
+                    old_counts = self._casts[key[0]]
+                    old_counts['policy_casts'] += 1
+                    old_counts['supported_casts'] += int(supported)
+                counts['supported_casts'] += int(supported or supported_damage_cast(item)
+                                                 or supported_stack_cast(item) or supported_effect_cast(item))
                 self._windows.commit(raw, item, cast, seq)
                 self._stack_blunders.commit(raw, item, cast, seq)
                 self._damage.commit(raw, item, cast, seq)
+                typed = classify_spell_blunder(raw, item, cast)
+                if typed:
+                    self._typed.append(dict(seat=key[0], card=origin['card'], turn=cast['turn'],
+                                            step=cast['step'], seq=cast['seq'], commit_seq=seq,
+                                            stack_id=item['id'], **typed))
                 # The entry trigger belongs to the new battlefield incarnation.
                 if cast['card'] == 'Awaken the Honored Dead' and ref.get('generation') is not None:
                     self._entries[key] = (ref['generation'] + 1, cast)
@@ -98,9 +121,10 @@ class GameBlunders:
                 if entry is None or entry[0] != ref.get('generation') or entry[1]['turn'] != raw['turn']:
                     continue
                 cast = entry[1]
+                legacy = True
             else:
                 continue
-            match = classify_answer(raw, item, cast) or classify_commit(raw, item, cast)
+            match = (classify_answer(raw, item, cast) or classify_commit(raw, item, cast)) if legacy else None
             if match:
                 self.events.append(dict(seat=key[0], card=cast['card'], turn=cast['turn'],
                                         step=cast['step'], seq=cast['seq'], commit_seq=seq,
@@ -118,18 +142,25 @@ class GameBlunders:
             cast = self._pending.get((raw.get('actor'), announcing_card))
             if cast is not None:
                 self._damage.target_menu(raw, actions, cast, announcing=True)
+                if raw.get('decision') == 'targets' and any(a.get('kind') == 'ChooseTarget' for a in actions):
+                    cast['effect_target_choices'] = tuple(a['target'] for a in raw.get('actions', ())
+                                                          if a['kind'] == 'ChooseTarget')
             for action in actions:
-                if action.get('kind') in ('AnnounceCast', 'Cast'):
+                if action.get('kind') in _ORDINARY_CAST_ACTIONS | _FACE_CAST_ACTIONS:
                     seat, card_id = raw['actor'], action['card']
                     cast = _cast_context(raw, card_id, seat, seq)
                     if cast is not None:
+                        cast['action_kind'] = action['kind']
                         self._damage.target_menu(raw, actions, cast, announcing=False)
+                        if action['kind'] == 'Cast':
+                            cast['effect_target_choices'] = tuple(a['target'] for a in raw.get('actions', ())
+                                if a['kind'] == 'Cast' and a.get('card') == card_id and a.get('target') is not None)
                         self._pending[seat, card_id] = cast
 
     def result(self):
         v2 = dict(version=2, events=_unique(self.events),
                   cast_coverage={seat: counts.copy() for seat, counts in self._casts.items()})
-        counts = {seat: dict(count, supported_casts=count['supported_casts'] + self._additional_cast_support[seat])
-                  for seat, count in self._casts.items()}
-        return dict(version=3, events=_unique([*self.events, *self._added]), cast_coverage=counts,
+        other = [e for e in self.events if e['kind'] not in _TYPED_FLAGS]
+        return dict(version=4, events=_unique([*other, *self._typed, *self._added]),
+                    cast_coverage={seat: counts.copy() for seat, counts in self._expanded_casts.items()},
                     native_combat=self._native_combat, v2=v2)

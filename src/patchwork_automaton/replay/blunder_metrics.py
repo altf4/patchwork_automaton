@@ -13,7 +13,7 @@ def _counts(row):
     if type(seat) not in (int, str) or seat not in (0, 1, 'P0', 'P1') or not isinstance(evidence, dict):
         return None
     events = evidence.get('events')
-    if (type(evidence.get('version')) is not int or evidence['version'] not in (1, 2, 3)
+    if (type(evidence.get('version')) is not int or evidence['version'] not in (1, 2, 3, 4)
             or evidence.get('available') is False or not isinstance(events, list)):
         return None
     seats = {'P0': Counter(), 'P1': Counter()}
@@ -74,8 +74,8 @@ def summarize_blunders(rows):
             games_with_cast_coverage += 1
             for name, totals in cast_counts.items():
                 casts[name].update(totals)
-    result = dict(version=version or 3, coverage=coverage)
-    if result['version'] == 3:
+    result = dict(version=version or 4, coverage=coverage)
+    if result['version'] >= 3:
         result['native_combat_games'] = native_combat_games
     games = coverage['scored_games']
     for name, by_kind in counts.items():

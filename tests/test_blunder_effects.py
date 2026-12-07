@@ -1,0 +1,90 @@
+import pytest
+
+from patchwork_automaton.replay.blunder_effects import (
+    classify_spell_blunder,
+    spell_roles,
+    supported_effect_cast,
+)
+
+
+def _permanent(object_id, controller, *, card='Bear Cub', kinds=1, counters=None, keywords=0):
+    return dict(id=object_id, reference={'card': object_id, 'generation': 1},
+                controller=controller, owner=controller, zone='Battlefield', kinds=kinds,
+                card=card, name=card, keywords=keywords, toughness=2, counters=counters or {})
+
+
+def _cast(name, target=None, *, mode=None, gift=None):
+    targets = []
+    if target is not None:
+        if isinstance(target, str):
+            targets.append({'target': {'Player': target}})
+        else:
+            targets.append({'target': {'Card': target['id']}, 'object': target['reference']})
+    item = dict(kind='Spell', controller='P0', source={'card': name}, mode=mode, targets=targets)
+    if gift is not None:
+        item['cast'] = {'gift': gift}
+    return item
+
+
+def _check(item, current=(), before=(), options=()):
+    cast = dict(clear_stack=True, field=list(before), seat='P0', effect_target_choices=options)
+    match = classify_spell_blunder({'objects': list(current)}, item, cast)
+    return match['kind'] if match else None
+
+
+@pytest.mark.parametrize(('before', 'current'), [
+    (('Spacecraft',), ()),
+    ((), ('Spacecraft',)),
+    (('Unknown',), ()),
+    ((), ('Unknown',)),
+])
+def test_beyond_the_quiet_checks_both_snapshots_for_any_possible_affected_type(before, current):
+    ships = {'Spacecraft': 'Wurmwall Sweeper', 'Unknown': 'uncatalogued artifact'}
+
+    def board(keys):
+        return [_permanent(2, 'P1', card=ships[key], kinds=16) for key in keys]
+
+    assert _check(_cast('Beyond the Quiet'), board(current), board(before)) is None
+
+
+def test_gift_branch_and_targeted_sweeper():
+    starfall = _cast('Starfall Invocation', gift='Declined')
+    assert _check(starfall) == 'empty_creature_sweeper'
+    promised = _cast('Starfall Invocation', gift={'Promised': {'beneficiary': 'P1'}})
+    assert not supported_effect_cast(promised)
+    assert _check(promised) is None
+
+    shrink = _cast('Wail of War', 'P1', mode=0)
+    assert _check(shrink) == 'empty_creature_sweeper'
+    assert _check(shrink, before=[_permanent(2, 'P1')]) is None
+    assert _check(_cast('Wail of War', mode=1)) is None
+
+
+def test_caster_draw_rider_requires_an_equivalent_legal_alternative():
+    own, opposing = _permanent(1, 'P0'), _permanent(2, 'P1')
+    board = (own, opposing)
+    strike = _cast('Rebellious Strike', opposing)
+    assert _check(strike, current=board, before=board) is None
+    assert _check(strike, current=board, before=board, options=({'Card': own['id']},)) == 'pump_opposing_creature'
+
+
+@pytest.mark.parametrize('protective_traits', [
+    {'keywords': 8192},
+    {'counters': {'named': [['Shield', 1]]}},
+])
+def test_self_destruction_abstains_when_the_target_would_stay(protective_traits):
+    own = _permanent(1, 'P0', **protective_traits)
+    assert _check(_cast('Vote Out', own), current=[own], before=[own]) is None
+
+
+@pytest.mark.parametrize(('card', 'roles'), [
+    ('Season of Gathering', {'pump'}),
+    ('Glacial Dragonhunt', {'removal'}),
+    ('Lithobraking', {'sweeper'}),
+    ('Strategic Betrayal', {'removal'}),
+    ("Sarkhan's Resolve", {'pump', 'removal'}),
+    ('Absorb Essence', {'pump'}),
+    ('Panic Altitude', set()),
+])
+def test_spell_roles_use_compiled_choices_and_trigger_recipes(card, roles):
+    assert spell_roles(card) == frozenset(roles)

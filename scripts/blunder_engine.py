@@ -24,9 +24,11 @@ ASSETS = (
     'src/patchwork_automaton/replay/blunder_choices.py',
     'src/patchwork_automaton/replay/blunder_combat.py',
     'src/patchwork_automaton/replay/blunder_damage.py',
+    'src/patchwork_automaton/replay/blunder_effects.py',
     'src/patchwork_automaton/replay/blunder_stack.py',
     'src/patchwork_automaton/replay/tactical_standard_pool.py',
     'src/patchwork_automaton/data/tactical-standard-cards.json.gz',
+    'src/patchwork_automaton/data/blunder-spell-effects.json.gz',
 )
 PATCHED = {
     'examples/train_native_ppo.py': '7bd147a5b81235993a8865b9b1d9977a0ccf1a2b7bfcfbad177690ffc97872c3',
@@ -38,7 +40,7 @@ PATCHED = {
 def metric_identity():
     files = {name: sha(PROJECT / name) for name in (PATCH, *ASSETS)}
     encoded = json.dumps(files, sort_keys=True, separators=(',', ':')).encode()
-    return dict(version='gameplay-blunders-v3', source_sha256=hashlib.sha256(encoded).hexdigest())
+    return dict(version='gameplay-blunders-v4', source_sha256=hashlib.sha256(encoded).hexdigest())
 
 
 def _stage(original, source, directory):
