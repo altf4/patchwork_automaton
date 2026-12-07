@@ -208,7 +208,7 @@ def run(args):
             execute(PROJECT/'scripts/evaluate_control_curriculum.py','--checkpoint',candidate,
                     '--checkpoint-sha256',candidate_sha,'--output',evaluation,'--control-dir',control_dir,'--control-sha256',CONTROL,
                     '--engine-project',engine,'--runtime',runtime,'--workers',args.eval_workers,
-                    '--games',args.evaluation_games)
+                    '--games',args.evaluation_games,'--historical-protocol')
             outcome = read(evaluation/'completion.json')
             weighted = outcome['panels']['weighted']
             block_count = verify_weighted_schedule(evaluation, recipe, candidate_sha)

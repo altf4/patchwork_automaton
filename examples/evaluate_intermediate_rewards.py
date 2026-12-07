@@ -6,6 +6,7 @@ from pathlib import Path
 
 from examples.evaluate_arena_imitation import evaluation_row
 from examples.train_native_ppo import read_collection, runtime_receipt, source_pins, staged_environment
+from patchwork_automaton.replay.blunder_metrics import summarize_blunders
 from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
 from patchwork_automaton.replay.native_ppo_experiment import INTERMEDIATE_PROTOCOL, pin_json, read
 from patchwork_automaton.rl.hartford_evaluation import outcome_summary, sha256, summarize, validate_row
@@ -91,6 +92,7 @@ async def evaluate(args):
         raise RuntimeError('Incomplete frozen-opponent evaluation')
     games = [checked(results[row['index']]) for row in plan]
     pin_json(output / 'summary.json', dict(arm=config['intermediate_rewards'], round=args.round,
+        blunders=summarize_blunders(games),
         policy_sha256=commits[str(args.round)]['policy.keras'], opponent_checkpoint_sha256=config['parent_sha256'],
         overall=summarize(games, HARTFORD_DECKS), by_learner_deck={
             deck: outcome_summary(g for g in games if g['learner_deck'] == deck) for deck in HARTFORD_DECKS}))

@@ -201,6 +201,8 @@ def exercise():
                 "ValueError: Unsupported schema-213 action fields: {'kind': 'example'}")
     games = [dict(r, status='win', winner_seat=0, draw=False, learner_won=r['learner_seat'] == 0,
                   playback_pipeline='direct', trajectories=[]) for r in plan]
+    games[0]['blunders'] = dict(version=1, events=[dict(seat='P0', kind='self_removal')])
+    games[1]['blunders'] = dict(version=1, events=[])
     games[3].update(status='error', error=rejected, winner_seat=None, learner_won=None, draw=None)
     for game in games:
         trainer.pin_json(root/'handoffs'/f"game-{game['index']}.json", dict(row=game, sha256=trainer.digest_object(game)))
@@ -208,6 +210,8 @@ def exercise():
     with patch.dict(sys.modules, {'patchwork_automaton.replay.experiment_d_training': Mock()}):
         summary = asyncio.run(duel.score_panel(root, plan, 'weighted', Path('no-model'), Path('no-control'), 1, .5))
         resumed = asyncio.run(duel.score_panel(root, plan, 'weighted', Path('no-model'), Path('no-control'), 1, .5))
+        measured = asyncio.run(duel.score_panel(root, plan, 'weighted', Path('no-model'), Path('no-control'),
+                                                1, .5, blunders=True))
         changed = duel.bind_deals(deals, '1' * 64, opponent_sha)
         with pytest.raises(ValueError, match='Resume data changed'):
             asyncio.run(duel.score_panel(root, changed, 'weighted', Path('no-model'), Path('no-control'), 1, .5))
@@ -215,6 +219,10 @@ def exercise():
         with pytest.raises(ValueError, match='Resume data changed'):
             asyncio.run(duel.score_panel(root, changed_opponent, 'weighted', Path('no-model'), Path('no-control'), 1, .5))
     assert summary == resumed
+    assert measured['blunders']['learner']['blunders_per_game'] == .5
+    assert measured['blunders']['opponent']['blunders_per_game'] == 0
+    assert measured['blunders']['coverage'] == dict(scheduled_games=4, scored_games=2, incomplete_games=1,
+                                                    unavailable_games=1)
     assert summary['scheduled'] == 4 and summary['skipped'] == 1
     assert summary['overall']['natural'] == 3 and summary['overall']['natural_score'] == 2/3
     assert summary['including_adjudicated']['games'] == 3

@@ -26,6 +26,7 @@ def test_launch_keeps_frozen_source_and_opponent_on_resume(tmp_path, monkeypatch
     parent, _, identity = launcher.starting_points(run, bench, None, None)
     assert parent.parent == promoted
     assert identity['supplement'] == launcher.SUPPLEMENT
+    assert identity['blunder_metric'] == launcher.metric_identity()
     launcher.pin(run / 'launch.json', identity)
     alias.unlink()
     alias.symlink_to(later)
@@ -34,6 +35,7 @@ def test_launch_keeps_frozen_source_and_opponent_on_resume(tmp_path, monkeypatch
         launcher.starting_points(run, bench, later / 'policy.keras', None)
     legacy = dict(identity)
     del legacy['supplement']
+    del legacy['blunder_metric']
     (run / 'launch.json').write_text(json.dumps(legacy))
     assert launcher.starting_points(run, bench, None, None)[2] == legacy
     (run / 'launch.json').write_text(json.dumps(dict(identity, supplement='different release')))

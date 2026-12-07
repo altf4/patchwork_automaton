@@ -1,6 +1,7 @@
 """Score a saved curriculum checkpoint against the frozen Control on its weighted paired deals."""
 import argparse
 import asyncio
+from contextlib import nullcontext
 import fcntl
 import hashlib
 import json
@@ -33,6 +34,7 @@ PREVIOUS_DRIVER_SHA256 = 'd786bde6df0abcc1dfc160f0b75c14fce09f252fd028f8bb9ecbf7
 PREVIOUS_SCORER_SHA256 = '8170841b14d502cf98cb77eac5cc6c46606ee6a2313f3bd9a4954be180153a16'
 WEIGHTED_1K_DRIVER_SHA256 = 'a38ee3fddc647d002b94ecc1e56a46251b7f6dabfa6ce95b27ee63a1b447d50d'
 EXPERIMENT_G_DRIVER_SHA256 = '93d8bef943855746a440c90e470c762b7ecdf4f0206189625cdec380e81404b4'
+PRE_METRIC_DRIVER_SHA256 = 'f2fee8f82f5421180144ab8072204061ebf1237bbfeafa8b4692fd863018c898'
 # These numbers distinguish two frozen inference replicas; neither checkpoint is updated.
 CANDIDATE_VERSION = 1
 CONTROL_VERSION = 0
@@ -142,7 +144,7 @@ def pin_evaluation_protocol(path, protocol):
     if path.is_file():
         old = read(path)
         old_driver = old.get('driver_sha256')
-        registered = (old_driver == EXPERIMENT_G_DRIVER_SHA256
+        registered = (old_driver in (EXPERIMENT_G_DRIVER_SHA256, PRE_METRIC_DRIVER_SHA256)
                       or (old_driver == WEIGHTED_1K_DRIVER_SHA256 and protocol['deal_sha256'] == DEALS_SHA256))
         if registered and old_driver != protocol['driver_sha256'] and old == dict(protocol, driver_sha256=old_driver):
             pin(path.parent / 'driver-continuations' / (protocol['driver_sha256'] + '.json'),
@@ -173,7 +175,7 @@ def pin_completion(path, result):
     pin_amendment(path, result, matches_previous)
 
 
-async def score_panel(directory, plan, pool, candidate, control, workers, temperature):
+async def score_panel(directory, plan, pool, candidate, control, workers, temperature, *, blunders=False):
     from examples.evaluate_arena_imitation import evaluation_row
     from examples.train_native_ppo import admit_game_row, read_collection, record_skip, skip_counts
     from patchwork_automaton.replay.experiment_e_training import paired_summary
@@ -231,15 +233,35 @@ async def score_panel(directory, plan, pool, candidate, control, workers, temper
     with_adjudications, _ = paired_summary(games, pool)
     overall = direct_score(games, pool)
     combo = direct_score([r for r in games if r['learner_deck'].startswith('Combo /')], pool)
-    return dict(overall=overall, combo_learner=combo, including_adjudicated=with_adjudications,
-                **skip_counts(games))
+    result = dict(overall=overall, combo_learner=combo, including_adjudicated=with_adjudications, **skip_counts(games))
+    if blunders:
+        from patchwork_automaton.replay.blunder_metrics import summarize_blunders
+        result['blunders'] = summarize_blunders(games)
+    return result
 
 
 def evaluate(args):
+    from blunder_engine import metric_identity, observation_engine
+
     engine = args.engine_project.resolve(strict=True)
     candidate = args.checkpoint.resolve(strict=True)
     verify_model(candidate, args.checkpoint_sha256)
     control, opponent_sha, manifest = resolve_control(args.control_dir, args.output, args.control_sha256)
+    source = {**manifest['source'], **ENGINE_CHANGES}
+    saved = args.output / 'protocol.json'
+    metric = None
+    if saved.is_file():
+        metric = read(saved).get('blunder_metric')
+        if metric is not None and (args.historical_protocol or metric != metric_identity()):
+            raise ValueError('Gameplay blunder definition differs from the saved evaluation')
+    elif not args.historical_protocol:
+        metric = metric_identity()
+    build = observation_engine(engine, source) if metric else nullcontext((engine, source))
+    with build as (selected_engine, expected_source):
+        return evaluate_engine(args, selected_engine, expected_source, metric, candidate, control, opponent_sha, manifest)
+
+
+def evaluate_engine(args, engine, expected_source, metric, candidate, control, opponent_sha, manifest):
     config = manifest['config']
     if args.workers < 1:
         raise ValueError('At least one game worker is required')
@@ -254,7 +276,7 @@ def evaluate(args):
     from examples import train_native_ppo as trainer
     from patchwork_automaton.replay.experiment_d_training import configure_workers
     from patchwork_automaton.replay.experiment_e_training import paired_deals
-    if trainer.PROJECT != engine or trainer.source_pins(outcome_only=True) != {**manifest['source'], **ENGINE_CHANGES}:
+    if trainer.PROJECT != engine or trainer.source_pins(outcome_only=True) != expected_source:
         raise ValueError('Evaluation engine differs from the admitted source used for paired play')
     runtime = args.runtime.resolve(strict=True)
     trainer.staged_environment(argparse.Namespace(intermediate_rewards='universal', playback='direct',
@@ -276,6 +298,9 @@ def evaluate(args):
     if opponent_sha != CONTROL:
         protocol['opponent_release'] = control.parent.name
         protocol['opponent_release_manifest_sha256'] = sha(control.parent / 'base-model.json')
+    if metric:
+        protocol['blunder_metric'] = metric
+        protocol['source_changes'] = {k: v for k, v in expected_source.items() if manifest['source'].get(k) != v}
     if args.games == 10000:
         protocol.update(weighted_panel_games=args.games, independent_seed_blocks=args.games // 4,
                         cohort_seeds=[config['seed'] + i * COHORT_SEED_STRIDE for i in range(args.games // COHORT_GAMES)],
@@ -290,11 +315,15 @@ def evaluate(args):
         pin_evaluation_protocol(output / 'protocol.json', protocol)
         print(f'Evaluating weighted ({len(plan)} games)', flush=True)
         summary = asyncio.run(score_panel(output / 'weighted', plan, 'weighted', candidate, control,
-                                          args.workers, config['policy_temperature']))
+                                          args.workers, config['policy_temperature'], blunders=metric is not None))
         weighted = dict(panel='weighted', learner_checkpoint_sha256=args.checkpoint_sha256,
                         opponent_name='Control', opponent_checkpoint_sha256=opponent_sha, **summary)
         pin(output / 'weighted/summary.json', weighted)
-        print(json.dumps(dict(panel='weighted', **summary['overall'])), flush=True)
+        metrics = {}
+        if metric:
+            metrics = {f'{role}_blunders_per_game': summary['blunders'][role]['blunders_per_game']
+                       for role in ('learner', 'opponent')}
+        print(json.dumps(dict(panel='weighted', **summary['overall'], **metrics)), flush=True)
         verify_model(candidate, args.checkpoint_sha256)
         verify_model(control, opponent_sha)
         pin_completion(output / 'completion.json', dict(success=True, protocol_sha256=sha(output / 'protocol.json'),
@@ -312,5 +341,6 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--workers', type=int, default=32)
     parser.add_argument('--games', type=int, choices=(1000, 10000), default=1000)
+    parser.add_argument('--historical-protocol', action='store_true', help='Use the original evaluator for an older frozen launch')
     parser.add_argument('--check-only', action='store_true', help='Verify both checkpoint identities, engine and weighted schedule')
     evaluate(parser.parse_args())
