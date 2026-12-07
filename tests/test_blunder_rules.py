@@ -1,7 +1,10 @@
 """High-precision native stack rulings and intentional lookalikes."""
 import unittest
 
-from patchwork_automaton.replay.blunder_rules import AWAKEN, classify_commit, supported_cast
+from patchwork_automaton.replay.blunder_rules import classify_commit, source_definition, supported_cast
+
+
+AWAKEN = 'Awaken the Honored Dead'
 
 
 def permanent(name='Savannah Lions', seat='P0', number=1, kinds=1, **changes):
@@ -15,13 +18,21 @@ def spell(name, target=None, *, number=10, seat='P0', source=20, **changes):
 
 
 def rule(item, field=(), other=(), **summary):
+    objects = {obj['id']: obj for obj in field}
+    targets = [dict(bound, object=bound['object'] or objects.get(bound['target'].get('Card'), {}).get('reference'))
+               for bound in item['targets']]
+    item = dict(item, targets=targets)
     raw = dict(stack=[*other, item], objects=list(field))
-    cast = dict(clear_stack=not other, opponent_creatures=sum(
-        o['controller'] != item['controller'] and bool(o['kinds'] & 1) for o in field))
+    cast = dict(clear_stack=not other, field=summary.pop('before', list(field)), seat=item['controller'])
     return classify_commit(raw, item, cast | summary)
 
 
 class BlunderRulesTests(unittest.TestCase):
+    def test_wire_token_identity_with_boolean_stack_facts(self):
+        identity = '@token/59b66240bb98286822bcf47d'
+        item = {'source': {'card': identity, 'facts': {'token': True}}}
+        self.assertEqual(source_definition(item)['identity'], identity)
+
     def test_own_removal_checks_controller_ownership_zone_target_incarnation_and_side_effects(self):
         body = permanent()
         for name in ['Murder', 'Death in the Family', 'Stab', 'Shock', 'Bovine Intervention', 'Moment of Craving']:
@@ -47,8 +58,8 @@ class BlunderRulesTests(unittest.TestCase):
                  permanent('Multiversal Passage', number=3, seat='P1', kinds=2)]
         self.assertEqual(rule(sweep, field)['kind'], 'empty_creature_sweeper')
         self.assertEqual(rule(spell('Pyroclasm'), [permanent()])['kind'], 'empty_creature_sweeper')
-        self.assertIsNone(rule(sweep, field, opponent_creatures=1))
-        self.assertIsNone(rule(sweep, [permanent(seat='P1')], opponent_creatures=0))
+        self.assertIsNone(rule(sweep, field, before=[*field, permanent(seat='P1', number=4)]))
+        self.assertIsNone(rule(sweep, [permanent(seat='P1')], before=[]))
         self.assertIsNone(rule(sweep, [permanent('Vengeful Bloodwitch')]))
         self.assertIsNone(rule(sweep, [permanent('Firebending Student')]))
         self.assertIsNone(rule(spell('Worlds Within Worlds'), []))

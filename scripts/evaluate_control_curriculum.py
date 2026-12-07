@@ -254,12 +254,9 @@ async def score_panel(directory, plan, pool, candidate, control, workers, temper
     if selfplay:
         from patchwork_automaton.replay.blunder_metrics import summarize_blunders
         measurement = summarize_blunders(games)
-        previous = summarize_blunders(dict(game, blunders=(game.get('blunders') or {}).get('v2')) for game in games)
-        if previous['coverage'] != measurement['coverage']:
-            raise ValueError('Previous and current blunder counts require the same scored games')
         if measurement['native_combat_games'] != measurement['coverage']['scored_games']:
             raise ValueError('Self-play games require native combat evidence')
-        return dict(overall=measurement['coverage'], blunders=measurement, blunders_v2=previous, **skip_counts(games))
+        return dict(overall=measurement['coverage'], blunders=measurement, **skip_counts(games))
     # This also verifies a complete four-leg crossing for every originally scheduled deal.
     with_adjudications, _ = paired_summary(games, pool)
     overall = direct_score(games, pool)

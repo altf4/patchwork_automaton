@@ -18,6 +18,7 @@ ASSETS = (
     'src/patchwork_automaton/replay/blunder_metrics.py',
     'src/patchwork_automaton/replay/blunder_observer.py',
     'src/patchwork_automaton/replay/blunder_rules.py',
+    'src/patchwork_automaton/replay/blunder_catalogue.py',
     'src/patchwork_automaton/replay/blunder_answers.py',
     'src/patchwork_automaton/replay/blunder_windows.py',
     'src/patchwork_automaton/replay/blunder_self_loss.py',
@@ -26,8 +27,6 @@ ASSETS = (
     'src/patchwork_automaton/replay/blunder_damage.py',
     'src/patchwork_automaton/replay/blunder_effects.py',
     'src/patchwork_automaton/replay/blunder_stack.py',
-    'src/patchwork_automaton/replay/tactical_standard_pool.py',
-    'src/patchwork_automaton/data/tactical-standard-cards.json.gz',
     'src/patchwork_automaton/data/blunder-spell-effects.json.gz',
 )
 PATCHED = {
@@ -40,7 +39,7 @@ PATCHED = {
 def metric_identity():
     files = {name: sha(PROJECT / name) for name in (PATCH, *ASSETS)}
     encoded = json.dumps(files, sort_keys=True, separators=(',', ':')).encode()
-    return dict(version='gameplay-blunders-v5', source_sha256=hashlib.sha256(encoded).hexdigest())
+    return dict(version='gameplay-blunders-v6', source_sha256=hashlib.sha256(encoded).hexdigest())
 
 
 def _stage(original, source, directory):

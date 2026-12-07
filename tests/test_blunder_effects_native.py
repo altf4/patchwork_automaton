@@ -33,6 +33,7 @@ class Scenario:
     target: tuple[str, str] | None = None
     mode: int | None = None
     omen: str | None = None
+    x: int | None = None
 
 
 def _play(case):
@@ -78,6 +79,9 @@ def _play(case):
                 move = AUTO_PAY
             elif option('ChooseMode') is not None and case.mode is not None:
                 move = next(a for a in menu if a['kind'] == 'ChooseMode' and a['mode'] == case.mode)
+            elif option('ChooseX') is not None and case.x is not None:
+                # The menu samples the domain, while RustMage accepts any legal value in it.
+                move = dict(kind='ChooseX', value=case.x)
             elif decision == 'targets' and cast is not None and case.target is not None and committed is None:
                 if target_selected:
                     move = option('FinishTargets')
@@ -105,7 +109,7 @@ def _play(case):
                     if move is None and actor == 'P0' and all(
                         (f'P{seat}', name) in {(o['controller'], o['name']) for o in field}
                         for seat, board in enumerate(case.board) for name in board
-                    ) and len(available) >= catalogue[case.spell].mana_value:
+                    ) and len(available) >= catalogue[case.spell].mana_value + (case.x or 0):
                         move = option(announce, case.spell)
                         if move is not None:
                             cast = move['card']
@@ -202,6 +206,17 @@ def test_native_compound_sweep_strips_indestructible_and_respects_vehicle_filter
     _, field, events = _play(Scenario('Spectacular Pileup', ((INDESTRUCTIBLE,), enemy), expected))
     assert not any(obj['name'] == INDESTRUCTIBLE for obj in field)
     assert any(obj['controller'] == 'P1' and obj['name'] in enemy for obj in field) is enemy_survives
+    assert [event['kind'] for event in events] == ([expected] if expected else [])
+
+
+@pytest.mark.skipif(not (RUNTIME / 'librustmage.so').is_file(), reason='Requires the pinned native RustMage runtime')
+@pytest.mark.parametrize('opposing_creature', (False, True))
+def test_native_sweeper_with_engine_bound_mana_threshold(opposing_creature):
+    enemy = (INDESTRUCTIBLE,) if opposing_creature else ()
+    expected = None if opposing_creature else 'empty_creature_sweeper'
+    item, field, events = _play(Scenario('Day of Black Sun', ((INDESTRUCTIBLE,), enemy), expected, x=2))
+    assert item['x'] == 2
+    assert not any(obj['name'] == INDESTRUCTIBLE for obj in field)
     assert [event['kind'] for event in events] == ([expected] if expected else [])
 
 

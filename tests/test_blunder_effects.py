@@ -68,6 +68,15 @@ def test_caster_draw_rider_requires_an_equivalent_legal_alternative():
     assert _check(strike, current=board, before=board, options=({'Card': own['id']},)) == 'pump_opposing_creature'
 
 
+def test_untap_rider_requires_the_same_untapped_target_at_both_snapshots():
+    enemy = dict(_permanent(1, 'P1'), tapped=False)
+    tapped = dict(enemy, tapped=True)
+    launch = _cast('Pillar Launch', enemy)
+    assert _check(launch, current=[enemy], before=[enemy]) == 'pump_opposing_creature'
+    assert _check(launch, current=[tapped], before=[enemy]) is None
+    assert _check(launch, current=[enemy], before=[tapped]) is None
+
+
 @pytest.mark.parametrize('protective_traits', [
     {'keywords': 8192},
     {'counters': {'named': [['Shield', 1]]}},

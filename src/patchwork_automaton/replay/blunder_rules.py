@@ -1,125 +1,82 @@
-"""Conservative, public-state rules for completed voluntary spell casts.
+"""Shared proof predicates over compiled RustMage card and ability definitions."""
 
-Rules describe the choice at commitment. They do not require the spell to
-resolve: an opponent countering a bad cast does not undo the choice.
-"""
+from collections.abc import Mapping
 from functools import lru_cache
-import re
 
-from .tactical_standard_pool import standard_role_cards
-
-
-AWAKEN = 'Awaken the Honored Dead'
-CREATURE, LAND = 1, 2  # Direct snapshot kind bits.
-_COLOR = r'(?:white|blue|black|red|green)'
-_OBJ = r'(?:creature|artifact|enchantment|planeswalker|vehicle|spacecraft|nonland permanent|permanent)'
-_RESTRICTION = (rf'(?:(?:attacking or blocking|attacking|blocking|tapped|untapped|non-?[a-z]+|'
-                rf'{_COLOR}(?: or {_COLOR})?) )?')
-_SUFFIX = (r'(?: with (?:(?:power or toughness|mana value|power|toughness) [0-9]+(?: or (?:less|greater))?'
-           r'|flying)| an opponent controls)?')
-_REMOVE = re.compile(rf'(?:destroy|exile) target {_RESTRICTION}{_OBJ}(?:, {_OBJ},)?(?: or {_OBJ})?{_SUFFIX}\.'
-                     r"(?: it can't be regenerated\.)?")
-_SHRINK = re.compile(r'target creature gets -(\d+)/-(\d+) until end of turn\.')
-_SWEEP = re.compile(r"(?:(?:this spell|~) can't be countered\. )?(?:(?:destroy|exile) all creatures"
-                    r'|~ deals [1-9]\d* damage to each creature|all creatures get -[1-9]\d*/-[1-9]\d* until end of turn)\.'
-                    r"(?: they can't be regenerated\.)?")
-_COUNTER = re.compile(r'counter target (?:(?:artifact|enchantment|creature|noncreature|instant|sorcery'
-                      r'|red|green|white|blue|black)(?: or (?:artifact|enchantment|creature|instant|sorcery'
-                      r'|red|green|white|blue|black))? )?spell(?: with mana value \d+(?: or (?:greater|less))?)?\.')
-_PUMP = re.compile(r'target (?:attacking |blocking )?creature gets \+(\d+)/\+(\d+)'
-                   r'(?: and gains (?:first strike|double strike|trample|flying|reach|indestructible|lifelink|vigilance))?'
-                   r' until end of turn\.')
-_BURN = re.compile(r'~ deals ([1-9]\d*) damage to any target\.')
-_CONDITION = re.compile(r'\b(?:whenever|when|if|as long as) ([^,.\n]+)')
-_NEGATIVE_BODY = re.compile(r'you (?:lose|discard|sacrifice|skip)|(?:can.t|cannot) (?:win|cast|gain|draw)'
-                            r'|unless you|each opponent (?:draws|creates|gains)|return it to|transform|disturb'
-                            r'|afterlife|soulshift|enduring|earthbend')
-_KEYWORDS = re.compile(r'(?:(?:flying|vigilance|reach|trample|haste|deathtouch|defender|lifelink'
-                       r'|first strike|double strike|flash|menace)(?:, |\n|$))+')
-_MANA = re.compile(r'\{t\}: add \{[wubrgc]\}\.')
-_SELECT = re.compile(r'(?:kicker (?:\{[0-9wubrg]+\})+ )?look at the top (?:[a-z]+|\d+) cards of your library'
-                     r'(?:, where x is the number of lands you control)?\. put one of (?:them|those cards) into your hand\. '
-                     r'(?:if this spell was kicked, put two of those cards into your hand instead\. )?'
-                     r'put the rest on the bottom of your library in (?:a random|any) order\.')
+from .blunder_catalogue import definition, object_definition, spell_definition, token_identity
 
 
-@lru_cache(maxsize=1)
-def _catalogue():
-    return {card.name: card for card in standard_role_cards()}
+CREATURE, LAND = 1, 2
+_DRAW_MODIFIERS = {'CantDrawCards', 'SkipEmptyLibraryDraws', 'DoubleDraw', 'DoubleDrawExceptFirst',
+                   'ConditionalDoubleDraw', 'AdditionalDrawWithAtMostOneCard'}
+_GAME_HAZARDS = ('retarget', 'temporary_controls', 'delayed_returns', 'delayed_sacrifices',
+                 'death_exile_replacements', 'replacement_choice', 'zone_replacement_choice')
 
 
-@lru_cache(maxsize=None)
-def _text(name):
-    card = _catalogue().get(name)
-    # Alternate faces and transformed objects need a face-specific binding.
-    if card is None or card.layout != 'normal':
+def source_definition(item):
+    source = item.get('source') or {}
+    facts = source.get('facts') or {}
+    return definition(token_identity(facts) or source.get('card'))
+
+
+def _ability(item):
+    if item.get('is_copy') or item.get('copy_event') or item.get('borrowed_slot') is not None:
         return None
-    return re.sub(r'\([^()]*\)', '', card.oracle_text.lower()).replace(name.lower(), '~').replace('’', "'").strip()
-
-
-@lru_cache(maxsize=None)
-def _source_rule(name):
-    text = _text(name)
-    card = _catalogue().get(name)
-    if not text or not {'Instant', 'Sorcery'}.intersection(card.type_line.split(' — ')[0].split()):
+    kind = item.get('kind')
+    if not isinstance(kind, Mapping):
         return None
-    # Cycling is an ability used from hand. The caller observed an actual
-    # normal spell, not this alternative action.
-    text = re.sub(r'\ncycling (?:\{[0-9wubrg]+\})+$', '', text).replace('\n', ' ')
-    # Match the entire spell. "Destroy target creature. Its controller
-    # creates ..." and blink, modal, cantrip, and additional-cost spells abstain.
-    for kind, pattern in (('sweep', _SWEEP), ('remove', _REMOVE), ('shrink', _SHRINK),
-                          ('counter', _COUNTER), ('pump', _PUMP), ('burn', _BURN)):
-        match = pattern.fullmatch(text)
-        if match and (kind != 'pump' or any(map(int, match.groups()))):
-            return kind, tuple(map(int, match.groups()))
+    for label, key in (('TriggeredAbility', 'triggered'), ('ActivatedAbility', 'activated')):
+        slot = (kind.get(label) or {}).get('ability')
+        if type(slot) is int:
+            slots = (source_definition(item) or {}).get(key, ())
+            return slots[slot] if 0 <= slot < len(slots) else None
     return None
+
+
+def ability_program(item):
+    return (_ability(item) or {}).get('program')
+
+
+def item_program(item):
+    if item.get('kind') != 'Spell':
+        return ability_program(item)
+    if item.get('is_copy') or item.get('copy_event'):
+        return None
+    spell = spell_definition((item.get('source') or {}).get('card')) or {}
+    mode = item.get('mode')
+    modes = spell.get('modes', ())
+    branch = spell.get('plain') if mode is None else modes[mode] if type(mode) is int and 0 <= mode < len(modes) else None
+    return (branch or {}).get('program')
 
 
 @lru_cache(maxsize=None)
 def _possible_payoffs(name):
-    card = _catalogue().get(name)
-    if card is None:
+    native = definition(name)
+    if native is None:
         return None
-    # Triggers on either face of a transforming permanent can veto a label.
-    text = '\n'.join(re.sub(r'\([^()]*\)', '', f.oracle_text.lower()) for f in card.faces)
-    flags = set()
-    for condition in _CONDITION.findall(text):
-        if re.search(r'\bcast(?:s)?\b', condition) and re.search(r'spell|instant|sorcery', condition):
-            if re.search(r'\byou(?: have)? cast', condition):
-                flags.add('own_cast')
-            elif re.search(r'opponents? casts?', condition):
-                flags.add('opposing_cast')
-            else:
-                flags.add('cast')
-        if re.search(r'\bdies?\b|leaves? the battlefield|sacrific|graveyard|exil', condition):
-            flags.add('death')
-        if 'target' in condition:
-            flags.add('target')
-        if re.search(r'damage|loses? life|lost life|life total', condition):
-            flags.add('damage')
-        if re.search(r'cards? (?:from|into|in) (?:a |your |their |an opponent.s )?(?:hand|library)', condition):
-            flags.add('library')
-    if re.search(r'\b(?:prowess|magecraft|storm|delirium)\b', text):
-        flags.add('own_cast')
-    if re.search(r'\b(?:valiant|heroic)\b', text):
-        flags.add('target')
-    if re.search(r'\b(?:undying|persist|morbid|descend)\b', text):
+    flags = {event for trigger in native['triggered'] for event in trigger['events']}
+    if native['has_zone_replacement']:
         flags.add('death')
-    if re.search(r'\b(?:enrage|bloodthirst|redirect|prevent)\b|damage[^.\n]*(?:instead|lifelink)', text):
+    if native['has_damage_replacement']:
         flags.add('damage')
-    if re.search(r'\b(?:instant|sorcery|noncreature) spells?[^.\n]*(?:lifelink|copy|copies)', text):
-        flags.add('own_cast')
-    return flags
+    if _DRAW_MODIFIERS.intersection(native['statics']):
+        flags.add('library')
+    return frozenset(flags)
 
 
 def _field_payoff(obj, events, seat):
-    flags = _possible_payoffs(obj.get('name'))
-    if flags is None:
-        # The Empower Jace factory produces a token with two loyalty abilities
-        # (surveil and draw) and no triggered or static ability.
-        return (obj.get('token') or {}).get('factory_identity') != '@token/jace-planeswalker'
-    return bool(flags & events or ('own_cast' if obj['controller'] == seat else 'opposing_cast') in flags)
+    native = object_definition(obj)
+    if (native is None or obj.get('acquired_triggers')
+            or (obj.get('abilities') or {}).get('grants')):
+        return True
+    flags = _possible_payoffs(native.get('identity', native['name']))
+    return (flags is None or bool(flags & events)
+            or ('cast' in events and ('own_cast' if obj['controller'] == seat else 'opposing_cast') in flags))
+
+
+def _harmful_body(obj):
+    native = object_definition(obj)
+    return native is None or native['has_negative_body']
 
 
 def _ordinary(item, seat):
@@ -130,130 +87,115 @@ def _ordinary(item, seat):
             and cast.get('origin', 'Hand') == 'Hand')
 
 
-def supported_cast(item):
-    """Whether the registered rules recognize this ordinary physical spell."""
-    seat = item.get('controller')
-    name = (item.get('source') or {}).get('card')
-    return seat in ('P0', 'P1') and _ordinary(item, seat) and (name == AWAKEN or _source_rule(name) is not None)
+def pure_effect(name):
+    native = spell_definition(name) or {}
+    plain = native.get('plain') or {}
+    program = plain.get('program', ())
+    if len(program) == 1 and not native.get('has_additional_cost') and not program[0].get('unsupported'):
+        return program[0]
+    return None
+
+
+@lru_cache(maxsize=None)
+def _source_rule(name):
+    from .blunder_effects import _profile
+
+    effect = pure_effect(name)
+    if effect and effect['op'] == 'Counter':
+        return 'counter', ()
+    profile = _profile(dict(kind='Spell', controller='P0', source={'card': name}))
+    if profile is None:
+        return None
+    kind, program, _ = profile
+    if kind == 'damage':
+        return 'burn', (program[0]['amount'],)
+    if kind == 'shrink':
+        return 'shrink', (-program[0]['power'], -program[0]['toughness'])
+    return {'removal': 'remove', 'sweeper': 'sweep'}.get(kind, kind), ()
+
+
+def _benign_spell(spell):
+    native = source_definition(spell)
+    if native and native.get('is_simple_creature'):
+        return True
+    plain = (spell_definition((spell.get('source') or {}).get('card')) or {}).get('plain') or {}
+    program = plain.get('program', ())
+    return (bool(program) and not plain.get('target_zones')
+            and all(step['op'] in ('IfKicked', 'Skip', 'SelectLibraryTo') for step in program)
+            and any(step['op'] == 'SelectLibraryTo' for step in program)
+            and all(step.get('to_hand') is True for step in program if step['op'] == 'SelectLibraryTo'))
 
 
 def _safe_counter_target(raw, item, target, seat, field):
-    # Countering one's own sweeper, harmful trigger-bearing permanent, or
-    # redirected spell can save the game. Certify only an otherwise benign spell.
-    others = [s for s in raw['stack'] if s['id'] != item['id']]
+    others = [spell for spell in raw['stack'] if spell['id'] != item['id']]
     if len(others) != 1:
         return False
     spell = others[0]
-    src = spell.get('source') or {}
+    source = spell.get('source') or {}
     if (not _ordinary(spell, seat) or spell.get('controller') != seat
-            or target not in ({'Spell': src.get('id')}, {'Stack': spell['id']})):
+            or target not in ({'Spell': source.get('id')}, {'Stack': spell['id']})):
         return False
-    name = src.get('card')
-    text = _text(name)
-    if text is None:
+    if _benign_spell(spell):
+        return True
+    rule = _source_rule(source.get('card'))
+    targets = spell.get('targets', ())
+    if rule is None or len(targets) != 1:
         return False
-    if 'Creature' in _catalogue()[name].type_line and (not text or _KEYWORDS.fullmatch(text) or _MANA.fullmatch(text)):
-        return True
-    if _SELECT.fullmatch(' '.join(text.split())):
-        return True
+    kind, _ = rule
+    chosen = targets[0]['target']
     opposing = 'P1' if seat == 'P0' else 'P0'
-    rule = _source_rule(name)
-    if rule is None or len(spell.get('targets', ())) != 1:
-        return False
-    original_target = spell['targets'][0].get('target')
-    if rule[0] == 'burn' and original_target == {'Player': opposing}:
+    if kind == 'burn' and chosen == {'Player': opposing}:
         return True
-    for obj in field:
-        if original_target == {'Card': obj.get('id')} and obj['kinds'] & CREATURE:
-            return ((rule[0] == 'pump' and obj['controller'] == seat)
-                    or (rule[0] == 'remove' and obj['controller'] == opposing))
-    return False
+    return any(chosen == {'Card': obj['id']} and obj['kinds'] & CREATURE
+               and ((kind == 'pump' and obj['controller'] == seat)
+                    or (kind == 'remove' and obj['controller'] == opposing)) for obj in field)
 
 
-def classify_commit(raw, item, cast_raw_summary):
-    """Return one witnessed mistake or None. The caller binds voluntary casts.
+def _entry_destroy(trigger):
+    targets = trigger['target_groups']
+    return ((trigger['condition'] == 'SelfEnters' or trigger.get('chapter') == 1)
+            and len(targets) == 1 and targets[0]['minimum'] == targets[0]['maximum'] == 1
+            and len(trigger['program']) == 1 and trigger['program'][0]['op'] == 'Destroy')
 
-    source, controller, target and kind bits are read from the public Direct
-    snapshot. Any uncertain board payoff, unsupported effect, or target change
-    abstains. Activated abilities and copies have no voluntary cast to attribute.
-    """
+
+@lru_cache(maxsize=None)
+def has_destroying_entry(name):
+    return any(_entry_destroy(trigger) for trigger in (definition(name) or {}).get('triggered', ()))
+
+
+def supported_cast(item):
     seat = item.get('controller')
-    if seat not in ('P0', 'P1') or not isinstance(cast_raw_summary, dict):
+    name = (item.get('source') or {}).get('card')
+    return seat in ('P0', 'P1') and _ordinary(item, seat) and (
+        has_destroying_entry(name) or _source_rule(name) is not None
+    )
+
+
+def classify_commit(raw, item, cast):
+    """Classify a bound cast or an entry trigger of that exact permanent."""
+    from .blunder_effects import classify_spell_blunder
+
+    seat = item.get('controller')
+    if seat not in ('P0', 'P1') or any(raw.get(key) for key in _GAME_HAZARDS):
         return None
+    field = [obj for obj in raw['objects'] if obj.get('zone') == 'Battlefield']
     source = item.get('source') or {}
-    name = source.get('card')
-    awaken = (name == AWAKEN and item.get('kind') == {'TriggeredAbility': {'ability': 0}}
-              and not item.get('is_copy') and not item.get('copy_event'))
-    if not awaken and not _ordinary(item, seat):
-        return None
-    rule = None if awaken else _source_rule(name)
-    if not awaken and rule is None:
-        return None
-    if (raw.get('retarget') or raw.get('temporary_controls') or raw.get('delayed_returns')
-            or raw.get('delayed_sacrifices') or raw.get('death_exile_replacements') or raw.get('replacement_choice')):
-        return None
-    if 'objects' not in raw or 'stack' not in raw:
-        return None
-    field = [o for o in raw['objects'] if o.get('zone') == 'Battlefield']
-    if any(not isinstance(o.get('kinds'), int) or o.get('controller') not in ('P0', 'P1') for o in field):
-        return None
-    kind = 'entry' if awaken else rule[0]
-    events = {'cast'}
-    if kind != 'sweep':
-        events.add('target')
-    if kind in ('entry', 'remove', 'shrink', 'burn') or (kind == 'sweep' and any(o['kinds'] & CREATURE for o in field)):
-        events.add('death')
-    if kind == 'burn' or (kind == 'sweep' and 'death' in events and 'damage' in _text(name)):
-        events.add('damage')
-    if kind == 'counter':
-        events.add('library')
-    if any(_field_payoff(o, events, seat) for o in field if not (awaken and o.get('id') == source.get('id'))):
-        return None
     targets = item.get('targets', ())
     target = targets[0].get('target') if len(targets) == 1 else None
-    empty_stack = cast_raw_summary.get('clear_stack') is True
-    if awaken:
-        nonlands = [o for o in field if not o['kinds'] & LAND]
-        if (empty_stack and cast_raw_summary.get('only_lands') is True and len(nonlands) == 1
-                and nonlands[0].get('name') == AWAKEN and nonlands[0].get('controller') == seat
-                and nonlands[0].get('id') == source.get('id') and target == {'Card': source['id']}):
+    if isinstance(item['kind'], Mapping):
+        trigger = _ability(item)
+        nonlands = [obj for obj in field if not obj['kinds'] & LAND]
+        if (trigger and _entry_destroy(trigger) and cast.get('only_lands') and cast.get('clear_stack')
+                and len(nonlands) == 1 and nonlands[0]['controller'] == seat
+                and nonlands[0]['id'] == source.get('id') and target == {'Card': source['id']}
+                and not any(_field_payoff(obj, {'death', 'target'}, seat) for obj in field if obj is not nonlands[0])):
             return dict(kind='self_destroying_entry', target=target,
-                        reason='On a lands-only board, the mandatory first chapter targets the Saga itself.')
+                        reason='On a lands-only board, the mandatory entry effect targets its source.')
         return None
-    kind, amounts = rule
-    if kind == 'counter':
-        if target and not empty_stack and _safe_counter_target(raw, item, target, seat, field):
-            return dict(kind='counter_own_spell', target=target, reason='The only spell below the counter is the caster’s own beneficial spell.')
-        return None
-    if not empty_stack:
-        return None
-    if kind == 'sweep':
-        if (not targets and cast_raw_summary.get('opponent_creatures') == 0
-                and not any(o['controller'] != seat and o['kinds'] & CREATURE for o in field)
-                and not any(_NEGATIVE_BODY.search(_text(o.get('name')) or '') for o in field if o['kinds'] & CREATURE)):
-            return dict(kind='empty_creature_sweeper', reason='A creature-only sweeper was cast with no opposing creature on the battlefield.')
-        return None
-    if not isinstance(target, dict):
-        return None
-    if kind == 'burn' and target == {'Player': seat} and not item.get('source_keywords'):
-        return dict(kind='burn_self', target=target, reason='A pure direct-damage spell targets its own caster.')
-    creature = next((o for o in field if target == {'Card': o.get('id')} and o['kinds'] & CREATURE), None)
-    if creature is None or creature.get('owner') != creature['controller'] or creature.get('attached_to') is not None:
-        return None
-    if any(o.get('attached_to') is not None and o['attached_to'] in (creature.get('id'), creature.get('reference'))
-           for o in field):
-        return None
-    if targets[0].get('object') is not None and targets[0]['object'] != creature.get('reference'):
-        return None
-    if _NEGATIVE_BODY.search(_text(creature.get('name')) or ''):
-        return None
-    if kind == 'pump' and creature['controller'] != seat:
-        return dict(kind='pump_opposing_creature', target=target, reason='A pure positive pump spell targets the opponent’s creature.')
-    if creature['controller'] == seat:
-        if kind == 'remove':
-            return dict(kind='remove_own_creature', target=target, reason='A pure destroy or exile spell targets the caster’s own creature.')
-        if kind in ('shrink', 'burn') and isinstance(creature.get('toughness'), int):
-            lethal = (amounts[-1] + creature.get('damage', 0) >= creature['toughness'])
-            if lethal and not item.get('source_keywords'):
-                return dict(kind='remove_own_creature', target=target, reason='A lethal damage or toughness-reduction spell targets the caster’s own creature.')
-    return None
+    counter = pure_effect(source.get('card'))
+    if (counter and counter['op'] == 'Counter' and _ordinary(item, seat) and target and not cast.get('clear_stack')
+            and not any(_field_payoff(obj, {'cast', 'target', 'library'}, seat) for obj in field)
+            and _safe_counter_target(raw, item, target, seat, field)):
+        return dict(kind='counter_own_spell', target=target,
+                    reason='The only spell below the counter is the caster’s own beneficial spell.')
+    return classify_spell_blunder(raw, item, cast)

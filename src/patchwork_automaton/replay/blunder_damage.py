@@ -1,22 +1,16 @@
 """Witness a pure damage spell wasted on a creature at the end of the turn."""
 
 from functools import lru_cache
-import re
 
 from .blunder_answers import INDESTRUCTIBLE
-from .blunder_rules import CREATURE, _catalogue, _field_payoff, _ordinary, _source_rule, _text
+from .blunder_rules import CREATURE, _field_payoff, _ordinary, pure_effect
 
 
 @lru_cache(maxsize=None)
 def _burn_amount(name):
-    rule = _source_rule(name)
-    if rule and rule[0] == 'burn':
-        return rule[1][0]
-    card = _catalogue().get(name)
-    if card and {'Instant', 'Sorcery'}.intersection(card.type_line.split(' — ')[0].split()):
-        match = re.fullmatch(r'~ deals ([1-9]\d*) damage to target creature\.', _text(name) or '')
-        if match:
-            return int(match[1])
+    effect = pure_effect(name)
+    if effect and effect['op'] == 'Damage' and effect.get('amount', 0) > 0:
+        return effect['amount']
     return None
 
 
@@ -56,12 +50,11 @@ class WastedDamage:
         if (not candidates or raw['step'] != 'End' or raw.get('active') == seat or len(raw['stack']) != 1
                 or not cast['clear_stack'] or not supported_damage_cast(item) or item.get('source_keywords')
                 or any(raw.get(k) for k in ('retarget', 'temporary_controls', 'delayed_returns', 'delayed_sacrifices',
-                                            'death_exile_replacements', 'replacement_choice', 'additional_combats'))):
+                                            'death_exile_replacements', 'replacement_choice', 'additional_combats',
+                                            'creature_damage_shields', 'damage_doublers', 'damage_prevention'))):
             return
         field = [obj for obj in raw['objects'] if obj['zone'] == 'Battlefield']
         if any(_field_payoff(obj, {'cast', 'target', 'damage', 'death'}, seat) for obj in field):
-            return
-        if any(re.search(r'damage[^.]*(?:instead|prevent)|protection from', _text(obj.get('name')) or '') for obj in field):
             return
         targets = item.get('targets', ())
         if len(targets) != 1 or not targets[0].get('object'):
@@ -75,11 +68,12 @@ class WastedDamage:
         amount = _burn_amount(cast['card'])
         if chosen['toughness'] <= chosen['damage'] + amount:
             return
-        attached = {obj.get('attached_to') for obj in field}
+        attached = [obj.get('attached_to') for obj in field if obj.get('attached_to') is not None]
         alternative = next((obj for ref, obj in enemies.items() if ref in candidates and ref != target
                             and obj['power'] >= max(1, chosen['power'])
                             and obj.get('owner') == obj['controller'] and chosen.get('owner') == chosen['controller']
-                            and obj['id'] not in attached and chosen['id'] not in attached
+                            and all(anchor not in (obj['id'], obj['reference'], chosen['id'], chosen['reference'])
+                                    for anchor in attached)
                             and not obj.get('keywords', 0) & INDESTRUCTIBLE
                             and obj['toughness'] <= obj['damage'] + amount), None)
         if alternative is None:
