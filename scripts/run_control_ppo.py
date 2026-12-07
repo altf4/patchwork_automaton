@@ -1,5 +1,6 @@
 """Start or resume a universal-reward PPO experiment with the standard Control pre-training stage."""
 import argparse
+from contextlib import nullcontext
 import fcntl
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from blunder_engine import metric_identity, observation_engine
 from curriculum_d_coverage import MANIFEST, pin, read, sha
 from curriculum_e_coverage import verified_gate
 from evaluate_control_curriculum import ENGINE_CHANGES, resolve_control, verify_model
@@ -35,6 +37,8 @@ def starting_points(root, bench, parent, expected):
                     opponent_sha256=opponent_sha, native_recipe_sha256=TRAINING_MANIFEST)
     if not saved or 'supplement' in saved:
         identity['supplement'] = SUPPLEMENT
+    if not saved or 'blunder_metric' in saved:
+        identity['blunder_metric'] = metric_identity()
     if saved and saved != identity:
         raise ValueError('Starting checkpoint or frozen opponent differs from the saved launch')
     return parent, recipe, identity
@@ -107,6 +111,19 @@ def run(args):
 
 def stages(args, root, bench, engine, lock_fd):
     parent, recipe, identity = starting_points(root, bench, args.parent, args.parent_sha256)
+    sources = {**recipe['source'], **ENGINE_CHANGES}
+    check_files(engine, SUPERVISORS)
+    observer = nullcontext((engine, sources))
+    if 'blunder_metric' in identity:
+        installed = root / 'observed-engine'
+        if not args.check_only:
+            pin(root / 'launch.json', identity)
+        observer = observation_engine(engine, sources, directory=installed if installed.exists() or not args.check_only else None)
+    with observer as (native, expected_sources):
+        return run_stages(args, root, bench, native, lock_fd, parent, recipe, identity, engine, expected_sources)
+
+
+def run_stages(args, root, bench, engine, lock_fd, parent, recipe, identity, original_engine, expected_sources):
     check_files(bench, {PROMOTED_STAGE: PROMOTED_STAGE_SHA256})
     standard = read(bench / PROMOTED_STAGE)
     stage = root / 'supervised'
@@ -126,7 +143,7 @@ def stages(args, root, bench, engine, lock_fd):
     from patchwork_automaton.replay.native_ppo_experiment import configuration
 
     if (e.PROJECT != engine or trainer.PROJECT != engine
-            or trainer.source_pins(outcome_only=True) != {**recipe['source'], **ENGINE_CHANGES}):
+            or trainer.source_pins(outcome_only=True) != expected_sources):
         raise ValueError('Native trainer differs from the verified universal-reward engine')
     runtime = bench / e.B_FINAL / 'direct-runtime-stackfix/runtime'
     gate = verified_gate(bench, engine, runtime=runtime)
@@ -175,9 +192,10 @@ def stages(args, root, bench, engine, lock_fd):
     final = training / 'checkpoints/round-0050/policy.keras'
     endpoint_sha = read(training / 'completion.json')['endpoint']['policy.keras']
     subprocess.run([sys.executable, '-u', str(PROJECT / 'scripts/evaluate_control_curriculum.py'),
-        '--checkpoint', str(final), '--checkpoint-sha256', endpoint_sha, '--engine-project', str(engine),
+        '--checkpoint', str(final), '--checkpoint-sha256', endpoint_sha, '--engine-project', str(original_engine),
         '--runtime', str(runtime), '--output', str(root / 'head-to-head'), '--games', '1000',
-        '--control-dir', identity['opponent_release'], '--control-sha256', identity['opponent_sha256']],
+        '--control-dir', identity['opponent_release'], '--control-sha256', identity['opponent_sha256'],
+        *([] if 'blunder_metric' in identity else ['--historical-protocol'])],
         cwd=engine, env=engine_env, pass_fds=(lock_fd,), check=True)
 
 

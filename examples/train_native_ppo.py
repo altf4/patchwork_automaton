@@ -328,6 +328,7 @@ async def warm_outcome_critic(model, trainer, training, config, progress):
 
 
 def score_only_holdout(rows):
+    from patchwork_automaton.replay.blunder_metrics import summarize_blunders
     actions = Counter()
     casts = failed_attempts = 0
     for row in rows:
@@ -335,7 +336,7 @@ def score_only_holdout(rows):
         casts += sum((row.get('autotap_ab') or {}).get('casts_by_seat', ()))
         for key in ('autotap_ab', 'opponent_autotap_ab'):
             failed_attempts += (row.get(key) or {}).get('learner_failed_attempts', 0)
-    return dict(score_only=True, outcomes=cohort_counts(rows), completed_casts=casts,
+    return dict(score_only=True, blunders=summarize_blunders(rows), outcomes=cohort_counts(rows), completed_casts=casts,
                 failed_attempts=failed_attempts, passes=actions['p0:Pass'] + actions['p1:Pass'],
                 decisions=sum(row.get('decisions', 0) for row in rows))
 

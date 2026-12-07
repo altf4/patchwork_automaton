@@ -21,6 +21,7 @@ from ..replay.autotap_ab import GameMetrics, arm
 from ..replay.auto_payment import SOURCES, SpellPaymentController
 from ..replay.pre_payment_filter import PrePaymentFilter
 from ..replay.spell_witness import SpellCastWitness
+from ..replay.blunder_observer import BlunderObserver
 from ..replay.backup_events import BackupTracker, counters as backup_counters
 from ..replay.combat_declarations import DECLARATIONS, CombatDeclarationGuard
 from ..replay.rl_backup_collection import new_game_directory, seal_game, training_seats
@@ -87,6 +88,8 @@ def _play_standard_game_python(game, *, output=None, model=None, batcher=None,
     async def play():
         started = time.monotonic()
         row = dict(game,status='error',decisions=0,trajectories=[],policy_temperature=float(temperature))
+        observer = BlunderObserver() if game.get('partition') in ('evaluation', 'validation') else None
+        views = None
         writers, policies, counts = {}, {}, Counter()
         reward_writer = None
         if game['opponent_kind'] != 'frozen_neural' or learner_seat not in (0, 1):
@@ -270,6 +273,8 @@ def _play_standard_game_python(game, *, output=None, model=None, batcher=None,
                     payment_menu_experiment.record_optional_menu(view.native, audit['optional_menus'])
                     actions = controller.advance(match, view.native, max_decisions - row['decisions']) if automatic else ()
                     if actions:
+                        if observer is not None:
+                            observer.observe(view.native, 'automatic', actions)
                         audit['automated_dispatches'] += 1
                         audit['automated_primitives'] += len(actions)
                         counts.update(f"p{player}:{action['kind']}" for action in actions)
@@ -346,6 +351,8 @@ def _play_standard_game_python(game, *, output=None, model=None, batcher=None,
                         break
                     counts[f"p{player}:{action['kind']}"] += 1
                     match._after_action(updated, view.actor.value, raw['revision'])
+                    if observer is not None:
+                        observer.observe(raw, 'guard' if forced is not None else 'policy', (action,))
                     controller.applied(raw, action, updated)
                     row['decisions'] += 1
                     events = []
@@ -379,6 +386,8 @@ def _play_standard_game_python(game, *, output=None, model=None, batcher=None,
                 elif row.get('adjudicated') and writer.count and not hasattr(writer, 'publish'):
                     row['trajectories'].append(dict(path=str(writer.path.resolve()), samples=writer.count,
                         player=player, deck=game['decks'][player], partial=True))
+            if observer is not None:
+                observer.finish(row, views)
             row.update(seconds=time.monotonic() - started, actions=dict(counts))
             if record_ppo and row['status'] in ('win', 'loss', 'draw'):
                 for trajectory in row['trajectories']:

@@ -1,0 +1,83 @@
+--- a/src/patchwork_automaton/rl/standard_imitation.py
++++ b/src/patchwork_automaton/rl/standard_imitation.py
+@@ -21,6 +21,7 @@
+ from ..replay.auto_payment import SOURCES, SpellPaymentController
+ from ..replay.pre_payment_filter import PrePaymentFilter
+ from ..replay.spell_witness import SpellCastWitness
++from ..replay.blunder_observer import BlunderObserver
+ from ..replay.backup_events import BackupTracker, counters as backup_counters
+ from ..replay.combat_declarations import DECLARATIONS, CombatDeclarationGuard
+ from ..replay.rl_backup_collection import new_game_directory, seal_game, training_seats
+@@ -131,6 +132,8 @@
+     async def play():
+         started = time.monotonic()
+         row = dict(game,status='error',decisions=0,trajectories=[],policy_temperature=float(temperature))
++        observer = BlunderObserver() if game.get('partition') in ('evaluation', 'validation') else None
++        views = None
+         writers, policies, counts = {}, {}, Counter()
+         reward_writer = None
+         if game['opponent_kind'] != 'frozen_neural' or learner_seat not in (0, 1):
+@@ -336,6 +339,8 @@
+                     payment_menu_experiment.record_optional_menu(view.native, audit['optional_menus'])
+                     actions = controller.advance(match, view.native, max_decisions - row['decisions']) if automatic else ()
+                     if actions:
++                        if observer is not None:
++                            observer.observe(view.native, 'automatic', actions)
+                         audit['automated_dispatches'] += 1
+                         audit['automated_primitives'] += len(actions)
+                         counts.update(f"p{player}:{action['kind']}" for action in actions)
+@@ -412,6 +417,8 @@
+                         break
+                     counts[f"p{player}:{action['kind']}"] += 1
+                     match._after_action(updated, view.actor.value, raw['revision'])
++                    if observer is not None:
++                        observer.observe(raw, 'guard' if forced is not None else 'policy', (action,))
+                     controller.applied(raw, action, updated)
+                     row['decisions'] += 1
+                     events = []
+@@ -445,6 +452,8 @@
+                 elif row.get('adjudicated') and writer.count and not hasattr(writer, 'publish'):
+                     row['trajectories'].append(dict(path=str(writer.path.resolve()), samples=writer.count,
+                         player=player, deck=game['decks'][player], partial=True))
++            if observer is not None:
++                observer.finish(row, views)
+             row.update(seconds=time.monotonic() - started, actions=dict(counts))
+             if record_ppo and row['status'] in ('win', 'loss', 'draw'):
+                 for trajectory in row['trajectories']:
+--- a/examples/train_native_ppo.py
++++ b/examples/train_native_ppo.py
+@@ -525,6 +525,7 @@
+ 
+ 
+ def score_only_holdout(rows):
++    from patchwork_automaton.replay.blunder_metrics import summarize_blunders
+     actions = Counter()
+     casts = failed_attempts = 0
+     for row in rows:
+@@ -534,7 +535,7 @@
+         casts += sum((row.get('autotap_ab') or {}).get('casts_by_seat', ()))
+         for key in ('autotap_ab', 'opponent_autotap_ab'):
+             failed_attempts += (row.get(key) or {}).get('learner_failed_attempts', 0)
+-    return dict(score_only=True, outcomes=counted_cohorts(rows), completed_casts=casts,
++    return dict(score_only=True, blunders=summarize_blunders(rows), outcomes=counted_cohorts(rows), completed_casts=casts,
+                 failed_attempts=failed_attempts, passes=actions['p0:Pass'] + actions['p1:Pass'],
+                 decisions=sum(row.get('decisions', 0) for row in rows))
+ 
+--- a/examples/evaluate_intermediate_rewards.py
++++ b/examples/evaluate_intermediate_rewards.py
+@@ -6,6 +6,7 @@
+ 
+ from examples.evaluate_arena_imitation import evaluation_row
+ from examples.train_native_ppo import admit_game_row, record_skip, skip_counts, read_collection, runtime_receipt, source_pins, staged_environment, verify_recovery_receipts
++from patchwork_automaton.replay.blunder_metrics import summarize_blunders
+ from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
+ from patchwork_automaton.replay.native_ppo_experiment import FAMILY_REWARD_PROTOCOL, INTERMEDIATE_PROTOCOL, UNIVERSAL_REWARD_PROTOCOL, pin_json, read
+ from patchwork_automaton.rl.hartford_evaluation import outcome_summary, sha256, summarize, validate_row
+@@ -149,6 +150,7 @@
+         by_deck = {deck: outcome_summary(g for g in games if g['learner_deck'] == deck)
+                    for deck in HARTFORD_DECKS}
+     pin_json(output / 'summary.json', dict(arm=config['intermediate_rewards'], round=args.round,
++        blunders=summarize_blunders(games),
+         policy_sha256=commits[str(args.round)]['policy.keras'], opponent_checkpoint_sha256=config['parent_sha256'],
+         **recoveries, **(dict(opponent_name='Control', evaluation_pool=pool) if universal else {}),
+         overall=overall, by_learner_deck=by_deck, **skip_counts(games)))
