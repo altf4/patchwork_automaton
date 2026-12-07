@@ -27,4 +27,4 @@ plots = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-patchwork_automaton = ["properties.json", "data/*.json", "data/tactical-standard-cards.json.gz"]
+patchwork_automaton = ["properties.json", "data/*.json", "data/tactical-standard-cards.json.gz", "data/blunder-spell-effects.json.gz"]
