@@ -4,9 +4,16 @@ from .game_blunders import GameBlunders
 
 class BlunderObserver:
     def __init__(self):
-        self.tracker = GameBlunders()
+        self.tracker = GameBlunders(native_combat=True)
         self.sequence = 0
         self.error = None
+
+    def prepare(self, raw, source, actions, native_game):
+        if self.error is None:
+            try:
+                self.tracker.prepare(raw, source=source, actions=actions, seq=self.sequence, native_game=native_game)
+            except Exception as exc:
+                self.error = dict(seq=self.sequence, type=type(exc).__name__, message=str(exc))
 
     def observe(self, raw, source, actions):
         if self.error is None:
