@@ -131,3 +131,85 @@ def test_expanded_weighted_protocol_and_results(tmp_path):
     write(tmp_path/'head-to-head/protocol.json', dict(protocol, deal_sha256={'weighted':'old-deals'}))
     with pytest.raises(ValueError, match='registered protocol'):
         monitor.snapshot(tmp_path)
+
+
+def blunders(games, learner, opponent, *, unavailable=0):
+    def side(total):
+        return dict(games=games, total=total, by_kind={'fail_to_block_lethal': total} if total else {},
+                    blunders_per_game=total / games if games else None)
+
+    return dict(version=3, coverage=dict(scheduled_games=games + unavailable, scored_games=games,
+                                        unavailable_games=unavailable, incomplete_games=0),
+                learner=side(learner), opponent=side(opponent))
+
+
+def test_ppo_panel_reads_only_published_held_back_rounds_and_preserves_zero(tmp_path):
+    write(tmp_path/'launch.json', dict(native_recipe_sha256='recipe', opponent_sha256='control'))
+    waiting = monitor.snapshot(tmp_path)
+    assert waiting['stage'] == 'training' and waiting['mode'] == 'ppo'
+    assert waiting['blunders'] == {'rounds': [], 'endpoint': None}
+
+    report = tmp_path/'rl/report.json'
+    rows = [dict(round=1, validation={}),
+            dict(round=2, validation=dict(blunders=blunders(0, 0, 0, unavailable=200))),
+            dict(round=3, validation=dict(blunders=blunders(180, 0, 9, unavailable=20))),
+            dict(round=4, validation=dict(blunders=blunders(200, 20, 4)))]
+    write(report, dict(config={'rounds': 50}, status='running', rounds=rows))
+    write(tmp_path/'rl/progress.json', dict(round=5, validation=dict(blunders=blunders(2, 2, 2))))
+    snap = monitor.snapshot(tmp_path)
+    assert snap['stage'] == 'ppo'
+    assert snap['rl'] == {'round': 5, 'rounds_total': 50, 'completed_rounds': 4}
+    assert [point['round'] for point in snap['blunders']['rounds']] == [2, 3, 4]
+    missing, zero, measured = snap['blunders']['rounds']
+    assert missing['learner']['blunders_per_game'] is None
+    assert zero['learner']['blunders_per_game'] == 0
+    assert zero['opponent']['blunders_per_game'] == .05
+    assert measured['learner']['blunders_per_game'] == .1
+    assert measured['learner']['by_kind'] == {'fail_to_block_lethal': 20}
+    assert snap['blunders']['endpoint'] is None
+
+    write(report, dict(config={'rounds': 50}, status='failed', rounds=rows[:2]))
+    failed = monitor.snapshot(tmp_path)
+    assert failed['status'] == 'failed'
+    assert [point['round'] for point in failed['blunders']['rounds']] == [2]
+
+
+def test_ppo_endpoint_uses_the_launched_control_and_terminal_candidate(tmp_path):
+    write(tmp_path/'launch.json', dict(native_recipe_sha256='recipe', opponent_sha256='new-control'))
+    write(tmp_path/'supervised/selection.json', dict(status='selected', winner={'model_sha256': 'parent'}))
+    write(tmp_path/'rl/completion.json', dict(success=True, endpoint={'policy.keras': 'final-policy'}))
+    write(tmp_path/'head-to-head/protocol.json', dict(learner_checkpoint_sha256='final-policy',
+                                                    opponent_checkpoint_sha256='new-control'))
+    write(tmp_path/'head-to-head/weighted/results/game-000001.json', dict(
+        index=1, learner_checkpoint_sha256='final-policy', opponent_checkpoint_sha256='new-control',
+        status='win', learner_won=True, draw=False))
+    live = monitor.snapshot(tmp_path)
+    assert live['stage'] == 'evaluating' and live['panels']['weighted']['wins'] == 1
+    assert live['blunders']['endpoint'] is None
+    write(tmp_path/'head-to-head/weighted/summary.json', dict(learner_checkpoint_sha256='final-policy',
+        opponent_checkpoint_sha256='new-control', opponent_name='Control', panel='weighted',
+        overall=dict(scheduled=1000, wins=512, losses=488, draws=0, skipped=0,
+                     natural_score=.512, natural_score_ci95=[.49, .53]), blunders=blunders(1000, 70, 91)))
+    write(tmp_path/'head-to-head/completion.json', dict(success=True))
+    snap = monitor.snapshot(tmp_path)
+    assert snap['stage'] == snap['status'] == 'complete'
+    assert snap['panels']['weighted']['score'] == .512
+    assert snap['blunders']['rounds'] == []
+    assert snap['blunders']['endpoint']['learner']['blunders_per_game'] == .07
+
+
+def test_latest_pointer_overrides_legacy_fallback_and_must_name_an_admitted_run(tmp_path):
+    pointer = tmp_path/'latest.json'
+    fallback = tmp_path/'historical'
+    run = tmp_path/'experiment-next'
+    assert monitor.latest_run(pointer, fallback) == fallback
+    assert monitor.snapshot(monitor.latest_run(pointer))['status'] == 'pending'
+    write(pointer, dict(run_root=str(run)))
+    with pytest.raises(ValueError, match='without a launch receipt'):
+        monitor.latest_run(pointer, fallback)
+    write(run/'launch.json', dict(native_recipe_sha256='recipe', opponent_sha256='control'))
+    assert monitor.latest_run(pointer, fallback) == run
+    assert monitor.snapshot(monitor.latest_run(pointer, fallback))['experiment'] == 'experiment-next'
+    write(pointer, dict(run_root='relative'))
+    with pytest.raises(ValueError, match='absolute run root'):
+        monitor.latest_run(pointer, fallback)

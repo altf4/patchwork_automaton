@@ -6,26 +6,224 @@
 <style>
 :root{color-scheme:light;--ink:#152c27;--muted:#4b665d;--edge:#cedad1;--green:#246444;--paper:#f3f5ee;--panel:#fcfdf8;font-family:"Atkinson Hyperlegible Next","Segoe UI",sans-serif;font-variant-numeric:tabular-nums}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);line-height:1.5}main{max-width:1050px;margin:auto;padding:2.5rem 1.2rem 4rem}header,section,details{margin-bottom:1.05rem}header{display:flex;justify-content:space-between;align-items:flex-end;gap:1rem}h1,h2,h3,p{margin:0}h1{font-size:clamp(1.8rem,6vw,3.4rem);line-height:1.08;letter-spacing:-.045em}h2{font-size:1.35rem}h3{font-size:.94rem}header small,.subtle,dt,th{color:var(--muted)}header small{font-weight:700}header aside{text-align:right;min-width:10rem}section,details{border:1px solid var(--edge);padding:1rem 1.2rem;border-radius:.65rem;background:var(--panel)}header output{font-weight:650;display:block}#updated{font-size:.83rem}strong,.quantity{font-weight:700}#stage{color:var(--green)}section>h2{margin-bottom:.55rem}.quantity{font-size:clamp(1.4rem,4vw,2.1rem);letter-spacing:-.04em;line-height:1.25}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.9rem}progress{height:.55rem;width:100%;max-width:32rem;accent-color:var(--green);display:block;margin-top:.3rem}.subtle{font-size:.89rem}summary{cursor:pointer;font-weight:650}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;margin:.4rem 0}th,td{padding:.42rem .55rem;border-bottom:1px solid var(--edge);text-align:right;white-space:nowrap;font-size:.91rem}th:first-child,td:first-child{text-align:left;padding-left:0}thead th{font-size:.8rem}tbody tr:last-child td{border-bottom:0}#routines td:first-child{white-space:normal}#notice{margin:.4rem 0 .8rem;color:#8c341c}dl{margin:.7rem 0 0;display:flex;flex-wrap:wrap;gap:1rem 2.5rem}dt{font-size:.87rem}dd{font-weight:650;margin:0}code{white-space:normal;overflow-wrap:anywhere}button{font:inherit;padding:.22rem .65rem;border:1px solid var(--edge);background:var(--panel);border-radius:.4rem;color:var(--ink);cursor:pointer}button:focus-visible,summary:focus-visible{outline:2px solid var(--green);outline-offset:2px}footer{font-size:.85rem;color:var(--muted)}[hidden]{display:none!important}@media(max-width:580px){main{padding:1.3rem .75rem}header{display:block}header aside{text-align:left;margin-top:.7rem}section,details{padding:.8rem}}
 </style>
+<style>
+.metric-heading{display:flex;gap:.5rem 1rem;align-items:baseline;justify-content:space-between;flex-wrap:wrap;margin-bottom:.35rem}
+.metric-legend{display:flex;flex-wrap:wrap;gap:.5rem 1.15rem;margin:.8rem 0 .4rem;color:var(--muted);font-size:.88rem}
+.metric-legend span{display:inline-flex;gap:.42rem;align-items:center}
+.metric-legend i{display:inline-block;height:8px;width:8px;background:var(--green);border-radius:50%}
+.metric-legend .opponent i{background:#514f84;border-radius:1px;transform:rotate(45deg)}
+#blunderChart{display:block;width:100%;height:clamp(205px,34vw,270px);touch-action:pan-y}
+#blunderChart:focus-visible{outline:2px solid var(--green);outline-offset:4px;border-radius:3px}
+#blunderReading{display:flex;flex-wrap:wrap;gap:.1rem 1rem;min-height:2.4em;margin:.35rem 0;color:var(--muted);font-size:.88rem}
+#blunderReading strong{color:var(--ink)}
+#blunderDetails{margin:.65rem 0 0;padding:.55rem 0 0;border:0;border-top:1px solid var(--edge);border-radius:0}
+#endpointBlunders{padding-top:.75rem;margin-top:.65rem;border-top:1px solid var(--edge)}
+</style>
 </head>
 <body><main>
-<header><div><small>Experiment G · Promoted to Control</small><h1 id="title">Procedural training from Experiment E</h1></div><aside><output id="stage" aria-live="polite">Connecting…</output><span id="updated" class="subtle"></span> <button id="refresh">Refresh</button></aside></header>
+<header><div><small id="runLabel">Experiment G · Promoted to Control</small><h1 id="title">Procedural training from Experiment E</h1></div><aside><output id="stage" aria-live="polite">Connecting…</output><span id="updated" class="subtle"></span> <button id="refresh">Refresh</button></aside></header>
 <p id="notice" role="status" hidden></p>
-<section><h2>Independent situations</h2><p id="cutoffStatus" class="subtle" hidden></p><div class="grid" id="situations"></div></section>
-<details><summary id="routineTitle">Progress by routine</summary><div class="scroll"><table><thead><tr><th scope="col">Routine</th><th scope="col">Training</th><th scope="col">Validation</th><th scope="col">Test</th></tr></thead><tbody id="routines"></tbody></table></div></details>
-<section><h2>Native packing</h2><p id="packStatus" class="subtle">Waiting for generation.</p><dl id="pack"></dl></section>
+<section id="corpusSection"><h2>Independent situations</h2><p id="cutoffStatus" class="subtle" hidden></p><div class="grid" id="situations"></div></section>
+<details id="routineSection"><summary id="routineTitle">Progress by routine</summary><div class="scroll"><table><thead><tr><th scope="col">Routine</th><th scope="col">Training</th><th scope="col">Validation</th><th scope="col">Test</th></tr></thead><tbody id="routines"></tbody></table></div></details>
+<section id="packingSection"><h2>Native packing</h2><p id="packStatus" class="subtle">Waiting for generation.</p><dl id="pack"></dl></section>
 <section><h2>Supervised training</h2><p id="trainStatus" class="subtle">Waiting for the packed dataset.</p><dl id="train"></dl><p class="subtle" id="checkpoint"></p></section>
-<section><h2>Head-to-head against Experiment E (previous Control)</h2><p class="subtle"><span id="gameTarget">Games</span> across weighted deck families. Naturally finished games determine the match score. The paired interval appears when evaluation finishes.</p><div class="scroll"><table><thead><tr><th scope="col">Attempts</th><th scope="col">Wins</th><th scope="col">Losses</th><th scope="col">Draws</th><th scope="col">Skipped</th><th scope="col">Match score</th><th scope="col">Paired 95% interval</th></tr></thead><tbody id="evaluation"></tbody></table></div></section>
+<section id="blunderPanel" aria-labelledby="blunderTitle">
+ <div class="metric-heading"><h2 id="blunderTitle">Blunders per game</h2><span id="blunderProgress" class="subtle"></span></div>
+ <p id="blunderStatus" class="subtle">Waiting for held-back games.</p>
+ <div id="blunderPlot" hidden>
+  <div class="metric-legend"><span><i aria-hidden="true"></i>Learner seat</span><span class="opponent"><i aria-hidden="true"></i>Opponent seat</span></div>
+  <canvas id="blunderChart" tabindex="0" aria-label="Blunders per game by training round. Use the arrow keys to inspect measured rounds." aria-describedby="blunderReading"></canvas>
+  <output id="blunderReading" for="blunderChart"></output>
+ </div>
+ <details id="blunderDetails" hidden><summary>Counts by round</summary><div class="scroll"><table>
+  <thead><tr><th scope="col">Round</th><th scope="col">Scored / scheduled</th><th scope="col">Learner blunders</th><th scope="col">Learner / game</th><th scope="col">Opponent blunders</th><th scope="col">Opponent / game</th><th scope="col">Incomplete</th><th scope="col">Unavailable</th></tr></thead>
+  <tbody id="blunderRows"></tbody>
+ </table></div></details>
+ <div id="endpointBlunders" hidden><h3>Final head-to-head</h3><dl id="endpointRates"></dl></div>
+</section>
+<section><h2 id="evaluationTitle">Head-to-head against Experiment E (previous Control)</h2><p class="subtle"><span id="gameTarget">Games</span> across weighted deck families. Naturally finished games determine the match score. The paired interval appears when evaluation finishes.</p><div class="scroll"><table><thead><tr><th scope="col">Attempts</th><th scope="col">Wins</th><th scope="col">Losses</th><th scope="col">Draws</th><th scope="col">Skipped</th><th scope="col">Match score</th><th scope="col">Paired 95% interval</th></tr></thead><tbody id="evaluation"></tbody></table></div></section>
 <footer>Updates every 10 seconds while this page is open.</footer>
 </main>
 <script>
 'use strict';
 const byId=id=>document.getElementById(id), fmt=v=>Number.isFinite(v)?v.toLocaleString('en-US'):'—', pct=v=>Number.isFinite(v)?(100*v).toFixed(1)+'%':'—';
-const stages={generating:'Generating situations',packing:'Packing decisions',training:'Training from the Experiment E checkpoint',evaluating:'Evaluating play strength',complete:'Complete'};
+const stages={generating:'Generating situations',packing:'Packing decisions',training:'Supervised training',ppo:'Reinforcement learning',evaluating:'Evaluating play strength',complete:'Complete'};
 function add(tag,parent,text){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;parent.append(e);return e;}
 function info(id,values){const dl=byId(id);dl.replaceChildren();for(const [k,v] of values){if(v===null||v===undefined)continue;const pair=add('div',dl);add('dt',pair,k);add('dd',pair,v);}}
-function render(s){
- byId('stage').textContent=s.status==='blocked'||s.status==='failed'?'Stopped during '+stages[s.stage].toLowerCase():s.status==='pending'?'Waiting for generation':stages[s.stage];
- byId('updated').textContent=new Date(s.observed_unix*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+const chart=byId('blunderChart');
+const roles=[
+ {key:'learner',label:'Learner',color:'#246444',dash:[]},
+ {key:'opponent',label:'Opponent',color:'#514f84',dash:[5,4]},
+];
+const decimal=value=>Number.isFinite(value)?value.toLocaleString('en-US',{maximumFractionDigits:3}):'—';
+const rate=(row,key)=>row[key]?.blunders_per_game;
+const counts=row=>fmt(row.coverage?.scored_games)+' / '+fmt(row.coverage?.scheduled_games);
+const hasRate=row=>roles.some(({key})=>Number.isFinite(rate(row,key)));
+let measurements=[], roundLimit=1, selectedRound=null, chartRun=null, plot=null;
+
+function drawBlunders(){
+ if(!measurements.length)return;
+ const bounds=chart.getBoundingClientRect(), width=bounds.width, height=bounds.height;
+ if(width<100||height<100)return;
+ const density=window.devicePixelRatio||1;
+ chart.width=Math.round(width*density);
+ chart.height=Math.round(height*density);
+ const ctx=chart.getContext('2d');
+ if(!ctx)return;
+ ctx.scale(density,density);
+ const left=48, right=width-18, top=14, bottom=height-35;
+ const highest=Math.max(.01,...measurements.flatMap(row=>roles.map(({key})=>rate(row,key)??0)));
+ const scale=10**Math.floor(Math.log10(highest));
+ const tick=scale*(highest/scale>=4?2:highest/scale>=2?1:.5);
+ const tickCount=Math.ceil(highest/tick);
+ const maximum=tick*tickCount;
+ const x=round=>roundLimit===1?(left+right)/2:left+(round-1)*(right-left)/(roundLimit-1);
+ const y=value=>bottom-value*(bottom-top)/maximum;
+ const line=(x1,y1,x2,y2)=>{
+  ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
+ };
+ plot={left,right};
+ ctx.font='12px '+getComputedStyle(chart).fontFamily;
+ ctx.lineWidth=1;
+ ctx.strokeStyle='#cedad1';
+ ctx.fillStyle='#4b665d';
+ ctx.textAlign='right';
+ ctx.textBaseline='middle';
+ for(let i=0;i<=tickCount;i++){
+  const value=i*tick, py=y(value);
+  line(left,py,right,py);
+  ctx.fillText(decimal(value),left-8,py);
+ }
+ ctx.textAlign='center';
+ ctx.textBaseline='top';
+ const labels=new Set();
+ const divisions=width<450?3:6;
+ for(let i=0;i<=divisions;i++)labels.add(Math.round(1+(roundLimit-1)*i/divisions));
+ for(const round of labels)ctx.fillText(String(round),x(round),bottom+8);
+ ctx.fillText('Training round',(left+right)/2,bottom+23);
+
+ const focused=measurements.find(row=>row.round===selectedRound);
+ if(focused){
+  ctx.strokeStyle='#a5b7ac';
+  line(x(focused.round),top,x(focused.round),bottom);
+ }
+ for(const {key,color,dash} of roles){
+  ctx.strokeStyle=color;
+  ctx.fillStyle=color;
+  ctx.lineWidth=2;
+  ctx.setLineDash(dash);
+  let previous=null;
+  for(const row of measurements){
+   if(!Number.isFinite(rate(row,key))){
+    previous=null;
+    continue;
+   }
+   if(previous?.round===row.round-1&&previous.version===row.version){
+    line(x(previous.round),y(rate(previous,key)),x(row.round),y(rate(row,key)));
+   }
+   previous=row;
+  }
+  ctx.setLineDash([]);
+  for(const row of measurements){
+   const value=rate(row,key);
+   if(!Number.isFinite(value))continue;
+   const px=x(row.round),py=y(value);
+   const radius=dash.length?(focused===row?6.5:5):(focused===row?4:2.8);
+   ctx.beginPath();
+   if(dash.length){
+    ctx.moveTo(px,py-radius);ctx.lineTo(px+radius,py);ctx.lineTo(px,py+radius);ctx.lineTo(px-radius,py);ctx.closePath();
+    ctx.stroke();
+   }else{
+    ctx.arc(px,py,radius,0,2*Math.PI);
+    ctx.fill();
+   }
+  }
+ }
+}
+
+function readBlunderRound(){
+ const out=byId('blunderReading');
+ out.replaceChildren();
+ const row=measurements.find(item=>item.round===selectedRound)??measurements.at(-1);
+ if(!row)return;
+ add('strong',out,'Round '+fmt(row.round));
+ add('span',out,counts(row)+' games scored');
+ for(const {key,label} of roles){
+  if(Number.isFinite(rate(row,key))){
+   add('span',out,label+' '+decimal(rate(row,key))+' per game ('+fmt(row[key].total)+' blunders)');
+  }
+ }
+}
+
+function selectBlunderRound(round){
+ if(round===selectedRound)return;
+ selectedRound=round;
+ drawBlunders();
+ readBlunderRound();
+}
+
+function renderBlunders(s){
+ const list=(s.blunders?.rounds??[]).slice().sort((a,b)=>a.round-b.round);
+ const rl=s.rl??{}, live=s.mode==='ppo';
+ if(chartRun!==s.experiment){
+  chartRun=s.experiment;
+  selectedRound=null;
+ }
+ measurements=list.filter(hasRate);
+ roundLimit=Math.max(Math.min(5,rl.rounds_total??5),rl.completed_rounds??0,...list.map(row=>row.round));
+ byId('blunderProgress').textContent=Number.isFinite(rl.rounds_total)?
+  fmt(rl.completed_rounds)+' / '+fmt(rl.rounds_total)+' rounds complete':'';
+ byId('blunderStatus').textContent=measurements.length?'Rates use scored held-back games collected during each training round.':
+  list.length?'Scored held-back games have yet to appear.':
+  live?'The chart will appear when a round publishes held-back results.':'This run predates blunder tracking.';
+ byId('blunderPlot').hidden=!measurements.length;
+ const rows=byId('blunderRows');
+ rows.replaceChildren();
+ byId('blunderDetails').hidden=!list.length;
+ for(const row of list){
+  const tr=add('tr',rows);
+  add('th',tr,fmt(row.round)).scope='row';
+  for(const text of [counts(row), fmt(row.learner?.total), decimal(rate(row,'learner')),
+   fmt(row.opponent?.total), decimal(rate(row,'opponent')),
+   fmt(row.coverage?.incomplete_games), fmt(row.coverage?.unavailable_games)]){
+   add('td',tr,text);
+  }
+ }
+ const endpoint=s.blunders?.endpoint;
+ byId('endpointBlunders').hidden=!endpoint;
+ if(endpoint){
+  info('endpointRates',[
+   ['Scored / scheduled games',counts(endpoint)],
+   ['Experiment blunders per game',decimal(rate(endpoint,'learner'))],
+   ['Control blunders per game',decimal(rate(endpoint,'opponent'))],
+  ]);
+ }
+ drawBlunders();
+ readBlunderRound();
+}
+
+chart.addEventListener('pointermove',event=>{
+ if(!plot||!measurements.length)return;
+ const fromLeft=event.clientX-chart.getBoundingClientRect().left-plot.left;
+ const round=1+fromLeft*(roundLimit-1)/(plot.right-plot.left);
+ const nearest=measurements.reduce((best,row)=>
+  Math.abs(row.round-round)<Math.abs(best.round-round)?row:best);
+ selectBlunderRound(nearest.round);
+});
+chart.addEventListener('pointerleave',()=>selectBlunderRound(null));
+chart.addEventListener('blur',()=>selectBlunderRound(null));
+chart.addEventListener('keydown',event=>{
+ if(!measurements.length||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+ event.preventDefault();
+ const selected=measurements.findIndex(row=>row.round===selectedRound);
+ const current=selected===-1?measurements.length-1:selected;
+ const next=event.key==='Home'?0:event.key==='End'?measurements.length-1:
+  Math.max(0,Math.min(measurements.length-1,current+(event.key==='ArrowLeft'?-1:1)));
+ selectBlunderRound(measurements[next].round);
+});
+if(typeof ResizeObserver==='function')new ResizeObserver(drawBlunders).observe(chart);
+
+function renderCorpus(s){
  const g=s.generation,host=byId('situations');host.replaceChildren();
  const title=g.cutoff?'Procedural training from Experiment E':'10× procedural training from Experiment E';
  byId('title').textContent=title;document.title='Experiment G · '+title;
@@ -46,22 +244,40 @@ function render(s){
   const tr=add('tr',table),label=key.replaceAll('_',' ');add('td',tr,label.charAt(0).toUpperCase()+label.slice(1));
   for(const p of ['training','validation','test'])add('td',tr,fmt(g.routines[key][p])+' / '+fmt(g.quotas[p]));
  }
- const p=s.packing,t=s.training;byId('packStatus').textContent=p.published?'Packed dataset published.':s.stage==='packing'?'Encoding decisions.':'Waiting for generation.';
+ const p=s.packing;byId('packStatus').textContent=p.published?'Packed dataset published.':s.stage==='packing'?'Encoding decisions.':'Waiting for generation.';
  info('pack',[['Situations verified',p.parents==null?null:fmt(p.parents)+' / '+fmt(p.target??Object.values(g.published?g.totals:g.targets).reduce((a,b)=>a+b,0))],['Packed decisions',p.decisions==null?null:fmt(p.decisions)]]);
- byId('trainStatus').textContent=t.selected?'Final checkpoint selected for evaluation.':s.stage==='training'?'Mixed updates from replay and procedural examples.':'Waiting for the packed dataset.';
+}
+function render(s){
+ const live=s.mode==='ppo';
+ const stage=(!live&&s.stage==='training'?'Training from the Experiment E checkpoint':stages[s.stage])??'Waiting for experiment';
+ byId('stage').textContent=s.status==='blocked'||s.status==='failed'?'Stopped during '+stage.toLowerCase():s.status==='pending'?(live?'Waiting for experiment':'Waiting for generation'):stage;
+ byId('updated').textContent=new Date(s.observed_unix*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+ byId('runLabel').textContent=live?'Control metrics':'Experiment G · Promoted to Control';
+ for(const id of ['corpusSection','routineSection','packingSection'])byId(id).hidden=live;
+ if(live){
+  byId('title').textContent=s.experiment??'Control progress';
+  document.title=byId('title').textContent+' · Control metrics';
+ }else{
+  renderCorpus(s);
+ }
+ const t=s.training??{};
+ byId('trainStatus').textContent=t.selected?(live?'Checkpoint ready for reinforcement learning.':'Final checkpoint selected for evaluation.'):s.stage==='training'&&s.status!=='pending'?'Mixed updates from replay and procedural examples.':live?'Waiting for training to start.':'Waiting for the packed dataset.';
  info('train',[
-  ['Optimizer updates',t.target_updates==null?null:fmt(t.updates??0)+' / '+fmt(t.target_updates)],
+  ['Optimizer updates',t.target_updates==null?(t.updates==null?null:fmt(t.updates)):fmt(t.updates??0)+' / '+fmt(t.target_updates)],
   [t.selected?'Unique training situations':'Scheduled training situations',t.parents==null?null:fmt(t.parents)],
   [t.selected?'Distinct procedural decisions':'Scheduled distinct decisions',t.decisions==null?null:fmt(t.decisions)],
   [t.selected?'Procedural presentations':'Scheduled presentations',t.presentations==null?null:fmt(t.presentations)],
-  ['Presentation target',fmt(t.minimum)],
-  ['Tactical validation · Experiment E',t.baseline==null?null:pct(t.baseline)],['Tactical validation · Experiment G',t.final==null?null:pct(t.final)]
+  ['Presentation target',live||t.minimum==null?null:fmt(t.minimum)],
+  [live?'Tactical validation before training':'Tactical validation · Experiment E',t.baseline==null?null:pct(t.baseline)],
+  [live?'Tactical validation after training':'Tactical validation · Experiment G',t.final==null?null:pct(t.final)]
  ]);
  const ck=byId('checkpoint');ck.replaceChildren();if(t.checkpoint){ck.append('Trained checkpoint · ');add('code',ck,t.checkpoint);}
  const evaluation=byId('evaluation');evaluation.replaceChildren();
- const v=s.panels.weighted,tr=add('tr',evaluation),started=v.completed>0||v.final;
- byId('gameTarget').textContent=fmt(v.target)+' games';
+ const v=s.panels?.weighted??{},tr=add('tr',evaluation),started=v.completed>0||v.final;
+ byId('gameTarget').textContent=Number.isFinite(v.target)?fmt(v.target)+' games':'Games';
+ byId('evaluationTitle').textContent=live?'Head-to-head against Control':'Head-to-head against Experiment E (previous Control)';
  for(const value of [fmt(v.completed)+' / '+fmt(v.target),...['wins','losses','draws','skipped'].map(k=>started?fmt(v[k]):'—'),pct(v.score),v.ci?v.ci.map(pct).join('–'):'—'])add('td',tr,value);
+ renderBlunders(s);
 }
 let busy=false;
 async function refresh(){if(busy)return;busy=true;const notice=byId('notice');try{

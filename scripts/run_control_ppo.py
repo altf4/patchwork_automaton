@@ -9,13 +9,14 @@ import subprocess
 import sys
 
 from blunder_engine import metric_identity, observation_engine
-from curriculum_d_coverage import MANIFEST, pin, read, sha
+from curriculum_d_coverage import MANIFEST, atomic, pin, read, sha
 from curriculum_e_coverage import verified_gate
 from evaluate_control_curriculum import ENGINE_CHANGES, resolve_control, verify_model
 from run_curriculum_e_ppo import SUPERVISORS, TRAINING_MANIFEST, check_files, check_recipe, committed
 
 PROJECT = Path(__file__).resolve().parents[1]
 NATIVE_PROJECT = 'hartford-curriculum-38-50k-20261127/universal-ppo/project'
+LATEST_METRICS_RUN = 'training-tools/control-curriculum/latest-run.json'
 PROMOTED_STAGE = 'base-models/experiment-g-curriculum-10x/policy.pretraining.json'
 PROMOTED_STAGE_SHA256 = 'a1e854097585ae8c96a52364719998debe61d0103a29b81ae2539bc6365e78ed'
 SUPPLEMENT = read(PROJECT / 'src/patchwork_automaton/data/etb-removal-pretraining.json')
@@ -149,6 +150,7 @@ def run_stages(args, root, bench, engine, lock_fd, parent, recipe, identity, ori
     gate = verified_gate(bench, engine, runtime=runtime)
     if not args.check_only:
         pin(root / 'launch.json', identity)
+        atomic(bench / LATEST_METRICS_RUN, (json.dumps({'run_root': str(root)}) + '\n').encode())
         if not (stage / 'selection.json').exists():
             subprocess.run(stage_command, cwd=PROJECT, env=env, pass_fds=(lock_fd,), check=True)
     ready = (stage / 'selection.json').exists()

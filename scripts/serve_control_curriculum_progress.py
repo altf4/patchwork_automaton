@@ -1,4 +1,4 @@
-"""Serve a read-only progress dashboard for the Control + 10× curriculum experiment."""
+"""Serve read-only progress for experiments in the Control workflow."""
 import argparse
 from collections import Counter
 from contextlib import closing
@@ -114,9 +114,9 @@ def weighted_target(root, candidate):
 
 # Keep every immutable game receipt in the 10,000-game comparison across refreshes.
 @lru_cache(maxsize=16384)
-def game_result(path, mtime_ns, size, candidate):
+def game_result(path, mtime_ns, size, candidate, control=CONTROL):
     row = read(path)
-    if (row.get('opponent_checkpoint_sha256') != CONTROL or row.get('learner_checkpoint_sha256') != candidate
+    if (row.get('opponent_checkpoint_sha256') != control or row.get('learner_checkpoint_sha256') != candidate
             or row.get('evaluation_pool', 'weighted') != 'weighted'
             or path.name != f"game-{row.get('index', -1):06d}.json"):
         raise ValueError('An evaluation receipt has a different checkpoint or game identity')
@@ -127,11 +127,11 @@ def game_result(path, mtime_ns, size, candidate):
     return 'wins' if row['learner_won'] else 'losses'
 
 
-def panel(directory, candidate, target):
+def panel(directory, candidate, target, control=CONTROL):
     summary = read(directory / 'summary.json')
     if summary:
         if (not candidate or summary.get('learner_checkpoint_sha256') != candidate
-                or summary.get('opponent_checkpoint_sha256') != CONTROL or summary.get('opponent_name') != 'Control'
+                or summary.get('opponent_checkpoint_sha256') != control or summary.get('opponent_name') != 'Control'
                 or summary.get('panel', 'weighted') != 'weighted'):
             raise ValueError('The final evaluation is for different checkpoints')
         s = summary['overall']
@@ -145,7 +145,7 @@ def panel(directory, candidate, target):
     if candidate:
         for path in (directory / 'results').glob('game-*.json'):
             st = path.stat()
-            kind = game_result(path, st.st_mtime_ns, st.st_size, candidate)
+            kind = game_result(path, st.st_mtime_ns, st.st_size, candidate, control)
             counts[kind] += 1
             if kind == 'unscored' and (directory / 'skipped' / path.name).is_file():
                 skipped += 1
@@ -157,7 +157,98 @@ def panel(directory, candidate, target):
                 score=(counts['wins']+.5*counts['draws'])/scored if scored else None)
 
 
+def blunder_point(summary):
+    if not isinstance(summary, dict) or type(summary.get('version')) is not int or summary['version'] < 1:
+        return None
+    counts = summary.get('coverage')
+    keys = ('scheduled_games', 'scored_games', 'incomplete_games', 'unavailable_games')
+    if not isinstance(counts, dict) or not all(type(counts.get(key)) is int and counts[key] >= 0 for key in keys):
+        return None
+    if counts['scheduled_games'] != sum(counts[key] for key in keys[1:]):
+        return None
+    result = dict(version=summary['version'], coverage={key: counts[key] for key in keys})
+    for side in ('learner', 'opponent'):
+        row = summary.get(side)
+        if not isinstance(row, dict):
+            return None
+        games, total = row.get('games'), row.get('total')
+        by_kind = row.get('by_kind', {})
+        if (type(games) is not int or games != counts['scored_games']
+                or type(total) is not int or total < 0 or (not games and total) or not isinstance(by_kind, dict)
+                or any(type(n) is not int or n < 0 for n in by_kind.values())):
+            return None
+        result[side] = dict(games=games, total=total, by_kind=by_kind,
+                            blunders_per_game=total / games if games else None)
+    return result
+
+
+@lru_cache(maxsize=4)
+def ppo_report(path, mtime_ns, size):
+    report = read(path)
+    rounds = report.get('rounds', [])
+    points = []
+    for row in rounds:
+        number = row.get('round')
+        point = blunder_point(row.get('validation', {}).get('blunders'))
+        if point is not None and type(number) is int and number > 0:
+            points.append(dict(round=number, **point))
+    return dict(completed_rounds=len(rounds), rounds_total=report.get('config', {}).get('rounds', 50),
+                status=report.get('status'), points=points)
+
+
+def ppo_snapshot(root, launch):
+    stage, status = 'training', 'pending'
+    rl = dict(completed_rounds=0, rounds_total=50, round=None)
+    blunders = dict(rounds=[], endpoint=None)
+    weighted = dict(final=False, target=1000, completed=0, skipped=0, wins=0, losses=0,
+                    draws=0, score=None, ci=None)
+    result = dict(mode='ppo', experiment='Control experiments', observed_unix=time.time(), stage=stage,
+                  status=status, training=dict(selected=False, checkpoint=None), rl=rl, blunders=blunders,
+                  panels={'weighted': weighted})
+    if root is None:
+        return result
+    result['experiment'] = root.name
+    result['training'] = training(root)
+    if launch:
+        status = 'running'
+    if result['training']['selected']:
+        stage = 'ppo'
+    report_path = root / 'rl/report.json'
+    if report_path.is_file():
+        stage = 'ppo'
+        stat = report_path.stat()
+        report = ppo_report(report_path, stat.st_mtime_ns, stat.st_size)
+        rl.update(completed_rounds=report['completed_rounds'], rounds_total=report['rounds_total'],
+                  round=read(root / 'rl/progress.json').get('round'))
+        blunders['rounds'] = report['points']
+        if report['status'] in ('failed', 'pilot_complete'):
+            status = report['status']
+    completion = read(root / 'rl/completion.json')
+    if completion.get('success') is True:
+        evaluation = root / 'head-to-head'
+        protocol = read(evaluation / 'protocol.json')
+        candidate = completion.get('endpoint', {}).get('policy.keras')
+        control = launch['opponent_sha256']
+        if protocol and (protocol['opponent_checkpoint_sha256'] != control
+                         or protocol['learner_checkpoint_sha256'] != candidate):
+            raise ValueError('The weighted comparison differs from the launched checkpoints')
+        stage = 'evaluating'
+        directory = evaluation / 'weighted'
+        weighted = panel(directory, candidate, protocol.get('weighted_panel_games', 1000), control)
+        result['panels']['weighted'] = weighted
+        if weighted['final']:
+            blunders['endpoint'] = blunder_point(read(directory / 'summary.json').get('blunders'))
+        if weighted['final'] and read(evaluation / 'completion.json').get('success') is True:
+            stage, status = 'complete', 'complete'
+    return dict(result, stage=stage, status=status)
+
+
 def snapshot(root):
+    if root is None:
+        return ppo_snapshot(None, {})
+    launch = read(root / 'launch.json')
+    if 'native_recipe_sha256' in launch:
+        return ppo_snapshot(root, launch)
     pipeline = read(root/'pipeline-status.json')
     generated, packed, trained = generation(root), packing(root), training(root)
     weighted = panel(root/'head-to-head/weighted', trained['checkpoint'], weighted_target(root, trained['checkpoint']))
@@ -171,11 +262,26 @@ def snapshot(root):
                 status=status, generation=generated, packing=packed, training=trained, panels={'weighted': weighted})
 
 
-def run(root, bind, port):
+def latest_run(path, fallback=None):
+    try:
+        pointer = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return fallback
+    value = pointer.get('run_root') if isinstance(pointer, dict) else None
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        raise ValueError('The latest experiment pointer must name an absolute run root')
+    root = Path(value)
+    if not (root / 'launch.json').is_file():
+        raise ValueError('The latest experiment pointer names a run without a launch receipt')
+    return root
+
+
+def run(root, bind, port, *, latest_file=None):
     page = Path(__file__).with_name('control_curriculum_progress.html').read_bytes()
     lock = Lock()
     expires = 0.
     cached = b''
+    cached_root = None
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -185,7 +291,7 @@ def run(root, bind, port):
             self.respond(head=True)
 
         def respond(self, head=False):
-            nonlocal cached, expires
+            nonlocal cached, cached_root, expires
             path = urlsplit(self.path).path
             if path in ('/', '/index.html'):
                 body, mime, code = page, 'text/html; charset=utf-8', 200
@@ -193,8 +299,10 @@ def run(root, bind, port):
                 mime, code = 'application/json', 200
                 try:
                     with lock:
-                        if time.monotonic() >= expires:
-                            cached = json.dumps(snapshot(root), allow_nan=False).encode()
+                        active = latest_run(latest_file, root) if latest_file is not None else root
+                        if active != cached_root or time.monotonic() >= expires:
+                            cached = json.dumps(snapshot(active), allow_nan=False).encode()
+                            cached_root = active
                             expires = time.monotonic()+5
                         body = cached
                 except (OSError, sqlite3.Error, ValueError, KeyError) as exc:
@@ -216,8 +324,12 @@ def run(root, bind, port):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--run-root', type=Path, required=True)
+    parser.add_argument('--run-root', type=Path, help='Run to display before any latest-run pointer is published')
+    parser.add_argument('--latest-file', type=Path, help='Follow the launch receipt selected by this pointer')
     parser.add_argument('--bind', default='127.0.0.1')
     parser.add_argument('--port', type=int, required=True)
     args = parser.parse_args()
-    run(args.run_root.resolve(strict=True), args.bind, args.port)
+    if args.run_root is None and args.latest_file is None:
+        parser.error('provide --run-root, --latest-file, or both')
+    root = args.run_root.resolve(strict=True) if args.run_root is not None else None
+    run(root, args.bind, args.port, latest_file=args.latest_file)
