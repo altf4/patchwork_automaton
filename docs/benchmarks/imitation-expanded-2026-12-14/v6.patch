@@ -1,0 +1,229 @@
+--- a/src/patchwork_automaton/neural/card_traits.py
++++ b/src/patchwork_automaton/neural/card_traits.py
+@@ -2,10 +2,17 @@
+ 
+ Strings are identity lookups only. No Oracle text or language model participates
+ in feature generation or inference. Unknown identities retain a masked row.
++
++Set PATCHWORK_CARD_TRAITS before starting Python to opt into another export.
++It changes the encoder fingerprint, not the live engine or learned ID order.
+ """
+ from importlib.resources import files
+ import hashlib
+ import json
++import math
++import os
++from pathlib import Path
++import re
+ from types import MappingProxyType
+ 
+ from ..backends.rustmage import OBSERVATION_SCHEMA, RUSTMAGE_REVISION
+@@ -29,16 +36,50 @@
+             'regenerate with python3 scripts/export-rustmage-card-traits.py')
+ 
+ 
++def _validate_export(data, names, unknown):
++    """A static table can be newer than the runtime. Its column ABI cannot change."""
++    manifest = data['manifest']
++    if (data.get('schema') != 1 or manifest.get('schema') != 1
++            or not re.fullmatch('[0-9a-f]{40}', manifest.get('rustmage_revision', ''))
++            or not isinstance(manifest.get('observation_schema'), int)
++            or manifest['observation_schema'] <= 0):
++        raise ValueError('Unversioned RustMage card trait export')
++    if (tuple(data['feature_names']) != names or tuple(data['unknown_traits']) != unknown
++            or manifest['trait_width'] != len(names) or manifest['card_count'] != len(data['cards'])
++            or manifest['feature_names_sha256'] != hashlib.sha256(
++                json.dumps(names, separators=(',', ':')).encode()).hexdigest()):
++        raise ValueError('Card trait export changes the feature layout or mask')
++    if not data['cards'] or '' in data['aliases']:
++        raise ValueError('Empty card catalogue or unmasked empty identity')
++    for card in data['cards']:
++        name = card['identity']
++        if not name or data['aliases'].get(name, name) != name:
++            raise ValueError('Card trait identity is not canonical')
++        if (type(card['mana_value']) is not int or card['mana_value'] < 0
++                or not all(math.isfinite(value) for value in card['features'])):
++            raise ValueError(f'Invalid card trait values for {name}')
++    _validate_content(data)
++
++
+ _DATA = json.loads(files('patchwork_automaton').joinpath('data/rustmage-card-traits.json').read_text())
+-MANIFEST = MappingProxyType(_DATA['manifest'])
+-_validate_manifest(MANIFEST)
++PACKAGED_MANIFEST = MappingProxyType(_DATA['manifest'])
++_validate_manifest(PACKAGED_MANIFEST)
+ _validate_content(_DATA)
++PACKAGED_CARDS = tuple(c['identity'] for c in _DATA['cards'])
+ FEATURE_NAMES = tuple(_DATA['feature_names'])
+ TRAIT_WIDTH = len(FEATURE_NAMES)
++UNKNOWN_TRAITS = tuple(_DATA['unknown_traits'])
++if 'PATCHWORK_CARD_TRAITS' in os.environ:
++    # Drop the old materialized table before decoding the replacement. Only
++    # the frozen Hartford vocabulary and narrow descriptor provenance survive.
++    del _DATA
++    _DATA = json.loads(Path(os.environ['PATCHWORK_CARD_TRAITS']).read_bytes())
++    _validate_export(_DATA, FEATURE_NAMES, UNKNOWN_TRAITS)
++
++MANIFEST = MappingProxyType(_DATA['manifest'])
+ CARDS = tuple(c['identity'] for c in _DATA['cards'])
+ ALIASES = MappingProxyType(dict(_DATA['aliases']))
+ TRAITS = MappingProxyType({c['identity']: tuple(c['features']) for c in _DATA['cards']})
+-UNKNOWN_TRAITS = tuple(_DATA['unknown_traits'])
+ FACTS = MappingProxyType({c['identity']: MappingProxyType(dict(mana_value=c['mana_value'])) for c in _DATA['cards']})
+ _INDEX = {name: i + 1 for i, name in enumerate(CARDS)}
+ REGISTRY = MappingProxyType({name: CardSemantics(_INDEX[canonical], Coverage.PARTIAL)
+@@ -54,6 +95,25 @@
+     return TRAITS.get(ALIASES.get(identity, identity), UNKNOWN_TRAITS)
+ 
+ 
++def native_aliases(cards):
++    """Resolve visible aliases without remapping any learned vocabulary entry.
++
++    Some replays give a short face name its own ID. If both the short and
++    combined names have IDs, retain each. If only one spelling is learned,
++    other unambiguous spellings can share it. Never guess among multiple IDs.
++    """
++    if MANIFEST == PACKAGED_MANIFEST:
++        return ALIASES
++    names = set(cards)
++    preferred = {}
++    for name in names:
++        canonical = ALIASES.get(name)
++        if canonical and canonical not in names:
++            preferred[canonical] = None if canonical in preferred else name
++    return {name: name if name in names else preferred.get(target) or target
++            for name, target in ALIASES.items()}
++
++
+ if len(CARDS) != len(set(CARDS)) or len(FEATURE_NAMES) != len(set(FEATURE_NAMES)):
+     raise ValueError('Duplicate card trait identity or feature')
+ if any(len(v) != TRAIT_WIDTH for v in (*TRAITS.values(), UNKNOWN_TRAITS)):
+--- a/src/patchwork_automaton/neural/identity_features.py
++++ b/src/patchwork_automaton/neural/identity_features.py
+@@ -17,7 +17,9 @@
+     'counter.tax_generic','counter.exile','target.spell','target.included_creature','target.excluded_creature',
+     'target.min_mana','target.max_mana','target.max_known')+tuple('counter.tax_color.'+k for k in 'WUBRGC')+(
+     'counter.multiple_or_modal',)
+-CARDS=tuple(sorted(card_traits.CARDS))
++# The learned prefix and narrow residual are a separately frozen contract.
++# Updating the shared 252-column card traits must never renumber embeddings.
++CARDS=tuple(sorted(card_traits.PACKAGED_CARDS))
+ CARD_IDS={name:i+1 for i,name in enumerate(CARDS)}
+ VOCABULARY_SHA256=hashlib.sha256(json.dumps(CARDS,separators=(',',':')).encode()).hexdigest()
+ 
+@@ -66,7 +68,7 @@
+     payload={k:data[k] for k in ('schema','cards')}
+     digest=hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+     if digest!=data['manifest']['payload_sha256']:raise ValueError('Input descriptor content hash mismatch')
+-    if data['manifest']['feature_traits_sha256']!=card_traits.MANIFEST['traits_sha256']:
++    if data['manifest']['feature_traits_sha256']!=card_traits.PACKAGED_MANIFEST['traits_sha256']:
+         raise ValueError('Input descriptors belong to another feature catalogue')
+     if set(data['cards'])!=set(CARDS):raise ValueError('Input descriptor identity vocabulary mismatch')
+     return data
+--- a/src/patchwork_automaton/neural/compact_identity.py
++++ b/src/patchwork_automaton/neural/compact_identity.py
+@@ -6,7 +6,7 @@
+ from . import compact_standard as base
+ from .standard_features import StandardEncoder
+ from .standard_choice_features import _choice_objects,_with_visible_objects
+-from .rustmage_features import visible_identity
++from .rustmage_features import visible_name
+ from .identity_features import CARDS,card_id,manifest as identity_manifest
+ 
+ VERSION='sparse-identity-standard-v2'
+@@ -54,7 +54,7 @@
+         if len(arrays['entities'])!=len(players)+len(objects) or len(choices)!=len(arrays['candidates']):
+             raise ValueError('Identity sidecar does not match native entity/action ordering')
+         record=base.encode(arrays)
+-        ids=[0]*(1+len(players))+[self.identity_id(visible_identity(o.properties)) for o in objects]
++        ids=[0]*(1+len(players))+[self.identity_id(visible_name(o.properties)) for o in objects]
+         nodes=list(range(len(ids)))
+         lookup={p.id.value:i+1 for i,p in enumerate(players)}
+         lookup.update({int(o.id.value):i+1+len(players) for i,o in enumerate(objects)})
+--- a/src/patchwork_automaton/neural/rustmage_features.py
++++ b/src/patchwork_automaton/neural/rustmage_features.py
+@@ -34,12 +34,17 @@
+ REGISTRY = TraitRegistry({name: CardSemantics(i, Coverage.PARTIAL) for name, i in CARD_IDS.items()})
+ 
+ 
+-def visible_identity(obj):
++def visible_name(obj):
+     if any(obj.get(k) for k in ('hideInfo', 'faceDown', 'face_down')):
+         return None
+     identity = obj.get('card')
+     if not isinstance(identity, str):
+         identity = obj.get('name')
++    return identity
++
++
++def visible_identity(obj):
++    identity = visible_name(obj)
+     return card_traits.ALIASES.get(identity, identity)
+ 
+ 
+--- a/src/patchwork_automaton/replay/converter_config.py
++++ b/src/patchwork_automaton/replay/converter_config.py
+@@ -13,7 +13,7 @@
+     config = dict(schema=1, encoder=contract,
+         base_spec=compact_standard.SPEC, base_role=compact_standard.ROLE,
+         base_local=compact_standard.LOCAL, role=native.ROLE, local=native.LOCAL,
+-        aliases=dict(card_traits.ALIASES), traits={k:list(v) for k,v in card_traits.TRAITS.items()},
++        aliases=dict(encoder.base.aliases), traits={k:list(v) for k,v in card_traits.TRAITS.items()},
+         mana_values={k:v['mana_value'] for k,v in card_traits.FACTS.items()},
+         unknown_traits=card_traits.UNKNOWN_TRAITS,
+         actions=list(standard_features.FIELDS.items()),
+@@ -31,6 +31,12 @@
+         context_flags=native.CONTEXT_FLAGS, context_numbers=native.CONTEXT_NUMBERS,
+         local_flags=native.LOCAL_FLAGS, local_numbers=native.LOCAL_NUMBERS,
+         local_scalar_extra=native.LOCAL_SCALAR_EXTRA)
++    # Rust uses one alias lookup for traits, mana and learned IDs. Materialize
++    # the same static row under preserved short-name IDs in both pathways.
++    for name in sorted(set(config['aliases'].values()) - config['traits'].keys()):
++        canonical = card_traits.ALIASES[name]
++        config['traits'][name] = config['traits'][canonical]
++        config['mana_values'][name] = config['mana_values'][canonical]
+     if live:
+         return config
+     from .staged_replay import pure_tap, mana_recipe, mana_readiness, static_mana_options, terminal_sacrifice_ability, VERSION as expansion_version
+--- a/src/patchwork_automaton/replay/hartford_native_features.py
++++ b/src/patchwork_automaton/replay/hartford_native_features.py
+@@ -13,7 +13,7 @@
+ from ..neural import compact_identity as identity
+ from ..neural import card_traits, identity_features
+ from ..neural.features import numeric
+-from ..neural.rustmage_features import STEPS, visible_identity
++from ..neural.rustmage_features import STEPS, visible_name
+ from ..neural.rustmage_features import ZONES
+ from ..neural.standard_features import expand_standard_options
+ from .runtime_213 import NEW_FIELDS, NEW_DECISIONS, RUNTIME_SCHEMA, project_action
+@@ -90,9 +90,10 @@
+     def __init__(self, cards, **kwargs):
+         super().__init__(**kwargs)
+         self.lookup = {name: index + 1 for index, name in enumerate(cards)}
++        self.aliases = card_traits.native_aliases(self.lookup)
+ 
+     def identity_id(self, name):
+-        return self.lookup.get(card_traits.ALIASES.get(name, name), 0)
++        return self.lookup.get(self.aliases.get(name, name), 0)
+ 
+     @staticmethod
+     def entity_row(obj, side, *, player=False):
+@@ -146,6 +147,9 @@
+                                           action_contract=staged.ACTION_CONTRACT,controls=staged.CONTROLS,
+                                           stages=staged.STAGES,outcomes=staged.OUTCOMES),
+                       contract='Same Hartford network topology; additional input vocabulary only')
++        if self.base.aliases is not card_traits.ALIASES:
++            result['identity_aliases_sha256'] = hashlib.sha256(
++                json.dumps(self.base.aliases, sort_keys=True).encode()).hexdigest()
+         result['fingerprint'] = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
+         return result
+ 
+@@ -223,7 +227,7 @@
+         for index, obj in enumerate(objects, 1 + len(observed.players)):
+             properties = obj.properties
+             flags = dict(properties.get('_native_flags') or {})
+-            flags['unknown_identity'] = self.base.identity_id(visible_identity(properties)) == 0
++            flags['unknown_identity'] = self.base.identity_id(visible_name(properties)) == 0
+             flags['face_down'] = bool(properties.get('hideInfo') or properties.get('faceDown'))
+             counters = normalize_runtime_counters(properties.get('counters'))
+             # Named counts use sparse nonzero values and one per-object
