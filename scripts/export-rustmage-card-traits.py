@@ -8,7 +8,7 @@ used as model features. Run --prepare-only to stage the guarded build command.
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 import hashlib
 import io
 import json
@@ -22,6 +22,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = Path(__file__).with_name('rustmage-card-traits.rs')
+LEGACY_HELPER = HELPER.with_name('rustmage-card-traits-legacy.rs')
 DEFAULT_OUTPUT = ROOT / 'src/patchwork_automaton/data/rustmage-card-traits.json'
 SCHEMA = 1
 COLORS = ('white', 'blue', 'black', 'red', 'green', 'colorless')
@@ -116,8 +117,14 @@ def vector(card):
     symbols = re.findall(r'\{([^}]+)\}', card['mana_cost'])
     row += [float(any('/' in s and not s.endswith('/P') and c in s.split('/') for s in symbols)) for c in 'WUBRGC']
     row += [float(any(s.endswith('/P') and c in s.split('/') for s in symbols)) for c in 'WUBRG']
+    # A hybrid symbol has no privileged first route. RustMage can use
+    # either side as its default payment even on otherwise identical
+    # copies of the same prepared spell (for example, Seed Suture).
+    hybrid = ('combined_cost' in card and 'hybrid_alternative' in alternatives)
     row += [float(any(c.get('cost', {}).get('colored', [0] * 6)[i] > 0
-        for c in card['alternative_costs'])) for i in range(6)]
+        for c in card['alternative_costs']) or
+        (hybrid and any('/' in s and color in s.split('/') for s in symbols)))
+        for i, color in enumerate('WUBRGC')]
     row += [float(bool(card['produced_colors'] & (1 << i))) for i in range(6)]
     values = dict(card['numbers'], mana_value=card['mana_value'], generic_cost=card['cost']['generic'],
         x_symbols=card['x_symbols'], power=card['power'], toughness=card['toughness'],
@@ -140,8 +147,9 @@ def git(source, *args):
 
 
 def prepare(source, revision):
-    revision = git(source, 'rev-parse', revision).decode().strip()
-    helper_bytes = HELPER.read_bytes()
+    revision = git(source, 'rev-parse', '--verify', revision + '^{commit}').decode().strip()
+    workspace = bool(git(source, 'ls-tree', revision, 'crates/engine/src/cards.rs'))
+    helper_bytes = (HELPER if workspace else LEGACY_HELPER).read_bytes()
     helper_hash = hashlib.sha256(helper_bytes).hexdigest()
     folder = ROOT / '.local/rustmage-traits-export' / (revision[:12] + '-' + helper_hash[:12])
     marker = folder / '.traits-export-prepared.json'
@@ -154,8 +162,9 @@ def prepare(source, revision):
             tar.extractall(folder, filter='data')
         # The child module can read private typed rules without changing their
         # visibility or requiring serialization of the entire execution IR.
-        (folder / 'src/card_traits_export.rs').write_bytes(helper_bytes)
-        with (folder / 'src/cards.rs').open('a') as f:
+        module = folder / ('crates/engine/src' if workspace else 'src')
+        (module / 'card_traits_export.rs').write_bytes(helper_bytes)
+        with (module / 'cards.rs').open('a') as f:
             f.write('\n#[path = "card_traits_export.rs"]\npub mod card_traits_export;\n')
         with (folder / 'src/lib.rs').open('a') as f:
             f.write('\npub use cards::card_traits_export;\n')
@@ -163,7 +172,38 @@ def prepare(source, revision):
         bindir.mkdir(exist_ok=True)
         (bindir / 'export_card_traits.rs').write_text('fn main() { println!("{}", rustmage::card_traits_export::export()); }\n')
         marker.write_text(json.dumps(dict(revision=revision, helper_sha256=helper_hash), indent=2) + '\n')
+    module = folder / ('crates/engine/src' if workspace else 'src')
+    if (json.loads(marker.read_text()) != dict(revision=revision, helper_sha256=helper_hash)
+            or (module / 'card_traits_export.rs').read_bytes() != helper_bytes):
+        raise ValueError('Prepared exporter identity mismatch')
     return folder, revision, helper_hash
+
+
+def add_face_aliases(cards, aliases):
+    """Accept Arena's short printed names only for unambiguous model features.
+
+    Keep each canonical engine identity. Prepared copies can have distinct
+    serialization names and the same public name. Never resolve different
+    features by catalogue order, or infer hidden or token identities.
+    """
+    candidates = defaultdict(list)
+    for card in cards:
+        category = card['provenance']['category']
+        if category == 'physical':
+            name = card['name'].partition(' // ')[0]
+        elif category in {'adventure', 'prepare', 'omen', 'back_face', 'room_face', 'split_face'}:
+            name = card['name']
+        else:
+            continue
+        if name and name not in aliases:
+            candidates[name].append(card)
+    ambiguous = []
+    for name, rows in sorted(candidates.items()):
+        if len({(tuple(r['features']), r['mana_value']) for r in rows}) == 1:
+            aliases[name] = min(r['identity'] for r in rows)
+        else:
+            ambiguous.append(name)
+    return ambiguous
 
 
 def finish(raw, source, revision, helper_hash, output):
@@ -188,8 +228,10 @@ def finish(raw, source, revision, helper_hash, output):
                 raise ValueError('Ambiguous serialization identity has no distinct engine alias')
             card['identity'] = sorted(candidates)[0]
     identities = {c['index']: c['identity'] for c in raw['cards']}
-    assert len(raw['cards']) == len(by_id) == len(identities)
-    assert len(set(identities.values())) == len(identities), 'duplicate serialization identity'
+    if len(raw['cards']) != len(by_id) or identities.keys() != by_id.keys():
+        raise ValueError('Incomplete RustMage card catalogue')
+    if len(set(identities.values())) != len(identities):
+        raise ValueError('Duplicate serialization identity')
     aliases = {alias: identities[index] for alias, index in metadata['aliases'] if alias not in duplicate_identities}
     for identity in identities.values():
         aliases[identity] = identity
@@ -205,6 +247,9 @@ def finish(raw, source, revision, helper_hash, output):
             complete=provenance['complete'], oracle_id=entry['oracle_id'], category=entry['category'])
         # Printed structured facts remain useful even for unimplemented cards.
         # A dynamic printed stat is unknown here; live observations supply it.
+        front = entry.get('front_face')
+        if front and entry['category'] == 'physical':
+            card['mana_cost'] = front.get('mana_cost', card['mana_cost'])
         fact = facts.get(entry['oracle_id'])
         if fact:
             faces = fact.get('card_faces', [])
@@ -223,14 +268,23 @@ def finish(raw, source, revision, helper_hash, output):
                             card['flags'].append(axis + '_dynamic')
         # Exact formal symbol sequence and fixed obligations; hybrid choices are
         # retained separately, rather than falsely requiring both colors.
+        if card.get('combined_cost'):
+            # Split spells and Rooms have both costs outside the stack.
+            # Adventure, Omen, prepared and transforming cards do not.
+            card['mana_cost'] = ' // '.join(card['combined_mana_costs'])
         symbols = re.findall(r'\{([^}]+)\}', card['mana_cost'])
         card['mana_symbols'] = symbols
         card['cost'] = dict(colored=[symbols.count(c) for c in 'WUBRGC'],
             generic=sum(int(s) for s in symbols if s.isdecimal()))
         card['x_symbols'] = sum(s in ('X', 'Y', 'Z') for s in symbols)
-        card['mana_value'] = sum(int(s) if s.isdecimal() else 0 if s in ('X', 'Y', 'Z')
-            else 2 if s.startswith('2/') else 1 for s in symbols)
+        if 'combined_cost' not in card:
+            # The legacy engine did not sum both halves.
+            card['mana_value'] = sum(int(s) if s.isdecimal() else 0 if s in ('X', 'Y', 'Z')
+                else 2 if s.startswith('2/') else 1 for s in symbols)
         card['features'] = vector(card)
+        if len(card['features']) != len(feature_names()) or not all(map(math.isfinite, card['features'])):
+            raise ValueError('Invalid feature row for ' + repr(card['identity']))
+    ambiguous_faces = add_face_aliases(raw['cards'], aliases) if 'combined_cost' in raw['cards'][0] else []
     manifest = dict(schema=SCHEMA, rustmage_revision=revision, catalogue_version=raw['catalogue_version'],
         observation_schema=int(git(source, 'show', revision + ':data/observation-schema.txt')),
         extractor_sha256=helper_hash, exporter_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
@@ -239,6 +293,7 @@ def finish(raw, source, revision, helper_hash, output):
         feature_names_sha256=hashlib.sha256(json.dumps(feature_names(), separators=(',', ':')).encode()).hexdigest(),
         card_count=len(raw['cards']), trait_width=len(feature_names()),
         ambiguous_serialization_identities=sorted(duplicate_identities),
+        ambiguous_face_names=ambiguous_faces,
         projection='Typed rule summary; unknown branches and amounts explicit; never an exact rules replacement.')
     result = dict(schema=SCHEMA, manifest=manifest, feature_names=feature_names(), aliases=aliases,
         unknown_traits=[0.0] * len(feature_names()), cards=raw['cards'])
@@ -257,11 +312,16 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--source', type=Path, default=ROOT / '.local/rustmage')
     p.add_argument('--revision', default='HEAD')
-    p.add_argument('--output', type=Path, default=DEFAULT_OUTPUT)
+    p.add_argument('--output', type=Path, help='Versioned output. Defaults to a separate file for new revisions.')
     p.add_argument('--prepare-only', action='store_true')
     p.add_argument('--raw-json', type=Path, help='Reuse a completed export from this exact helper/source; no Cargo.')
     args = p.parse_args()
     folder, revision, helper_hash = prepare(args.source, args.revision)
+    if args.output is None:
+        args.output = folder / 'rustmage-card-traits.json' if (folder / 'crates/engine').is_dir() else DEFAULT_OUTPUT
+    if args.output.resolve() == DEFAULT_OUTPUT.resolve() and DEFAULT_OUTPUT.exists():
+        if json.loads(DEFAULT_OUTPUT.read_bytes())['manifest']['rustmage_revision'] != revision:
+            raise ValueError('Keep the frozen card table for historical checkpoints. Choose a new --output.')
     command = [sys.executable, 'scripts/resource_guard.py', '--', 'cargo', 'build', '--locked', '--bin', 'export_card_traits']
     if args.prepare_only:
         print(json.dumps(dict(directory=str(folder), command=command), indent=2))
@@ -271,17 +331,15 @@ def main():
         # only the fixed output next to the matching prepared source/helper.
         if args.raw_json.resolve() != (folder / 'card-traits-raw.json').resolve():
             raise ValueError('--raw-json must be the raw output inside this exact prepared export directory')
-        marker = json.loads((folder / '.traits-export-prepared.json').read_text())
-        if marker != dict(revision=revision, helper_sha256=helper_hash):
-            raise ValueError('Prepared exporter identity mismatch')
-        copied_hash = hashlib.sha256((folder / 'src/card_traits_export.rs').read_bytes()).hexdigest()
-        if copied_hash != helper_hash:
-            raise ValueError('Prepared helper bytes differ from the requested extractor')
         raw = json.loads(args.raw_json.read_text())
     else:
+        # RustMage's build guard defaults to a per-worktree cache outside
+        # the archive. Select one explicit target for both build and launch.
+        target = Path(os.environ.get('CARGO_TARGET_DIR', folder / 'target')).resolve()
         subprocess.run(command, cwd=folder, check=True,
-            env=dict(os.environ, CARGO_INCREMENTAL='0', CARGO_PROFILE_DEV_DEBUG='0'))
-        raw_bytes = subprocess.check_output([str(folder / 'target/debug/export_card_traits')], cwd=folder)
+            env=dict(os.environ, CARGO_TARGET_DIR=str(target),
+                     CARGO_INCREMENTAL='0', CARGO_PROFILE_DEV_DEBUG='0'))
+        raw_bytes = subprocess.check_output([str(target / 'debug/export_card_traits')], cwd=folder)
         (folder / 'card-traits-raw.json').write_bytes(raw_bytes)
         raw = json.loads(raw_bytes)
     print(json.dumps(finish(raw, args.source, revision, helper_hash, args.output), indent=2))
