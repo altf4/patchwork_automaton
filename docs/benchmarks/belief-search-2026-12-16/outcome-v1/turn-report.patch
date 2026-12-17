@@ -1,0 +1,80 @@
+--- a/native/belief-search/src/value.rs
++++ b/native/belief-search/src/value.rs
+@@ -207,9 +207,27 @@
+     id: u32,
+     rev: u64,
+     y: f32,
++    // Keep the game turn independent of normalizing the model input.
++    turn: u32,
+     x: Pair,
+ }
+ impl Example {
++    fn from_raw(id: u32, rev: u64, y: f32, x: Pair) -> Self {
++        Self {
++            id,
++            rev,
++            y,
++            turn: x[0][33] as u32,
++            x,
++        }
++    }
++    fn turn_group(&self) -> &'static str {
++        match self.turn {
++            0..=4 => "early",
++            5..=10 => "middle",
++            _ => "late",
++        }
++    }
+     fn split(&self) -> usize {
+         (self.id / 4 % 10) as usize
+     }
+@@ -251,7 +269,7 @@
+         if ![0., 0.5, 1.].contains(&y) || !x.iter().flatten().all(|v| v.is_finite()) {
+             return Err("invalid leaf data".into());
+         }
+-        samples.push(Example { id, rev, y, x });
++        samples.push(Example::from_raw(id, rev, y, x));
+     }
+     // Worker completion order cannot affect fitting or selection.
+     samples.sort_unstable_by_key(|r| (r.id, r.rev));
+@@ -405,11 +423,7 @@
+             if detail {
+                 bins[((p * 10.) as usize).min(9)].add(p, y);
+                 let phase = row.phase();
+-                let turn = match row.x[side][33] as u32 {
+-                    0..=4 => "early",
+-                    5..=10 => "middle",
+-                    _ => "late",
+-                };
++                let turn = row.turn_group();
+                 for key in [
+                     format!("seat{side}"),
+                     phase.into(),
+@@ -602,3 +616,27 @@
+     .map_err(io)?;
+     Ok(())
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn report_uses_raw_turn_even_after_model_scaling() {
++        for (turn, group) in [
++            (4., "early"),
++            (5., "middle"),
++            (10., "middle"),
++            (11., "late"),
++        ] {
++            let mut input = [[0.; WIDTH]; 2];
++            for side in &mut input {
++                side[33] = turn;
++            }
++            let mut row = Example::from_raw(1, 2, 0., input);
++            for side in &mut row.x {
++                side[33] *= 0.1;
++            }
++            assert_eq!(row.turn_group(), group);
++        }
++    }
++}

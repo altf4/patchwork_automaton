@@ -1,0 +1,19 @@
+# Installed in a private RustMage checkout by build.sh.
+[workspace]
+resolver = "3"
+
+[package]
+name = "belief-search"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rustmage = { path = "..", version = "=0.1.0" }
+rustmage-core = { path = "../crates/engine", version = "=0.1.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+
+[profile.release]
+lto = false
+codegen-units = 8

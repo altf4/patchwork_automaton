@@ -1,0 +1,242 @@
+//! In-process integration shared by the CLI and Rust hosts. A table owns
+//! the live game and both independent controllers. It is the only layer
+//! that can see registrations for both seats. Each observer and planner
+//! is passed its own main, its own view and public facts.
+use crate::{
+    Result,
+    actor::Scratch,
+    assets::Loaded,
+    play::{Event, LIMIT, Pilot},
+    player::{LiveDecision, Mode, PlayerSearch, Settings, Stats},
+    policy::Policy,
+};
+use rustmage::{Action, Card, Config, Game, Outcome, Player};
+use std::{
+    path::Path,
+    sync::{Arc, atomic::AtomicBool},
+};
+
+/// Immutable weights, suitable for sharing across simultaneous matches.
+#[derive(Clone)]
+pub struct Models(Arc<Loaded>);
+
+impl Models {
+    pub fn load(assets: &Path, values: &Path) -> Result<Self> {
+        crate::assets::manifest(assets)?;
+        Ok(Self(Arc::new(Loaded::new(assets, values)?)))
+    }
+}
+
+/// Configure one side of a match. Policy-only seats do not build histories.
+pub struct Seat<'a> {
+    policy: &'a Policy,
+    search: Option<(&'a Arc<Loaded>, &'a Settings)>,
+}
+
+impl<'a> Seat<'a> {
+    pub fn new(models: &'a Models, settings: &'a Settings) -> Self {
+        Self::configured(&models.0, settings)
+    }
+    pub(crate) fn configured(models: &'a Arc<Loaded>, settings: &'a Settings) -> Self {
+        Self {
+            policy: &models.core.policy,
+            search: Some((models, settings)),
+        }
+    }
+    pub(crate) fn sampled(policy: &'a Policy) -> Self {
+        Self {
+            policy,
+            search: None,
+        }
+    }
+}
+
+struct Agent<'a> {
+    assets: &'a Arc<Loaded>,
+    own: Vec<Card>,
+    mode: Mode,
+    greedy: bool,
+    player: PlayerSearch<'a>,
+}
+
+/// A completed transition, for the match host. A payment includes the
+/// entire committed span. Treat actions as private to the deciding seat.
+pub enum Transition {
+    Paid { steps: u32, native: bool },
+    Played(Action),
+}
+
+pub struct Table<'a> {
+    game: Game,
+    pilot: Pilot,
+    scratch: Scratch,
+    policies: [&'a Policy; 2],
+    agents: [Option<Agent<'a>>; 2],
+}
+
+impl<'a> Table<'a> {
+    /// game_id is an opaque index used to diversify planner streams.
+    /// Pass a counter independent of the game seed or hidden cards.
+    pub fn new(
+        config: Config,
+        seats: [Seat<'a>; 2],
+        policy_seed: u64,
+        game_id: u64,
+    ) -> Result<Self> {
+        let mains = config.decks.clone();
+        let game = Game::new_with_proposal_affordability(config)
+            .map_err(|e| format!("initial game {e:?}"))?;
+        Self::start(game, mains, seats, policy_seed, game_id)
+    }
+    pub(crate) fn start(
+        game: Game,
+        mains: [Vec<Card>; 2],
+        seats: [Seat<'a>; 2],
+        policy_seed: u64,
+        game_id: u64,
+    ) -> Result<Self> {
+        for seat in &seats {
+            if let Some((_, cfg)) = seat.search {
+                cfg.validate()?;
+            }
+        }
+        let policies = seats.each_ref().map(|s| s.policy);
+        let mut mains = mains.into_iter();
+        let agents = std::array::from_fn(|i| {
+            let own = mains.next().unwrap();
+            seats[i].search.map(|(assets, cfg)| Agent {
+                assets,
+                own,
+                mode: cfg.mode,
+                greedy: cfg.greedy(),
+                player: PlayerSearch::new(crate::schedule::seat(i), cfg, game_id),
+            })
+        });
+        Ok(Self {
+            game,
+            pilot: Pilot::new(policy_seed),
+            scratch: Scratch::default(),
+            policies,
+            agents,
+        })
+    }
+    pub fn actor(&self) -> Option<Player> {
+        self.game.actor()
+    }
+    pub fn revision(&self) -> u64 {
+        self.game.revision()
+    }
+    pub fn outcome(&self) -> Option<Outcome> {
+        self.game.outcome()
+    }
+    pub fn observe(&self, seat: Player) -> rustmage::Observation {
+        self.game.observe(seat)
+    }
+    pub fn stats(&self, seat: Player) -> Option<&Stats> {
+        self.agents[seat.index()].as_ref().map(|a| &a.player.stats)
+    }
+    pub(crate) fn pilot_for_replay(&self) -> &Pilot {
+        &self.pilot
+    }
+    pub fn controller(&self) -> &crate::play::Stats {
+        &self.pilot.stats
+    }
+    // Offline intervention on one decision only. The planner still runs,
+    // and the match uses the ordinary sampled action at this revision.
+    pub(crate) fn retain_current_policy(&mut self, seat: Player) -> Result<()> {
+        if self.actor() != Some(seat) {
+            return Err("wrong intervention seat".into());
+        }
+        let revision = self.revision();
+        let agent = self.agents[seat.index()]
+            .as_mut()
+            .ok_or("no configured seat")?;
+        agent.player.retain_policy = Some(revision);
+        Ok(())
+    }
+    pub(crate) fn finish(self, hero: Player) -> (u64, crate::play::Stats, Stats) {
+        (
+            self.pilot.probe(),
+            self.pilot.stats,
+            self.agents
+                .into_iter()
+                .nth(hero.index())
+                .flatten()
+                .map(|a| a.player.stats)
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Atomically dispatch one controller event. Stale tokens do not consume
+    /// policy randomness. Cancellation affects search only and submits the
+    /// captured fallback. A live engine or actor error is a game failure.
+    pub fn step(
+        &mut self,
+        expected: Player,
+        revision: u64,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Transition> {
+        if self.game.actor() != Some(expected) || self.game.revision() != revision {
+            return Err("stale_decision".into());
+        }
+        let real = self.game.observe(expected);
+        for a in self.agents.iter_mut().flatten().filter(|a| a.mode.plans()) {
+            let track = &mut a.player.track;
+            let other;
+            let v = if track.viewer == expected {
+                &real
+            } else {
+                other = self.game.observe(track.viewer);
+                &other
+            };
+            track.observe(v, self.game.search_shuffles(), &a.assets.belief.bank);
+        }
+        let i = expected.index();
+        let greedy = self.agents[i].as_ref().is_some_and(|a| a.greedy);
+        match self.pilot.next(
+            &mut self.game,
+            &real,
+            self.policies[i],
+            &mut self.scratch,
+            greedy,
+            LIMIT,
+        )? {
+            Event::Paid(span) => {
+                for a in self.agents.iter_mut().flatten().filter(|a| a.mode.plans()) {
+                    a.player.track.paid(span, real.revision);
+                }
+                Ok(Transition::Paid {
+                    steps: span.steps,
+                    native: span.native,
+                })
+            }
+            Event::Choice(mut menu) => {
+                let mut j = menu.base;
+                if let Some(a) = &mut self.agents[i] {
+                    j = a.player.choose(
+                        LiveDecision {
+                            game: &self.game,
+                            view: &real,
+                            menu: &menu,
+                            pilot: &self.pilot,
+                        },
+                        &a.own,
+                        a.assets,
+                        cancel,
+                    )?;
+                    if a.mode.plans() {
+                        a.player
+                            .track
+                            .own_action(&real, menu.actions.get(j).ok_or("bad_dispatch")?);
+                    }
+                }
+                let x = menu.actions.get(j).ok_or("bad_dispatch")?;
+                self.pilot.submit(&mut self.game, &real, &menu, x)?;
+                if let Some(a) = &mut self.agents[i] {
+                    a.player.record_choice(&real, &menu, j);
+                }
+                Ok(Transition::Played(menu.actions.swap_remove(j)))
+            }
+        }
+    }
+}
