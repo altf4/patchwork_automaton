@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .schema import FORMAT, HAND, MAX_SLOTS, MAX_UNIQUE, digest, read_json
+from .schema import DECISION_FORMAT, FORMAT, HAND, MAX_SLOTS, MAX_UNIQUE, digest, read_json
 
 
 def offsets(lengths):
@@ -22,7 +22,7 @@ class Corpus:
     def __init__(self, path, verify=True):
         self.path = Path(path)
         self.receipt = read_json(self.path / 'packed.json')
-        if self.receipt['version'] != FORMAT:
+        if self.receipt['version'] not in (FORMAT, DECISION_FORMAT):
             raise ValueError('Wrong packed format')
         if self.receipt['vocab_sha256'] != digest(self.path / 'vocab.json'):
             raise ValueError('Mismatched vocabulary')
@@ -46,6 +46,8 @@ class Corpus:
         self.decks_dense = np.zeros((len(self.games), MAX_UNIQUE, 2), np.int16)
         self.decks_dense[expand(self.games[:, 6])] = self.decks
         self.owners = np.array([0, 1, 0, 1, 0, 1, 0, 0, 1, 0, 0], bool)
+        if self.receipt['version'] == DECISION_FORMAT:
+            self.owners = np.r_[self.owners, True, False]
         self.splits = [np.flatnonzero(self.games[:, 2] == s).astype(np.int32) for s in range(3)]
         groups = [np.unique(self.games[idx, 1]) for idx in self.splits]
         if sum(map(len, groups)) != len(np.unique(self.games[:, 1])):

@@ -12,7 +12,7 @@ from ..recognition.cohort import boundaries
 from ..recognition.data import Dataset
 from ..recognition.space import Space
 from ..recognition.train import Batches, loss
-from ..schema import MAX_SLOTS, MAX_UNIQUE, digest, save_json
+from ..schema import MAX_SLOTS, MAX_UNIQUE, digest, read_json, save_json
 from ..train import configure
 from .model import JointBelief, load, public_inputs
 
@@ -187,28 +187,37 @@ def source_hashes():
     return {str(p.relative_to(root)): digest(p) for p in paths}
 
 
-def fit(args):
+def fit(args, *, decisions=None, initial=None):
     configure(42)
     start = time.monotonic()
-    d = Dataset(args.features, verify=not args.smoke)
+    d = Dataset(args.features, verify=not args.smoke) if decisions is None else decisions
     c = d.c
     tr, va = c.splits[:2]
     if args.smoke:
         tr, va = tr[:4096], va[:1024]
-    val = boundaries(d, va)
+    val = boundaries(d, va) if decisions is None else d.validation(va)
     special = np.flatnonzero(c.points[:, 3] > c.points[:, 1]).astype(np.int32)
     special = special[np.isin(d.game[special], tr)]
     folder = args.out
     folder.mkdir(parents=True, exist_ok=False)
     vocab = d.info['vocab']
-    space = Space.learn(d, tr)
+    if initial is None:
+        space = Space.learn(d, tr)
+    else:
+        space, model, parent = load(initial, c.traits, vocab)
+        if (
+            parent['options']['smoke']
+            or read_json(initial / 'protocol.json')['partition'] != d.info['partition']
+        ):
+            raise ValueError('Wrong source fit or partition')
     space.save(folder, vocab)
     print('VERIFIED', len(tr), len(va), len(val), 'special', len(special), flush=True)
     prepare(c, tr, va)
     with tf.device('/GPU:0'):
         device = DeviceData(c).initialize()
         clue = Batches(d, space, tr, va)
-    model = JointBelief(space, c.traits).build_for_inference()
+    if initial is None:
+        model = JointBelief(space, c.traits).build_for_inference()
     optimizer = tf.keras.optimizers.Adam(args.lr)
     update, evaluate, audit = steps(model, device, clue, optimizer)
     rng = np.random.default_rng(42)
@@ -220,7 +229,7 @@ def fit(args):
     options = dict(
         era='all',
         seed=42,
-        initialization='scratch',
+        initialization='scratch' if initial is None else parent['weights'],
         sampling='cycle shuffled prefixes in each time stratum, include every special slot each epoch',
         epochs=args.epochs,
         lr=args.lr,
@@ -256,6 +265,13 @@ def fit(args):
             tf.config.list_physical_devices('GPU')[0]
         ).get('device_name'),
     )
+    if decisions is not None:
+        options['catalogue_data'] = parent['inputs']
+        protocol['decision_data'] = d.info
+        protocol['sources']['shared/decisions.py'] = digest(
+            Path(__file__).with_name('decisions.py')
+        )
+        protocol['before'], _ = validate(validation, evaluate)
     save_json(folder / 'protocol.json', protocol)
     print('START', model.count_params(), space.width, gradients, flush=True)
     best = float('inf')

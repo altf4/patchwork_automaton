@@ -32,6 +32,11 @@ EXILE = 3
 # Board rows (card, role, tapped, power, toughness). Per-role pools retain order independence.
 # 1/2 battlefield, 3/4 graveyard, 5/6 exile. Odd roles are A's.
 MAX_EVENTS = 512
+# The original checkpoint uses only first main and end boundaries. The
+# decision pack also represents physical cards on the stack by owner.
+DECISION_FORMAT = 2
+DECISION_EVENTS = 1024
+STACK_A, STACK_B = 11, 12
 MAX_POINTS = 80
 MAX_UNIQUE = 48
 MAX_OBJECTS = 96

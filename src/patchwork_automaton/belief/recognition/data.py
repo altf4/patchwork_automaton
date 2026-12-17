@@ -85,7 +85,7 @@ def own_side(c, indices):
     board = np.zeros((len(indices), 96), np.int16)
     r, z = expand(c.points[indices, 2])
     cards = c.objects[c.ooffset[indices][r] + z]
-    keep = np.isin(cards[:, 1], (2, 4, 6, 7)) & (cards[:, 0] >= 4)
+    keep = np.isin(cards[:, 1], (2, 4, 6, 7, 12)) & (cards[:, 0] >= 4)
     board[r[keep], z[keep]] = cards[keep, 0]
     board.sort(axis=1)
     return board[:, ::-1]
@@ -196,7 +196,12 @@ class Dataset:
         ):
             raise ValueError('Unexpected data version')
         for module in ('public.py', 'data.py'):
-            if info['sources'][module] != digest(Path(__file__).with_name(module)):
+            valid = {digest(Path(__file__).with_name(module))}
+            if module == 'public.py' and info['version'] == 1:
+                valid.add('d3f955b242b1fc59d0a96232c42018389cd0abc31bd576c73f5b6b1e95e4a9f4')
+            if module == 'data.py' and info['version'] == 1:
+                valid.add('cea2ec1ebcf25b2f13675c477f15b64ff8573b40a4a244f52c973c802231401d')
+            if info['sources'][module] not in valid:
                 raise ValueError('Rebuild after changing the feature projection')
         if verify:
             for filename, h in info['hashes'].items():

@@ -71,7 +71,7 @@ def encode(position, n, size, exposed, *, game=1, queue=None, first=None):
             raise ValueError('Cannot condition the first game on an earlier game')
         first.validate(n)
     e = np.asarray(position.events, dtype=np.int32)
-    side = [int(c) for c, r, *_ in position.board if r in (2, 4, 6, 7) and c >= 4]
+    side = [int(c) for c, r, *_ in position.board if r in (2, 4, 6, 7, 12) and c >= 4]
     return dict(
         seen=bag(exposed, BOARD)[None].astype(np.int32),
         ours=bag(side, OUR)[None].astype(np.int32),

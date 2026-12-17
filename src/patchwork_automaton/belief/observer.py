@@ -9,8 +9,8 @@ from collections import Counter
 
 import numpy as np
 
-from .sampler import HiddenObject, Position, UnsupportedPosition, check_position
-from .schema import EXILE, FACE, MAX_EVENTS
+from .position import HiddenObject, Position, UnsupportedPosition, check_position
+from .schema import DECISION_EVENTS, EXILE, FACE, MAX_EVENTS
 from .timeline import CARD, PRIV, PUB, Stream, face_down
 
 STEPS = dict(
@@ -58,13 +58,13 @@ def reference(ref):
 class RustMageObserver:
     """One instance per viewer per game. Supports the schema-227 gameplay runtime.
 
-    Supply a sequence of native observe(viewer) mappings, never the acting
-    player's submission payload. Use a new observer after restore or undo.
-    Position is emitted at most once per eligible phase. A hard error poisons
+    Supply native observe(viewer) mappings, never an opposing submission.
+    Register an atomic payment only after the game driver has validated
+    its receipt. Use a new observer after restore or undo. A hard error poisons
     the current stream so an incomplete history can never be scored by mistake.
     """
 
-    def __init__(self, viewer, names, aliases=None):
+    def __init__(self, viewer, names, aliases=None, *, decisions=False):
         if viewer not in SEAT:
             raise ValueError('Expected a two-player RustMage seat')
         self.viewer = viewer
@@ -77,8 +77,14 @@ class RustMageObserver:
             ):
                 raise ValueError('Ambiguous card alias')
             self.ids[alias] = self.ids[canonical]
-        self.stream = Stream(1, Counter(), self.target, SEAT[viewer], self.ids, Counter())
+        self.decisions = decisions
+        self.stream = Stream(
+            1, Counter(), self.target, SEAT[viewer], self.ids, Counter(), decisions=decisions
+        )
         self.next_revision = 0
+        self.last_decision = None
+        self.mulligans = [0, 0]
+        self.previous_bottom = None
         self.broken = False
         self.initial = None
 
@@ -86,6 +92,26 @@ class RustMageObserver:
         if name not in self.ids:
             raise UnsupportedPosition('Cannot reserve a card outside the vocabulary')
         return self.ids[name]
+
+    def atomic_payment(self, *, start, steps):
+        """Consume one successful driver-verified autotapper receipt.
+
+        Only the span is public. Never feed the primitive trace, mana plan
+        or the other player's private observation to the belief reader.
+        The next observation must be the exact endpoint of this payment.
+        """
+        if (
+            self.broken
+            or self.last_decision != 'pay_costs'
+            or type(start) is not int
+            or type(steps) is not int
+            or steps < 1
+            or start + 1 != self.next_revision
+        ):
+            self.broken = True
+            raise UnsupportedPosition('Invalid or out-of-sequence automatic payment')
+        self.next_revision = start + steps
+        self.last_decision = None
 
     def observe(self, raw, *, allowed=None):
         """Return a position or None. Legal type masks are keyed by card/generation.
@@ -101,6 +127,7 @@ class RustMageObserver:
             if raw['revision'] != self.next_revision:
                 raise UnsupportedPosition('Missing, repeated or reordered observation')
             self.next_revision += 1
+            self.last_decision = raw.get('decision')
             if raw['outcome'] is not None:
                 self.broken = True
                 return None
@@ -111,6 +138,14 @@ class RustMageObserver:
             if any(not 0 <= v <= 1000 for sizes in counts for v in sizes):
                 raise UnsupportedPosition('Invalid zone size')
             step = STEPS[raw['step']]
+            if self.decisions and self.previous_bottom is not None:
+                # Public hand size after each London mulligan bottom. A new
+                # mulligan redraws seven, so adding all previous bottoms is wrong.
+                i = self.previous_bottom
+                self.mulligans[i] = max(self.mulligans[i], 7 - counts[i][0])
+                self.previous_bottom = None
+            if self.decisions and step is None and raw['decision'] == 'bottom':
+                self.previous_bottom = SEAT[raw['actor']] - 1
             if self.initial is None:
                 if step is not None:
                     raise UnsupportedPosition('Missing opening observation')
@@ -132,7 +167,8 @@ class RustMageObserver:
         s.objects.clear()
         for i, (player, (hand, library)) in enumerate(zip(players, counts), 1):
             s.players[i] = dict(
-                lifeTotal=player['life'], mulliganCount=player.get('mulligan_count', 0)
+                lifeTotal=player['life'],
+                mulliganCount=player.get('mulligan_count', self.mulligans[i - 1]),
             )
             for area, n in [('Hand', hand), ('Library', library)]:
                 # Only lengths are needed for private zones.
@@ -213,11 +249,18 @@ class RustMageObserver:
         # Use the identical replay projection and event deduplication. The
         # viewer is B, so Stream.record cannot run any label extraction.
         s.record()
-        if s.halted or len(s.result.events) > MAX_EVENTS:
+        if s.halted or len(s.result.events) > (DECISION_EVENTS if self.decisions else MAX_EVENTS):
             raise UnsupportedPosition('Public history exceeds training limit')
-        if len(s.phase_samples) == samples:
-            return None
-        if (
+        if self.decisions:
+            if (
+                raw.get('actor') != self.viewer
+                or raw['decision'] not in ('priority', 'attackers', 'blockers')
+                or raw['waiting_triggers']
+                or raw.get('attempt')
+                or raw.get('face_down_spells')
+            ):
+                return None
+        elif len(s.phase_samples) == samples or (
             raw['decision'] != 'priority'
             or raw['stack']
             or raw['waiting_triggers']
@@ -243,6 +286,7 @@ class RustMageObserver:
             observations,
             tuple(sorted(fixed)),
             library,
+            decisions=self.decisions,
         )
         size, _, _ = check_position(position, self.ncards)
         if size != self.initial:

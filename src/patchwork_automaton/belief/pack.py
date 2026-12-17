@@ -12,12 +12,57 @@ from pathlib import Path
 import numpy as np
 import orjson
 
-from .schema import FORMAT, E, F, catalogue, digest, group_bucket, read_json, save_json
+from .schema import (
+    DECISION_FORMAT,
+    FORMAT,
+    E,
+    F,
+    catalogue,
+    digest,
+    group_bucket,
+    read_json,
+    save_json,
+)
 from .timeline import extract
 
 WIDTHS = {'games': 7, 'events': E, 'points': F, 'decks': 2, 'objects': 5, 'slots': 3}
 FIELDS = tuple(WIDTHS)
 SPLITS = ('train', 'validation', 'test')
+DECISIONS = False
+
+
+def sample_decisions(game, seed, cap=16):
+    """Bound the per-game label budget without truncating long games.
+
+    Randomize within public decision types and round-robin across types, so
+    priority churn cannot crowd out the one available block or response.
+    """
+    if len(game.points) <= cap:
+        return
+    rng = np.random.default_rng(seed)
+    groups = defaultdict(list)
+    objects, slots = [], []
+    oi = si = 0
+    for i, (event, _, n, m, flags) in enumerate(game.points):
+        phase = game.events[event][1]
+        category = 'response' if flags & 4 else (phase if phase in (3, 5, 6, 10, 11) else 0)
+        groups[(category, bool(flags & 8))].append(i)
+        objects.append(game.objects[oi : oi + n])
+        slots.append(game.slots[si : si + m])
+        oi += n
+        si += m
+    for group in groups.values():
+        rng.shuffle(group)
+    chosen = []
+    while len(chosen) < cap:
+        for group in groups.values():
+            if group and len(chosen) < cap:
+                chosen.append(group.pop())
+    chosen.sort()
+    game.points = [game.points[i] for i in chosen]
+    game.objects = [o for i in chosen for o in objects[i]]
+    game.slots = [o for i in chosen for o in slots[i]]
+    del game.events[game.points[-1][0] + 1 :]
 
 
 def inventory(root):
@@ -72,7 +117,7 @@ def run_shard(task):
         stats['captures'] += 1
         doc = capture(r)
         try:
-            seat, games, _ = extract(doc, r[5], IDS, stats)
+            seat, games, _ = extract(doc, r[5], IDS, stats, decisions=DECISIONS)
         except Exception as exc:
             raise RuntimeError(f'Error in capture {index}') from exc
         if seat is None:
@@ -84,6 +129,12 @@ def run_shard(task):
         if games:
             stats['with_points'] += 1
         for game in games:
+            if DECISIONS:
+                sample_decisions(game, [42, index, game.game])
+                for event, _, _, _, flags in game.points:
+                    stats[f'phase_{game.events[event][1]}'] += 1
+                    stats['responses'] += int(bool(flags & 4))
+                    stats['followups'] += int(bool(flags & 8))
             data['games'].append(
                 (index, group, split, game.game, len(game.events), len(game.points), len(game.deck))
             )
@@ -145,7 +196,7 @@ def compare_pair(rows):
     stats['pairs'] += 1
     views = [{}, {}]
     for doc, row, view in zip(docs, rows, views):
-        extract(doc, row[5], IDS, Counter(), target=seats[0], comparison=view)
+        extract(doc, row[5], IDS, Counter(), target=seats[0], comparison=view, decisions=DECISIONS)
     left, right = views
     shared = left.keys() & right.keys()
     stats['with_overlap'] += bool(shared)
@@ -240,7 +291,10 @@ def main():
     p.add_argument('--workers', type=int, default=14)
     p.add_argument('--chunk', type=int, default=256)
     p.add_argument('--pairs', type=int, default=0)
+    p.add_argument('--decisions', action='store_true', help='Pack the extended decision schema')
     args = p.parse_args()
+    global DECISIONS
+    DECISIONS = args.decisions
     ROOT, OUT = args.source, args.out
     OUT.mkdir(parents=True, exist_ok=True)
     clock = time.monotonic()
@@ -271,7 +325,7 @@ def main():
     if args.limit:
         rows = rows[: args.limit]
     protocol = dict(
-        version=FORMAT,
+        version=DECISION_FORMAT if args.decisions else FORMAT,
         raw=read_json(ROOT / 'snapshot.json'),
         captures=len(rows),
         excluded=sorted(EXCLUDED),

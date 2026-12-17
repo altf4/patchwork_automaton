@@ -81,7 +81,11 @@ class Belief(tf.keras.Model):
         return h2, (s1, s2)
 
     def position(self, cards, state, objects, owner, history, training=False):
-        role = tf.one_hot(objects[:, 1], 11)
+        # Keep the v1 shape and weights. Stack cards combine the unused bit
+        # zero with the seat bit. All original rows remain bit-identical.
+        kinds = objects[:, 1]
+        role = tf.one_hot(tf.where(kinds > 10, kinds - 10, kinds), 11)
+        role += tf.one_hot(tf.where(kinds > 10, 0, -1), 11)
         numbers = tf.cast(objects[:, 2:], tf.float32) / tf.constant([1.0, 5.0, 5.0])
         ids = tf.gather(cards, objects[:, 0])
         # Explicit role-card interaction keeps the same card on the other side distinct.

@@ -1,0 +1,68 @@
+//! Native player, belief-guided search and evaluation on the pinned RustMage rules.
+//!
+//! Load immutable [Models] once, create a [Seat] per player and call [Table::step]
+//! for the current seat and revision. The table advances both knowledge ledgers.
+//! A [Transition::Paid] spans a single automatic payment transaction.
+#![recursion_limit = "512"]
+mod actor;
+mod analyze;
+mod assets;
+mod bank;
+mod calibration;
+mod candidates;
+mod cases;
+mod cli;
+mod collect;
+mod combat;
+mod deadline;
+mod direct;
+mod domains;
+mod encoder;
+mod guard;
+mod history;
+mod knowledge;
+mod leaf;
+mod live;
+mod memory;
+mod net;
+mod novel;
+mod panel;
+mod payment;
+mod planner;
+mod play;
+mod player;
+mod policy;
+mod pool;
+mod profile;
+mod rank;
+mod reader;
+mod report;
+mod retrace;
+mod revisit;
+mod rng;
+mod rollout;
+mod sample;
+mod schedule;
+mod shadow;
+mod tape;
+#[cfg(test)]
+mod tests;
+mod tree;
+mod value;
+mod verify;
+mod world;
+
+pub use cli::run;
+pub type Result<T> = std::result::Result<T, String>;
+
+pub use live::{Models, Seat, Table, Transition};
+pub use planner::{Choice, Config as SearchConfig, Estimate, Report, Response, Work};
+pub use play::Stats as ControllerStats;
+pub use player::{Decision, Gate, Mode, OpenAttacks, Settings, Stats};
+pub use rollout::Horizon;
+pub use rustmage as engine;
+pub use value::Kind as ValueModel;
+
+fn io(e: std::io::Error) -> String {
+    e.to_string()
+}

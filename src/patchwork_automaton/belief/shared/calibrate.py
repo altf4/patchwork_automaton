@@ -29,7 +29,11 @@ def pool(terms, counts):
 
 def checked(path, signature):
     result = read_json(path)
-    if result['smoke'] or result['source_fit'] != digest(Path(__file__)):
+    supported = {digest(Path(__file__))}
+    if 'end_steps' in result and 'decision_frames' not in result:
+        # The original boundary-only recipe and bundle are still supported.
+        supported.add('9f211af69757d5d619de7903e99f19184a34927d224713e1c8388ce8374df0c0')
+    if result['smoke'] or result['source_fit'] not in supported:
         raise ValueError('A full validation calibration is required')
     samples = validate(result, signature)
     table = {}
@@ -57,8 +61,32 @@ def fit(d, reader, out, smoke=0, batch=192):
         raise ValueError('Wrong checkpoint or split')
     start = time.monotonic()
     target = reader.space.target(d)
-    val = boundaries(d, d.c.splits[1])
-    folder, hand = panel(d, 1)
+    if hasattr(d, 'decision_panel'):
+        val = d.validation(d.c.splits[1])
+        folder, hand = d.decision_panel(1)
+        # The complete-list mixture has no definition on abstentions. Keep
+        # them in the deck panel and count them separately, without using a
+        # target or replacing a failed match with an easier prefix.
+        available = np.fromiter(
+            (
+                bool(
+                    len(
+                        reader.bank.cat.compatible(
+                            int(d.p.size[f]), tuple(sorted(int(c) for c in d.p.public[f] if c >= 4))
+                        )[0]
+                    )
+                )
+                for f in hand
+            ),
+            bool,
+        )
+        abstentions = int((~available).sum())
+        hand = hand[available]
+        np.save(folder / 'supported.npy', hand)
+        print('CALIBRATION COVERAGE', len(hand), abstentions, flush=True)
+    else:
+        val = boundaries(d, d.c.splits[1])
+        folder, hand = panel(d, 1)
     if smoke:
         rng = np.random.default_rng(42)
         val = np.sort(rng.choice(val, smoke, replace=False))
@@ -125,7 +153,16 @@ def fit(d, reader, out, smoke=0, batch=192):
             split=1,
             smoke=smoke,
             positions=len(hand),
-            end_steps=len(val),
+            **(
+                dict(abstentions=abstentions, supported=digest(folder / 'supported.npy'))
+                if hasattr(d, 'decision_panel')
+                else {}
+            ),
+            **(
+                {'decision_frames': len(val)}
+                if hasattr(d, 'decision_panel')
+                else {'end_steps': len(val)}
+            ),
             frames=digest(folder / 'frames.npy'),
             grid=GRID.tolist(),
             source=digest(Path(conditioning.__file__)),

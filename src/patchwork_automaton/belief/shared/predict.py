@@ -83,7 +83,8 @@ class JointPredictor(Predictor):
         inputs = dict(
             data=meta['inputs'], vocab=vocab, space=meta['space'], era=meta['options']['era']
         )
-        result = cls(space, net, meta, Bank.load(bank, space, inputs))
+        catalogue = dict(inputs, data=meta['options'].get('catalogue_data', meta['inputs']))
+        result = cls(space, net, meta, Bank.load(bank, space, catalogue))
         result.signature = dict(
             network=meta['weights'], bank=digest(Path(bank) / 'bank.json'), **inputs
         )

@@ -1,0 +1,100 @@
+--- a/native/belief-search/src/lib.rs
++++ b/native/belief-search/src/lib.rs
+@@ -44,6 +44,7 @@
+ mod sample;
+ mod schedule;
+ mod shadow;
++mod tape;
+ #[cfg(test)]
+ mod tests;
+ mod tree;
+--- a/native/belief-search/src/cli.rs
++++ b/native/belief-search/src/cli.rs
+@@ -14,6 +14,7 @@
+   parity CONTROL_PANEL OTHER_PANEL
+   trace PANEL [GAME_INDEX]
+   attack-audit ASSETS CATALOG VALUES PANEL NEW_OUTPUT
++  export-tapes ASSETS CATALOG VALUES PANEL NEW_OUTPUT WORKERS [FIRST_DEAL END_DEAL]
+   retrace ASSETS CATALOG VALUES PANEL NEW_OUTPUT GAME_INDEX [GAME_INDEX...]
+   stability PANEL
+   revisit ASSETS CATALOG VALUES SHADOW_PANEL GAME_INDEX REVISION WORLDS WORKERS NEW_OUTPUT [STEPS]
+@@ -79,6 +80,15 @@
+             );
+             Ok(())
+         }
++        [cmd, a, c, v, p, out, workers, range @ ..] if cmd == "export-tapes" => crate::tape::run(
++            Path::new(a),
++            Path::new(c),
++            Path::new(v),
++            Path::new(p),
++            Path::new(out),
++            workers.parse().map_err(|_| "bad workers")?,
++            range,
++        ),
+         [cmd, a, c, v, p, out] if cmd == "attack-audit" => crate::combat::run(
+             Path::new(a),
+             Path::new(c),
+--- a/native/belief-search/src/live.rs
++++ b/native/belief-search/src/live.rs
+@@ -135,6 +135,9 @@
+     pub fn stats(&self, seat: Player) -> Option<&Stats> {
+         self.agents[seat.index()].as_ref().map(|a| &a.player.stats)
+     }
++    pub(crate) fn pilot_for_replay(&self) -> &Pilot {
++        &self.pilot
++    }
+     pub fn controller(&self) -> &crate::play::Stats {
+         &self.pilot.stats
+     }
+--- a/native/belief-search/src/payment.rs
++++ b/native/belief-search/src/payment.rs
+@@ -335,6 +335,19 @@
+         Ok(None)
+     }
+ 
++    /// Recreate one controller action from the pre-dispatch controller for
++    /// offline replays. A native span is repeated by the native autotapper.
++    pub(crate) fn recorded_fallback(mut self, v: &Observation) -> Result<Action> {
++        self.observe(v);
++        if !self.owns(v) {
++            return Err("missing payment attempt".into());
++        }
++        let t = v.attempt.as_ref().ok_or("absent payment context")?;
++        let window = t.locked_cost.is_some()
++            && matches!(t.stage, AttemptStage::GenerateMana | AttemptStage::PayCosts);
++        self.fallback(v, window)?
++            .ok_or_else(|| "missing payment action".into())
++    }
+     fn fallback(&mut self, v: &Observation, window: bool) -> Result<Option<Action>> {
+         let acts = &v.actions;
+         let t = v.attempt.as_ref().unwrap();
+--- a/native/belief-search/src/play.rs
++++ b/native/belief-search/src/play.rs
+@@ -97,6 +97,13 @@
+ }
+ 
+ impl Pilot {
++    pub(crate) fn payment_before(&self, actor: Player) -> Payment {
++        self.seats[actor.index()].payment.clone()
++    }
++    pub(crate) fn recovering(&self, actor: Player) -> bool {
++        self.seats[actor.index()].combat.recovering()
++    }
++
+     pub fn new(seed: u64) -> Self {
+         let seats = std::array::from_fn(|i| Controller {
+             rng: Rng::seeded(u128::from(seed) * 2 + i as u128),
+--- a/native/belief-search/src/guard.rs
++++ b/native/belief-search/src/guard.rs
+@@ -261,6 +261,11 @@
+ }
+ 
+ impl Combat {
++    /// True while the guard, rather than the actor, supplies a recovery line.
++    pub(crate) fn recovering(&self) -> bool {
++        self.plan.is_some()
++    }
++
+     pub fn observe(&mut self, v: &Observation) -> Result<()> {
+         let w = (v.turn, v.step);
+         if self.window != Some(w) {

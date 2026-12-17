@@ -21,6 +21,9 @@ from .schema import (
     MAX_SLOTS,
     MAX_UNIQUE,
     PHASES,
+    DECISION_EVENTS,
+    STACK_A,
+    STACK_B,
 )
 
 CARD = 'GameObjectType_Card'
@@ -116,7 +119,10 @@ class Game:
 
 
 class Stream:
-    def __init__(self, number, deck, target, viewer, ids, counters, comparison=None):
+    def __init__(
+        self, number, deck, target, viewer, ids, counters, comparison=None, *, decisions=False
+    ):
+        self.decisions = decisions
         self.target = target  # the opponent being modeled (A)
         self.observer = 3 - target
         self.viewer = viewer  # whose file we are reading (usually A)
@@ -290,6 +296,13 @@ class Stream:
                 fd = face_down(obj) or bool(obj.get('hideInfo')) or obj.get('visibility') != PUB
                 token = tp == 'GameObjectType_Token'
                 cid = 2 if fd else (3 if token else mapped(obj, self.ids))
+                if offset == 6 and self.decisions and not token:
+                    # Spell copies and triggered abilities consume no physical
+                    # copy. Project only visible, actual cards on the stack.
+                    if fd or cid < 4:
+                        invalid = True
+                    else:
+                        board.append((cid, STACK_A if own == a else STACK_B, 0, 0, 0))
                 if own == a and not token:
                     if fd:
                         origin = self.origins.setdefault(i, len(self.result.events))
@@ -365,7 +378,7 @@ class Stream:
         if current == self.public:
             return
         self.public = current
-        if len(self.result.events) >= MAX_EVENTS:
+        if len(self.result.events) >= (DECISION_EVENTS if self.decisions else MAX_EVENTS):
             self.stop('history_limit')
             return
         # Sorted multiset differences remove private identifiers and wire ordering.
@@ -378,17 +391,29 @@ class Stream:
                 changes.append(0)
             self.areas[j] = rows
         self.result.events.append(v + tuple(changes))
-        # Main phase and end step boundaries are observable by both players.
-        if phase not in (3, 11) or (turn, phase) in self.phase_samples:
+        # Sampling is driven entirely by public changes. No private prompt,
+        # legal menu, or knowledge of a hand can decide the feature timestamp.
+        stack = bool(self.zones.get(('Stack', None), {}).get('objectInstanceIds'))
+        if self.decisions:
+            # Capture the first stable state, a changed main/combat state, and
+            # a response per phase. Retain the complete event prefix regardless.
+            key = (turn, phase, 'response' if stack else 'first')
+            if key in self.phase_samples and not stack and phase in (3, 5, 6, 10):
+                key = (turn, phase, 'followup')
+        elif phase in (3, 11):
+            key = (turn, phase)
+        else:
             return
-        self.phase_samples.add((turn, phase))
+        if key in self.phase_samples:
+            return
+        self.phase_samples.add(key)
         self.counts['boundaries'] += 1
         if self.comparison is not None or self.viewer != a:
             return
-        if len(self.result.points) >= MAX_POINTS:
+        if len(self.result.points) >= (DECISION_EVENTS if self.decisions else MAX_POINTS):
             self.stop('point_limit')
             return
-        if bad or self.zones.get(('Stack', None), {}).get('objectInstanceIds'):
+        if bad or (stack and not self.decisions):
             self.counts['unresolved'] += 1
             return
         if self.uncertain_hand or self.uncertain_library:
@@ -428,6 +453,8 @@ class Stream:
         flags = int(self.just_drew) + 2 * int(
             self.first_single is not None and turn - self.first_single >= 2
         )
+        if self.decisions:
+            flags |= 4 * int(stack) + 8 * int(key[2] == 'followup')
         self.result.points.append(
             (len(self.result.events) - 1, len(labels), len(board), len(slots), flags)
         )
@@ -440,7 +467,7 @@ class Stream:
         self.counts['kept'] += 1
 
 
-def extract(doc, match_ids, ids, stats, target=None, comparison=None):
+def extract(doc, match_ids, ids, stats, target=None, comparison=None, *, decisions=False):
     """Consume the raw archive, matching the per-game list rather than a match-level deck."""
     decks = {
         int(x['game']): Counter(ids.get(i, 1) for i in x['deck']['mainDeck'])
@@ -484,7 +511,9 @@ def extract(doc, match_ids, ids, stats, target=None, comparison=None):
                     stats['bad_deck'] += 1
                     states[g] = None
                 else:
-                    states[g] = Stream(g, deck, target or seat, seat, ids, stats, comparison)
+                    states[g] = Stream(
+                        g, deck, target or seat, seat, ids, stats, comparison, decisions=decisions
+                    )
             if g:
                 current = states[g]
             if current:

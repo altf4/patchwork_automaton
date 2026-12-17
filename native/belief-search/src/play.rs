@@ -1,0 +1,342 @@
+//! The same controller is used for the real player and every rollout.
+//! Caller supplies just the acting seat's view. No model can request the
+//! other seat's view through this interface.
+use crate::{
+    Result,
+    actor::Scratch,
+    domains::{self, Draw},
+    guard::{Combat, Priority},
+    payment::{self, Payment, Span},
+    policy::Policy,
+    rng::Rng,
+};
+use rustmage::{Action, Game, Observation, Player};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::HashSet;
+pub const LIMIT: u32 = 6000;
+pub const MAX_TURN: u32 = 50;
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Stats {
+    pub steps: u32,
+    pub decisions: u32,
+    pub forced: u32,
+    pub taps: u32,
+    pub tap_steps: u32,
+    pub payment_fallback_steps: u32,
+    pub factored: u32,
+    pub turns: u32,
+}
+
+#[derive(Clone)]
+struct Controller {
+    rng: Rng,
+    priority: Priority,
+    combat: Combat,
+    payment: Payment,
+}
+
+#[derive(Clone)]
+pub struct Pilot {
+    seats: [Controller; 2],
+    pub stats: Stats,
+}
+#[derive(Clone)]
+pub struct Menu {
+    pub actions: Vec<Action>,
+    pub prior: Vec<f64>,
+    pub base: usize,
+    pub actor: Player,
+    pub revision: u64,
+    pub factored: bool,
+}
+pub enum Event {
+    Paid(Span),
+    Choice(Menu),
+}
+
+impl Menu {
+    pub fn needs_scores(&self) -> bool {
+        self.prior.is_empty()
+    }
+    pub fn meaningful(&self) -> bool {
+        self.actions.len() > 1 || self.factored
+    }
+    pub fn eligible(&self, v: &Observation) -> bool {
+        self.actions.len() > 1
+            && !self.factored
+            && matches!(v.decision, "priority" | "attackers" | "blockers")
+            && v.attempt.is_none()
+            && v.announcing.is_none()
+            && self.actions.iter().all(|a| v.actions.contains(a))
+    }
+    /// Resolve by the complete typed action, never by a foreign ordinal.
+    pub fn find(&self, action: &Action) -> Result<usize> {
+        self.actions
+            .iter()
+            .position(|a| a == action)
+            .ok_or_else(|| "missing_semantic_choice".into())
+    }
+}
+
+fn unique(actions: &mut Vec<Action>) {
+    if actions.len() <= 48 {
+        let mut next = 0;
+        for i in 0..actions.len() {
+            if !actions[..next].contains(&actions[i]) {
+                actions.swap(i, next);
+                next += 1;
+            }
+        }
+        actions.truncate(next);
+    } else {
+        let mut seen = HashSet::with_capacity(actions.len());
+        actions.retain(|a| seen.insert(serde_json::to_vec(a).unwrap()));
+    }
+}
+
+impl Pilot {
+    pub(crate) fn payment_before(&self, actor: Player) -> Payment {
+        self.seats[actor.index()].payment.clone()
+    }
+    pub(crate) fn recovering(&self, actor: Player) -> bool {
+        self.seats[actor.index()].combat.recovering()
+    }
+
+    pub fn new(seed: u64) -> Self {
+        let seats = std::array::from_fn(|i| Controller {
+            rng: Rng::seeded(u128::from(seed) * 2 + i as u128),
+            priority: Priority::default(),
+            combat: Combat::default(),
+            payment: Payment::default(),
+        });
+        Self {
+            seats,
+            stats: Stats::default(),
+        }
+    }
+    /// The other controller starts fresh. There are no real opponent
+    /// receipts, attempted mana routes or PRNG state in a simulated game.
+    pub fn simulation(&self, hero: Player, seed: u64) -> Self {
+        let mut pilot = Self::new(seed);
+        let own = &self.seats[hero.index()];
+        let shadow = &mut pilot.seats[hero.index()];
+        shadow.priority = own.priority.at_root();
+        shadow.combat = own.combat.clone();
+        pilot
+    }
+    /// Probe the next draws on copies. Never expose a live stream to a branch.
+    pub fn probe(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hasher};
+        let mut h = DefaultHasher::new();
+        for seat in &self.seats {
+            let mut rng = seat.rng;
+            for _ in 0..8 {
+                h.write_u64(rng.next());
+            }
+        }
+        h.finish()
+    }
+    pub fn reseed(&mut self, seed: u64) {
+        for (i, s) in self.seats.iter_mut().enumerate() {
+            s.rng = Rng::seeded(u128::from(seed) * 2 + i as u128);
+        }
+    }
+
+    pub fn next(
+        &mut self,
+        g: &mut Game,
+        v: &Observation,
+        policy: &Policy,
+        scratch: &mut Scratch,
+        greedy: bool,
+        remaining: u32,
+    ) -> Result<Event> {
+        let remaining = remaining.min(LIMIT.saturating_sub(self.stats.steps));
+        let mut event = self.prepare(g, v, policy, scratch, greedy, remaining)?;
+        if let Event::Choice(m) = &mut event
+            && m.needs_scores()
+        {
+            let scores = policy.logits(v, &m.actions, scratch)?;
+            self.select(m, &scores, greedy)?;
+        }
+        Ok(event)
+    }
+    pub fn select(&mut self, m: &mut Menu, y: &[f32], greedy: bool) -> Result<()> {
+        if !m.needs_scores() || y.len() != m.actions.len() {
+            return Err("batch_menu_mismatch".into());
+        }
+        (m.base, m.prior) = domains::select(&mut self.seats[m.actor.index()].rng, y, greedy);
+        Ok(())
+    }
+
+    /// Complete automatic payments and filtered numeric domains first.
+    /// A non-singleton menu is suspended until its batch scores arrive.
+    pub fn prepare(
+        &mut self,
+        g: &mut Game,
+        v: &Observation,
+        policy: &Policy,
+        scratch: &mut Scratch,
+        greedy: bool,
+        remaining: u32,
+    ) -> Result<Event> {
+        if g.revision() != v.revision || v.actor != Some(v.viewer) || g.actor() != v.actor {
+            return Err("stale_decision".into());
+        }
+        self.stats.turns = v.turn;
+        if v.turn > MAX_TURN {
+            return Err("turn_limit".into());
+        }
+        // The caller computes the remaining primitive budget, including
+        // the hard game limit for live play or a per-line cutoff in search.
+        let left = remaining;
+        if left == 0 {
+            return Err("step_limit".into());
+        }
+        let p = &mut self.seats[v.viewer.index()];
+        p.priority.observe(v);
+        p.combat.observe(v)?;
+        p.payment.observe(v);
+        if let Some(span) = p.payment.advance(g, v, left)? {
+            self.stats.steps += span.steps;
+            if span.native {
+                self.stats.taps += 1;
+                self.stats.tap_steps += span.steps;
+            } else {
+                self.stats.payment_fallback_steps += 1;
+            }
+            return Ok(Event::Paid(span));
+        }
+        let spell = p.payment.owns(v);
+        let mut actions = v
+            .actions
+            .iter()
+            .filter(|a| **a != Action::Concede)
+            .cloned()
+            .collect::<Vec<_>>();
+        p.priority.filter(v, &mut actions)?;
+        if matches!(v.decision, "attackers" | "blockers") {
+            p.combat.prepare(g, v, &mut actions)?;
+        }
+        if spell {
+            actions.retain(|x| !payment::funding(v, x));
+        }
+        unique(&mut actions);
+        let mut draw = Draw {
+            policy,
+            rng: &mut p.rng,
+            scratch,
+            greedy,
+        };
+        let factored = domains::expand(v, spell, &mut actions, &mut draw)?;
+        if actions.is_empty() {
+            return Err(if v.actions.iter().all(|a| *a == Action::Concede) {
+                "native_empty_menu"
+            } else if spell {
+                "empty_spell_menu"
+            } else {
+                "empty_menu"
+            }
+            .into());
+        }
+        if spell && actions.iter().any(|a| payment::funding(v, a)) {
+            return Err("neural_spell_payment".into());
+        }
+        let (base, prior) = if actions.len() == 1 {
+            (0, vec![1.])
+        } else {
+            (usize::MAX, vec![])
+        };
+        if factored {
+            self.stats.factored += 1;
+        }
+        let menu = Menu {
+            actions,
+            prior,
+            base,
+            actor: v.viewer,
+            revision: v.revision,
+            factored,
+        };
+        if menu.meaningful() {
+            self.stats.decisions += 1
+        } else {
+            self.stats.forced += 1;
+        }
+        Ok(Event::Choice(menu))
+    }
+
+    pub fn start_line(&mut self, g: &mut Game, v: &Observation, a: &Action) -> Result<()> {
+        let legal = v
+            .actions
+            .iter()
+            .find(|x| *x == a)
+            .ok_or("root_mapping")?
+            .clone();
+        let menu = Menu {
+            actions: vec![legal],
+            base: 0,
+            prior: vec![1.],
+            actor: v.viewer,
+            revision: v.revision,
+            factored: false,
+        };
+        self.submit(g, v, &menu, a)
+    }
+    pub fn submit(
+        &mut self,
+        g: &mut Game,
+        v: &Observation,
+        m: &Menu,
+        choice: &Action,
+    ) -> Result<()> {
+        if m.actor != v.viewer
+            || g.actor() != Some(m.actor)
+            || m.revision != v.revision
+            || m.revision != g.revision()
+        {
+            return Err("stale_submission".into());
+        }
+        if m.needs_scores() {
+            return Err("unscored_menu".into());
+        }
+        let j = m.find(choice)?;
+        let p = &mut self.seats[m.actor.index()];
+        let a = p.combat.resolve(v, m.actions[j].clone());
+        if p.payment.owns(v) && payment::funding(v, &a) {
+            return Err("manual_spell_payment".into());
+        }
+        if a == Action::Pass && v.decision == "priority" {
+            for seat in &mut self.seats {
+                seat.priority.clear();
+            }
+        } else if !matches!(
+            a,
+            Action::Pass
+                | Action::Block { .. }
+                | Action::Attack { .. }
+                | Action::FinishAttackers
+                | Action::FinishBlockers
+                | Action::TapMana { .. }
+        ) {
+            let wire = json!(&a);
+            p.priority.record(v, &wire);
+            p.payment.record(wire["kind"].as_str().unwrap(), v.revision);
+        }
+        g.apply(m.actor, a).map_err(|e| format!("apply_{e:?}"))?;
+        self.stats.steps += 1;
+        Ok(())
+    }
+}
+
+/// RustMage uses unwind for some unsupported rule states. At the harness
+/// boundary quarantine an entire affected game, or the whole paired search.
+/// No partial result can become a training label or affect a live action.
+pub fn catch_engine<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(res) => res,
+        Err(_) => Err("engine_panic".into()),
+    }
+}

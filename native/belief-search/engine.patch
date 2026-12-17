@@ -1,0 +1,137 @@
+--- a/crates/engine/src/engine.rs
++++ b/crates/engine/src/engine.rs
+@@ -1,3 +1,8 @@
++#[doc(hidden)]
++#[path = "engine_hypothesis.rs"]
++mod hypothesis;
++pub use hypothesis::{Completion, SearchPosition, SeatCompletion};
++
+ #[doc(hidden)]
+ #[path = "engine_creature_type_tokens.rs"]
+ pub mod creature_type_tokens;
+@@ -3472,6 +3477,7 @@
+ #[cfg_attr(feature = "test-support", rustmage_test_access::fixture)]
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ struct State {
++    search_shuffles: [u32; 2],
+     proposal_affordability: bool,
+     outside_game: Option<Box<OutsideGameState>>,
+     library_top: Option<Box<library_top::LibraryTopState>>,
+@@ -4974,6 +4980,7 @@
+         let mut game = Self {
+             revision: 0,
+             state: State {
++                search_shuffles: [0; 2],
+                 proposal_affordability: false,
+                 outside_game: outside.map(|value| {
+                     Box::new(OutsideGameState {
+@@ -10430,6 +10437,7 @@
+     /// CR 701.24a randomizes cards; a transient noncard keeps its object
+     /// position until the next state-based action removes it.
+     fn shuffle_library_cards(&mut self, p: Player) {
++        self.state.search_shuffles[p.index()] += 1;
+         self.library_top_changed(p);
+         let library = &self.state.players[p.index()].library;
+         if library
+--- a/crates/engine/src/protocol.rs
++++ b/crates/engine/src/protocol.rs
+@@ -115,6 +115,13 @@
+         }
+     }
+ 
++    /// Project one private seat plus public rules. No session or snapshot is retained.
++    pub fn search_position(&self, viewer: crate::Player, revision: u64)
++        -> Result<crate::engine::SearchPosition, String>
++    {
++        self.game.search_position(viewer, revision)
++    }
++
+     /// Fork current game only; stored checkpoints are deliberately not duplicated.
+     pub fn fork(&self) -> Self {
+         Self {
+@@ -122,6 +129,10 @@
+             snapshots: BTreeMap::new(),
+             next_snapshot: 1,
+         }
++    }
++
++    pub fn search_shuffles(&self) -> [u32; 2] {
++        self.game.search_shuffles()
+     }
+ 
+     pub fn request(&mut self, request: Request) -> Response {
+--- a/crates/engine/src/engine_zone_replacements.rs
++++ b/crates/engine/src/engine_zone_replacements.rs
+@@ -167,6 +167,23 @@
+     graveyard_bottom_spells: SharedVec<ObjectRef>,
+     pub(super) plot_spells: SharedVec<ObjectRef>,
+ }
++impl ZoneState {
++    pub(super) fn for_search(&self) -> Result<Self, String> {
++        if self.choice.is_some() || self.replay.is_some() {
++            return Err("replacement checkpoint in progress".into());
++        }
++        Ok(Self {
++            dream_exiles: self.dream_exiles.clone(),
++            choice: None,
++            replay: None,
++            reveals: self.reveals.clone(),
++            graveyard_exile_spells: self.graveyard_exile_spells.clone(),
++            graveyard_bottom_spells: self.graveyard_bottom_spells.clone(),
++            plot_spells: self.plot_spells.clone(),
++        })
++    }
++}
++
+ /// A checkpoint fixture for conservative schema projection tests.
+ #[cfg_attr(feature = "test-support", rustmage_test_access::fixture)]
+ #[cfg(feature = "test-support")]
+--- a/crates/engine/src/engine_linked_choices.rs
++++ b/crates/engine/src/engine_linked_choices.rs
+@@ -134,6 +134,35 @@
+ }
+ #[cfg_attr(feature = "test-support", rustmage_test_access::fixture)]
+ impl ChoiceState {
++    pub(super) fn for_search(&self) -> Result<Self, String> {
++        if self.hand.is_some() || self.hand_library_search.is_some()
++            || self.zone_search.is_some() || self.library_cast.is_some()
++            || self.deployment.is_some() || self.piles.is_some()
++            || self.keep_types.is_some() || self.sacrifice.is_some()
++            || self.legendary_search.is_some() || !self.hidden.is_empty()
++            || !self.secret_creature_types.is_empty()
++        {
++            return Err("private search, hidden exile or secret choice".into());
++        }
++        Ok(Self {
++            links: self.links.clone(),
++            evidence_links: self.evidence_links.clone(),
++            craft_links: self.craft_links.clone(),
++            free_cast_uses: self.free_cast_uses.clone(),
++            free_cast_approvals: self.free_cast_approvals.clone(),
++            exile_zero_uses: self.exile_zero_uses.clone(),
++            graveyard_paid_permissions: self.graveyard_paid_permissions.clone(),
++            linked_exile_mode: self.linked_exile_mode.clone(),
++            linked_exile_selected: self.linked_exile_selected,
++            delayed_steps: self.delayed_steps.clone(),
++            play_grants: self.play_grants.clone(),
++            play_approvals: self.play_approvals.clone(),
++            library_entry_counter: self.library_entry_counter.clone(),
++            null_cast_links: self.null_cast_links.clone(),
++            ..Self::default()
++        })
++    }
++
+     // Suspended interactions may own packets; the remaining bookkeeping owns only references.
+     #[cfg(feature = "test-support")]
+     pub(super) fn has_opaque_interaction(&self) -> bool {
+--- a/src/ffi.rs
++++ b/src/ffi.rs
+@@ -1,5 +1,8 @@
+ //! C ABI: caller owns each Session and returned string; never use one handle
+ //! concurrently or after free. All panics are caught before crossing the ABI.
++#[path = "ffi_search.rs"]
++mod search;
++
+ use crate::Player;
+ use crate::protocol::{AutoTapRequest, Request, Session, SessionConfig};
+ use serde::de::DeserializeOwned;
