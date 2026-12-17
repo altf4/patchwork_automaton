@@ -47,7 +47,7 @@ pub(crate) fn inputs(
         || source["schedule"] != digest(&schedule_file)?
         || fs::read(schedule_file).map_err(io)? != serde_json::to_vec(&schedule).unwrap()
         || source["player"] != manifest(dir)?
-        || source["opponent"] != manifest(cfg.opponent.as_deref().unwrap_or(dir))?
+        || source["opponent"] != cfg.opponent_identity(dir)?
         || source["values"] != json!(panel::value_hashes(models)?)
         || source["temperature"] != 0.5
         || source["schema"] != 227

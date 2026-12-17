@@ -36,6 +36,10 @@ pub struct Protocol {
     pub workers: usize,
     pub player: Settings,
     pub opponent: Option<PathBuf>,
+    /// A full, verified search release. The historical opponent flag
+    /// continues to mean policy-only assets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control_opponent: Option<PathBuf>,
     pub audit_graphs: bool,
     pub reference_encoder: bool,
 }
@@ -48,6 +52,7 @@ impl Default for Protocol {
             workers: 48,
             player: Settings::default(),
             opponent: None,
+            control_opponent: None,
             audit_graphs: false,
             reference_encoder: false,
         }
@@ -64,6 +69,8 @@ pub struct GameRow {
     pub future_draws: Option<u64>,
     pub actor: Stats,
     pub player: crate::player::Stats,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opponent_changes: Option<u32>,
     pub us: u64,
     pub peak_kib: u64,
     pub fast_calls: u64,
@@ -79,9 +86,22 @@ impl GameRow {
     }
 }
 
+pub(crate) enum Opponent {
+    Sampled(Box<Policy>),
+    Control(Box<crate::Control>),
+}
+
+pub(crate) fn opposing_seat<'a>(opponent: Option<&'a Opponent>, assets: &'a Loaded) -> Seat<'a> {
+    match opponent {
+        Some(Opponent::Control(c)) => c.seat(),
+        Some(Opponent::Sampled(p)) => Seat::sampled(p),
+        None => Seat::sampled(&assets.core.policy),
+    }
+}
+
 pub fn game(
     assets: &Arc<Loaded>,
-    opponent: Option<&Policy>,
+    opponent: Option<&Opponent>,
     catalog: &Catalog,
     deal: &Deal,
     cfg: &Settings,
@@ -91,7 +111,7 @@ pub fn game(
 
 pub(crate) fn play_game(
     assets: &Arc<Loaded>,
-    opponent: Option<&Policy>,
+    opponent: Option<&Opponent>,
     catalog: &Catalog,
     deal: &Deal,
     cfg: &Settings,
@@ -104,7 +124,7 @@ pub(crate) fn play_game(
         if i == hero.index() {
             Seat::configured(assets, cfg)
         } else {
-            Seat::sampled(opponent.unwrap_or(&assets.core.policy))
+            opposing_seat(opponent, assets)
         }
     });
     let mut table = Table::start(g, mains, seats, deal.seed, deal.index as u64)?;
@@ -141,6 +161,7 @@ pub(crate) fn play_game(
         Ok(Outcome::Draw) => ("draw", None),
         Err(e) => ("unfinished", Some(e)),
     };
+    let opponent_changes = table.stats(hero.other()).map(|s| s.changed);
     let (probe, actor, player) = table.finish(hero);
     Ok(GameRow {
         index: deal.index,
@@ -150,6 +171,7 @@ pub(crate) fn play_game(
         future_draws: Some(probe),
         actor,
         player,
+        opponent_changes,
         us: start.elapsed().as_micros() as u64,
         peak_kib: peak(),
         fast_calls: fast() - calls,
@@ -157,8 +179,17 @@ pub(crate) fn play_game(
 }
 
 impl Protocol {
+    pub(crate) fn opponent_identity(&self, dir: &Path) -> Result<serde_json::Value> {
+        match &self.control_opponent {
+            Some(path) => crate::control::identity(path),
+            None => manifest(self.opponent.as_deref().unwrap_or(dir)),
+        }
+    }
     pub(crate) fn validate(&self) -> Result<()> {
         self.player.validate()?;
+        if self.control_opponent.is_some() && self.opponent.is_some() {
+            return Err("choose either control_opponent or a sampled opponent".into());
+        }
         if self.deals == 0
             || self.deals > 100000
             || self.seconds == 0
@@ -177,7 +208,7 @@ pub(crate) fn load_seats(
     dir: &Path,
     models: &Path,
     cfg: &Protocol,
-) -> Result<(Arc<Loaded>, Option<Policy>)> {
+) -> Result<(Arc<Loaded>, Option<Opponent>)> {
     let mut assets = Loaded::new(dir, models)?;
     assets.core.policy.audit = cfg.audit_graphs;
     assets.core.policy.pinned = cfg.reference_encoder;
@@ -187,9 +218,14 @@ pub(crate) fn load_seats(
             let mut policy = Policy::load(p, &mut Weights::read(p)?)?;
             policy.audit = cfg.audit_graphs;
             policy.pinned = cfg.reference_encoder;
-            Some(policy)
+            Some(Opponent::Sampled(Box::new(policy)))
         }
-        None => None,
+        None => cfg
+            .control_opponent
+            .as_deref()
+            .map(crate::Control::load)
+            .transpose()?
+            .map(|c| Opponent::Control(Box::new(c))),
     };
     Ok((assets, opponent))
 }
@@ -208,13 +244,19 @@ pub(crate) fn value_hashes(models: &Path) -> Result<BTreeMap<&'static str, Strin
 }
 
 pub fn run(dir: &Path, catalog: &Path, models: &Path, config: &Path, out: &Path) -> Result<()> {
-    let cfg: Protocol = read(config)?;
+    let mut cfg: Protocol = read(config)?;
     cfg.validate()?;
+    // Record the resolved directory so a later promotion cannot affect replay.
+    if let Some(p) = &mut cfg.control_opponent {
+        *p = p.canonicalize().map_err(io)?;
+    }
     let sets = Catalog::read(catalog)?;
     let primary = manifest(dir)?;
-    let other = match &cfg.opponent {
-        Some(p) => manifest(p)?,
-        None => primary.clone(),
+    let other = cfg.opponent_identity(dir)?;
+    let other_mode = if cfg.control_opponent.is_some() {
+        "search"
+    } else {
+        "sampled"
     };
     let (assets, opponent) = load_seats(dir, models, &cfg)?;
     let schedule = sets.sample(cfg.schedule_seed, cfg.deals);
@@ -236,7 +278,7 @@ pub fn run(dir: &Path, catalog: &Path, models: &Path, config: &Path, out: &Path)
     )
     .map_err(io)?;
     let protocol = json!({
-        "format":1,"temperature":0.5,"selection":cfg.player.mode,"baseline_selection":if cfg.player.greedy(){"greedy"}else{"sampled"},"opponent_selection":"sampled",
+        "format":1,"temperature":0.5,"selection":cfg.player.mode,"baseline_selection":if cfg.player.greedy(){"greedy"}else{"sampled"},"opponent_selection":other_mode,
         "player":primary,"opponent":other,"values":values,"control":{"autotap":"atomic","failure_budget":5,"resets":3,"combat_retries":2,
         "turn_limit":crate::play::MAX_TURN,"step_limit":LIMIT},"config":cfg,"rules":"91a7111f4d2557fb9a7f92c8d194b979c158ba67","schema":227,
         "schedule":digest(&out.join("schedule.json"))?,"catalog":digest(catalog)?,"binary":binary,"source":source,

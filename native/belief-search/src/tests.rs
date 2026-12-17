@@ -136,3 +136,20 @@ fn bootstrap_respects_block_sizes_and_missing_games() {
 fn hypothetical_import_hides_both_real_decks_and_chance() {
     crate::verify::engine().unwrap();
 }
+
+#[test]
+fn control_opponent_is_explicit_and_exclusive() {
+    use crate::panel::Protocol;
+    let mut cfg = Protocol::default();
+    assert!(cfg.control_opponent.is_none());
+    assert!(
+        serde_json::to_value(&cfg)
+            .unwrap()
+            .get("control_opponent")
+            .is_none()
+    );
+    cfg.control_opponent = Some("control".into());
+    cfg.validate().unwrap();
+    cfg.opponent = Some("assets30".into());
+    assert!(cfg.validate().is_err());
+}

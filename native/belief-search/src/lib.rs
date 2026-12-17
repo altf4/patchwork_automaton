@@ -13,6 +13,7 @@ mod cases;
 mod cli;
 mod collect;
 mod combat;
+mod control;
 mod deadline;
 mod direct;
 mod domains;
@@ -51,6 +52,7 @@ mod verify;
 mod world;
 
 pub use cli::run;
+pub use control::Control;
 pub type Result<T> = std::result::Result<T, String>;
 
 pub use live::{Models, Seat, Table, Transition};

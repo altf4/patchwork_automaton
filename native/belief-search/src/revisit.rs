@@ -65,6 +65,7 @@ pub fn run(req: Request<'_>) -> Result<()> {
     if cfg.mode != Mode::Shadow
         || cfg.search.time_ms != 0
         || p.opponent.is_some()
+        || p.control_opponent.is_some()
         || protocol["player"] != assets::manifest(dir)?
         || protocol["schedule"] != digest(&panel.join("schedule.json"))?
         || protocol["catalog"] != digest(catalog)?
