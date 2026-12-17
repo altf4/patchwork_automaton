@@ -8,7 +8,6 @@ use crate::{
     live::{Seat, Table, Transition},
     panel::{self, GameRow},
     player::Settings,
-    policy::Policy,
     retrace,
     schedule::{self, Catalog, Deal},
 };
@@ -40,7 +39,7 @@ struct Frame {
 }
 fn replay(
     assets: &Arc<Loaded>,
-    opponent: Option<&Policy>,
+    opponent: Option<&panel::Opponent>,
     sets: &Catalog,
     d: &Deal,
     cfg: &Settings,
@@ -53,7 +52,7 @@ fn replay(
         if i == hero.index() {
             Seat::configured(assets, cfg)
         } else {
-            Seat::sampled(opponent.unwrap_or(&assets.core.policy))
+            panel::opposing_seat(opponent, assets)
         }
     });
     let mut table = Table::start(game, mains.clone(), seats, d.seed, d.index as u64)?;
@@ -78,7 +77,8 @@ fn replay(
         // The actor always makes its normal sample. With independent streams
         // per revision, we only need the planner where it overruled that
         // sample. A mismatched replay is retried with all searches enabled.
-        let cancel = (fast && !switched).then_some(&skip);
+        // Only the measured seat has a recorded list of overrides.
+        let cancel = (fast && actor == hero && !switched).then_some(&skip);
         let payment = v
             .attempt
             .is_some()
