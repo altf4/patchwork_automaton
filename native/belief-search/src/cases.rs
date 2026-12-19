@@ -691,12 +691,106 @@ fn scry(a: &Loaded) -> Result<()> {
     Ok(())
 }
 
+fn outside_decline(
+    a: &Loaded,
+    spell: &str,
+    land: &str,
+    opening: &[&str],
+    count: usize,
+) -> Result<()> {
+    let resolve = |f: &mut Rig| -> Result<Observation> {
+        let choice = f.reach(
+            a,
+            |v| v.outside_choice.is_some(),
+            |v| {
+                if main(v, P0) {
+                    play(v, "Mountain").or_else(|| play(v, spell))
+                } else if main(v, P1) && v.turn == 2 {
+                    play(v, "Llanowar Elves")
+                } else {
+                    None
+                }
+            },
+        )?;
+        if choice.viewer != P0
+            || !choice.actions.contains(&DeclineOutsideCards)
+            || choice
+                .actions
+                .iter()
+                .any(|x| !matches!(x, DeclineOutsideCards | Concede))
+            || f.g.search_position(P0, choice.revision).is_ok()
+        {
+            return Err("expected a private outside choice with search suspended".into());
+        }
+        f.apply(&choice, DeclineOutsideCards)?;
+        let priority = f.see(a)?;
+        if !main(&priority, P0) {
+            return Err("decline did not resume priority".into());
+        }
+        Ok(priority)
+    };
+    let mut f = Rig::deal((land, opening), ("Forest", &["Llanowar Elves"]))?;
+    for i in 0..count {
+        let priority = resolve(&mut f)?;
+        f.track[0].ready(&priority)?;
+        let before = f.g.snapshot();
+        let mut child = f.world(&priority, "Forest", &[], &[])?;
+        // Replace the opposing hand and library, then import the same
+        // completion from that indistinguishable position.
+        let twin = f.world(&priority, "Island", &[], &[])?;
+        let rebuilt = Game::from_hypothesis(
+            &twin.search_position(P0, twin.revision())?,
+            f.complete(&priority, "Forest", &[], &[])?,
+        )?;
+        if rebuilt.snapshot() != child.snapshot() {
+            return Err("hidden cards affected the outside branch".into());
+        }
+        child.apply(P0, Pass).map_err(|_| "pass after decline")?;
+        if i + 1 < count {
+            // Exercise another decline in the sampled game independently of
+            // the live ledger, then import that game's next priority as well.
+            let mut line = f.from(child);
+            let next = resolve(&mut line)?;
+            line.world(&next, "Forest", &[], &[])?;
+        }
+        if f.g.revision() != priority.revision || f.g.snapshot() != before {
+            return Err("outside branch changed the live game".into());
+        }
+    }
+    // The other player must be able to search too, even on later turns.
+    let attack = f.reach(a, |v| v.viewer == P1 && v.decision == "attackers", |_| None)?;
+    f.track[1].ready(&attack)?;
+    let creature = take(&attack, |x| matches!(x, Attack { .. })).ok_or("missing attacker")?;
+    let mut child = f.world(&attack, land, &[], &[])?;
+    child
+        .apply(P1, creature.clone())
+        .map_err(|_| "attack after decline")?;
+    if spell == "North Wind Avatar" {
+        f.apply(&attack, creature)?;
+        let blocks = f.reach(a, |v| v.decision == "blockers", |_| None)?;
+        f.track[0].ready(&blocks)?;
+        let block = take(&blocks, |x| matches!(x, Block { .. })).ok_or("missing blocker")?;
+        f.world(&blocks, "Forest", &[], &[])?
+            .apply(P0, block)
+            .map_err(|_| "block after decline")?;
+    }
+    Ok(())
+}
+
 pub fn run(dir: &Path, models: &Path) -> Result<()> {
     let a = std::sync::Arc::new(Loaded::new(dir, models)?);
     let mut good = vec![];
     let mut failures = vec![];
     type Case = (&'static str, fn(&Loaded) -> Result<()>);
-    let tests: [Case; 17] = [
+    let tests: [Case; 19] = [
+        ("extrapolate_twice", |a| {
+            let spell = "Extrapolate the Impossible";
+            outside_decline(a, spell, "Swamp", &[spell, spell], 2)
+        }),
+        ("north_wind_avatar", |a| {
+            let spell = "North Wind Avatar";
+            outside_decline(a, spell, "Island", &[spell, "Mountain"], 1)
+        }),
         ("lethal", lethal),
         ("search_for_lethal", search_lethal),
         ("block", block),

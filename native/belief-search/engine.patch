@@ -9,23 +9,25 @@
  #[doc(hidden)]
  #[path = "engine_creature_type_tokens.rs"]
  pub mod creature_type_tokens;
-@@ -3472,6 +3477,7 @@
+@@ -3472,6 +3477,8 @@
  #[cfg_attr(feature = "test-support", rustmage_test_access::fixture)]
  #[derive(Clone, Debug, PartialEq, Eq)]
  struct State {
 +    search_shuffles: [u32; 2],
++    search_outside_configured: bool,
      proposal_affordability: bool,
      outside_game: Option<Box<OutsideGameState>>,
      library_top: Option<Box<library_top::LibraryTopState>>,
-@@ -4974,6 +4980,7 @@
+@@ -4974,6 +4981,8 @@
          let mut game = Self {
              revision: 0,
              state: State {
 +                search_shuffles: [0; 2],
++                search_outside_configured: outside.is_some(),
                  proposal_affordability: false,
                  outside_game: outside.map(|value| {
                      Box::new(OutsideGameState {
-@@ -10430,6 +10437,7 @@
+@@ -10430,6 +10439,7 @@
      /// CR 701.24a randomizes cards; a transient noncard keeps its object
      /// position until the next state-based action removes it.
      fn shuffle_library_cards(&mut self, p: Player) {
