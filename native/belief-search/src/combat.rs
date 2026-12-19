@@ -84,6 +84,66 @@ fn summary(rows: &[&Pair]) -> serde_json::Value {
     })
 }
 
+pub(crate) fn paired(
+    assets: &std::sync::Arc<crate::assets::Loaded>,
+    opponent: Option<&panel::Opponent>,
+    sets: &crate::schedule::Catalog,
+    d: &crate::schedule::Deal,
+    settings: &crate::Settings,
+    original: &panel::GameRow,
+) -> Result<Vec<u8>> {
+    let play = |rev| panel::play_game(assets, opponent, sets, d, settings, rev);
+    let first = play(None)?;
+    let actual = &first.player.open_attacks;
+    let expected = &original.player.open_attacks;
+    if !retrace::same_game(original, &first)
+        || actual.started != expected.started
+        || actual.stopped != expected.stopped
+        || actual.switches.len() != (actual.started + actual.stopped) as usize
+    {
+        return Err("original trajectory changed".into());
+    }
+    let mut pairs = vec![];
+    for &(revision, started) in &actual.switches {
+        let pick = first
+            .player
+            .attempts
+            .iter()
+            .find(|a| a.revision == revision && a.changed)
+            .ok_or("missing recorded override")?;
+        let second = play(Some(revision))?;
+        let observed = second
+            .player
+            .attempts
+            .iter()
+            .find(|a| a.revision == revision)
+            .ok_or("missed intervention")?;
+        if observed.changed
+            || !observed.recommended
+            || pick.gap != observed.gap
+            || pick.baseline_prior != observed.baseline_prior
+            || pick.phase != "attackers"
+        {
+            return Err("override did not reproduce at intervention".into());
+        }
+        pairs.push(Pair {
+            game: d.index,
+            block: d.block_id,
+            turn: pick.turn,
+            revision,
+            aggro: d.decks[d.learner_seat].starts_with("Aggro / "),
+            started,
+            short_gain: pick.gap,
+            baseline_prior: pick.baseline_prior,
+            search: first.score(),
+            restored: second.score(),
+            search_failure: first.reason.clone(),
+            restored_failure: second.reason,
+        });
+    }
+    serde_json::to_vec(&pairs).map_err(|e| e.to_string())
+}
+
 pub fn run(dir: &Path, catalog: &Path, models: &Path, original: &Path, out: &Path) -> Result<()> {
     let (source, cfg, sets, schedule) = retrace::inputs(dir, catalog, models, original)?;
     if cfg.player.mode != Mode::Search {
@@ -117,7 +177,24 @@ pub fn run(dir: &Path, catalog: &Path, models: &Path, original: &Path, out: &Pat
     let timeout = (cfg.seconds * 3).min(3600);
     crate::memory::trim();
     let mut completed = 0usize;
-    crate::pool::run(
+    let imported = None;
+    #[cfg(feature = "fleet")]
+    let imported = if crate::fleet::enabled() {
+        Some(crate::fleet::review::interventions(
+            dir,
+            catalog,
+            original,
+            &cfg,
+            &schedule,
+            &mut selected,
+            out,
+            timeout,
+        )?)
+    } else {
+        imported
+    };
+    crate::pool::run_or_import(
+        imported,
         selected.len(),
         cfg.workers,
         timeout,
@@ -125,57 +202,7 @@ pub fn run(dir: &Path, catalog: &Path, models: &Path, original: &Path, out: &Pat
         |i| {
             let original = &selected[i];
             let d = &schedule[original.index];
-            let play =
-                |rev| panel::play_game(&assets, opponent.as_ref(), &sets, d, &cfg.player, rev);
-            let first = play(None)?;
-            let actual = &first.player.open_attacks;
-            let expected = &original.player.open_attacks;
-            if !retrace::same_game(original, &first)
-                || actual.started != expected.started
-                || actual.stopped != expected.stopped
-                || actual.switches.len() != (actual.started + actual.stopped) as usize
-            {
-                return Err("original trajectory changed".into());
-            }
-            let mut pairs = vec![];
-            for &(revision, started) in &actual.switches {
-                let pick = first
-                    .player
-                    .attempts
-                    .iter()
-                    .find(|a| a.revision == revision && a.changed)
-                    .ok_or("missing recorded override")?;
-                let second = play(Some(revision))?;
-                let observed = second
-                    .player
-                    .attempts
-                    .iter()
-                    .find(|a| a.revision == revision)
-                    .ok_or("missed intervention")?;
-                if observed.changed
-                    || !observed.recommended
-                    || pick.gap != observed.gap
-                    || pick.baseline_prior != observed.baseline_prior
-                    || pick.phase != "attackers"
-                {
-                    return Err("override did not reproduce at intervention".into());
-                }
-                pairs.push(Pair {
-                    game: d.index,
-                    block: d.block_id,
-                    turn: pick.turn,
-                    revision,
-                    aggro: d.decks[d.learner_seat].starts_with("Aggro / "),
-                    started,
-                    short_gain: pick.gap,
-                    baseline_prior: pick.baseline_prior,
-                    search: first.score(),
-                    restored: second.score(),
-                    search_failure: first.reason.clone(),
-                    restored_failure: second.reason,
-                });
-            }
-            serde_json::to_vec(&pairs).map_err(|e| e.to_string())
+            paired(&assets, opponent.as_ref(), &sets, d, &cfg.player, original)
         },
         |i, r| {
             match r {

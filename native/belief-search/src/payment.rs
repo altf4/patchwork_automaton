@@ -163,6 +163,9 @@ pub struct Payment {
     attempted: Vec<Route>,
     target: Option<Mana>,
     cast_start: Option<u64>,
+    // Read only by the optional replay observer, after the transaction.
+    #[cfg(feature = "attack-audit")]
+    pub(crate) audit_sources: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -280,6 +283,8 @@ impl Payment {
         v: &Observation,
         remaining: u32,
     ) -> Result<Option<Span>> {
+        #[cfg(feature = "attack-audit")]
+        self.audit_sources.clear();
         if !self.owns(v) {
             return Ok(None);
         }
@@ -312,6 +317,13 @@ impl Payment {
                 return Err("payment_contract".into());
             }
             if steps != 0 {
+                #[cfg(feature = "attack-audit")]
+                self.audit_sources.extend(
+                    plan.actions
+                        .iter()
+                        .filter(|x| is_source(x))
+                        .filter_map(|x| u32::try_from(route(x).0?).ok()),
+                );
                 *g = staged;
                 return Ok(Some(Span {
                     steps,
@@ -322,6 +334,12 @@ impl Payment {
         if let Some(a) = self.fallback(v, window)? {
             if !funding(v, &a) {
                 return Err("payment_claimed_strategy".into());
+            }
+            #[cfg(feature = "attack-audit")]
+            if is_source(&a)
+                && let Some(id) = route(&a).0
+            {
+                self.audit_sources.push(id as u32);
             }
             g.apply(v.viewer, a).map_err(|_| "payment_fallback")?;
             if g.revision() != v.revision + 1 {

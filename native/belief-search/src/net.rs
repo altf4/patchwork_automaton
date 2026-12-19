@@ -12,6 +12,14 @@ pub fn json<T: DeserializeOwned>(p: impl AsRef<Path>) -> Result<T> {
 
 pub struct Weights(BTreeMap<String, (Vec<usize>, Vec<f32>)>);
 
+// The training process supplies a flat in-memory snapshot for the same
+// forward pass the live player performs from a checkpoint on disk.
+impl FromIterator<(String, (Vec<usize>, Vec<f32>))> for Weights {
+    fn from_iter<I: IntoIterator<Item = (String, (Vec<usize>, Vec<f32>))>>(iter: I) -> Self {
+        Self(iter.into_iter().collect())
+    }
+}
+
 impl Weights {
     pub fn read(path: &Path) -> Result<Self> {
         let index: BTreeMap<String, (usize, Vec<usize>)> = json(path.join("tables.json"))?;

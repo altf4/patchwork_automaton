@@ -37,7 +37,7 @@ struct Frame {
     steps: u32,
     changed: bool,
 }
-fn replay(
+pub(crate) fn replay(
     assets: &Arc<Loaded>,
     opponent: Option<&panel::Opponent>,
     sets: &Catalog,
@@ -212,6 +212,8 @@ pub fn run(
     }
     rows.sort_unstable_by_key(|g| g.index);
     let (assets, opponent) = panel::load_seats(dir, models, &cfg)?;
+    #[cfg(feature = "fleet")]
+    let cache = crate::fleet::review::Cache::load(original)?;
     let start = Instant::now();
     fs::create_dir(out).map_err(io)?;
     // One file per verified game keeps retries and parallel scoring bounded.
@@ -240,10 +242,18 @@ pub fn run(
                     fast,
                 )
             };
-            let (data, retry) = match crate::play::catch_engine(|| trial(true)) {
-                Ok(data) => (data, None),
-                Err(e) => (trial(false)?, Some(e)),
+            let local = || match crate::play::catch_engine(|| trial(true)) {
+                Ok(data) => Ok::<_, String>((data, None)),
+                Err(e) => Ok((trial(false)?, Some(e))),
             };
+            #[cfg(feature = "fleet")]
+            let (data, retry) = if let Some(c) = &cache {
+                c.lookup(row, &schedule[row.index])?
+            } else {
+                local()?
+            };
+            #[cfg(not(feature = "fleet"))]
+            let (data, retry) = local()?;
             let file = tapes.join(format!("{}.json", row.index));
             fs::write(&file, data).map_err(io)?;
             serde_json::to_vec(
@@ -280,6 +290,10 @@ pub fn run(
         "seconds":start.elapsed().as_secs_f64(),"binary":digest(&std::env::current_exe().map_err(io)?)?,
         "verified_rows":digest(&path)?,"protocol":digest(&original.join("protocol.json"))?,
         "schedule":digest(&original.join("schedule.json"))?,"games":digest(&original.join("games.jsonl"))?});
+    #[cfg(feature = "fleet")]
+    if let Some(c) = &cache {
+        result["fleet_id"] = json!(c.id);
+    }
     fs::write(
         out.join("result.json"),
         serde_json::to_vec_pretty(&result).map_err(|e| e.to_string())?,

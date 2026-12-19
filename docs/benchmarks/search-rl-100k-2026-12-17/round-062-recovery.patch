@@ -1,0 +1,26 @@
+--- a/native/search-learner/src/ppo.rs
++++ b/native/search-learner/src/ppo.rs
+@@ -345,6 +345,15 @@
+         actor,
+         critic: value,
+     };
++    // Isolated recovery binary. Replay the entire rejected update from
++    // the accepted parent, including epoch one, at the reduced actor rate.
++    // The normal two-trial guard in each epoch is deliberately unchanged.
++    if round != 62 || games.len() != 800 || w.actor.lr != 9.375e-7 {
++        return Err("this recovery learner is only for the halted round 62".into());
++    }
++    let parent_lr = w.actor.lr;
++    w.actor.lr *= 0.5;
++    eprintln!("full round restart, actor {parent_lr} -> {}", w.actor.lr);
+     let initial_model = layout.view(&initial);
+     let initial_native = layout.deployed(&initial)?;
+     let mut data = Data::load(games)?;
+@@ -450,6 +459,7 @@
+     Ok(
+         json!({"round":round,"games":games.len(),"decisions":order.len(),"factors":data.graphs.len(),
+         "batch_bytes":batch_bytes,
++        "restart":{"parent_lr":parent_lr,"initial_lr":parent_lr*0.5,"reason":"rejected full update"},
+         "parity":parity,"gradient":gradient,"epochs":epochs,"step":w.actor.step,"mean_advantage":mean,"sd_advantage":sd,
+         "attempts":attempts,"completed":completed,"overrides":changes[1],"factored":factored,
+         "mean_override_advantage":advantages[1]/changes[1].max(1) as f64,

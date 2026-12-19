@@ -7,7 +7,11 @@
 mod actor;
 mod analyze;
 mod assets;
+#[cfg(feature = "attack-audit")]
+pub mod attack_audit;
 mod bank;
+mod belief_rl;
+mod calibration;
 mod candidates;
 mod cases;
 mod cli;
@@ -18,6 +22,10 @@ mod deadline;
 mod direct;
 mod domains;
 mod encoder;
+#[cfg(feature = "fleet")]
+mod fleet;
+#[cfg(feature = "fleet")]
+mod fleet_wire;
 mod guard;
 mod history;
 mod knowledge;
@@ -38,14 +46,20 @@ mod reader;
 mod report;
 mod retrace;
 mod revisit;
+mod rl;
+mod rl_health;
+mod rl_report;
 mod rng;
 mod rollout;
 mod sample;
 mod schedule;
+#[cfg(all(feature = "fleet", target_os = "linux"))]
+mod scoring_slots;
 mod shadow;
 mod tape;
 #[cfg(test)]
 mod tests;
+mod trace_rl;
 mod tree;
 mod value;
 mod verify;

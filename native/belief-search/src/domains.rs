@@ -113,6 +113,7 @@ pub struct Draw<'a> {
     pub rng: &'a mut Rng,
     pub scratch: &'a mut Scratch,
     pub greedy: bool,
+    pub pending: Option<&'a mut crate::trace_rl::Pending>,
 }
 pub fn select(rng: &mut Rng, y: &[f32], greedy: bool) -> (usize, Vec<f64>) {
     let p = normalize(y, 0.5);
@@ -156,7 +157,11 @@ impl Draw<'_> {
         if y.len() != menu.len() || !y.iter().all(|z| z.is_finite()) {
             return Err("factor_scores".into());
         }
-        Ok(select(self.rng, &y, self.greedy).0)
+        let (chosen, probabilities) = select(self.rng, &y, self.greedy);
+        if let Some(pending) = &mut self.pending {
+            pending.factor(&record, chosen, &probabilities, Some(menu))?;
+        }
+        Ok(chosen)
     }
     fn integer(
         &mut self,

@@ -316,6 +316,7 @@ impl Metric {
         json!({"n":self.n,"prediction":self.p/n,"actual":self.y/n,"log_loss":self.mean(),"brier":self.brier/n,"accuracy":self.accuracy/n})
     }
 }
+#[derive(Serialize, Deserialize)]
 struct Adam {
     m: Parameters,
     v: Parameters,
@@ -517,29 +518,7 @@ fn fit(
             break;
         }
     }
-    // Fit one temperature on validation only, preserving ordering.
-    let mut logits = Vec::new();
-    for &i in &split[1] {
-        let e = &data[i];
-        for j in 0..2 {
-            logits.push((
-                best.logit(&e.x, j, true),
-                if j == 0 { e.y } else { 1. - e.y },
-            ));
-        }
-    }
-    let mut scale_value = 1f64;
-    for _ in 0..12 {
-        let (mut grad, mut hess) = (0., 0.);
-        for &(z, y) in &logits {
-            let x = f64::from(z);
-            let p = 1. / (1. + (-x * scale_value).exp());
-            grad += (p - f64::from(y)) * x;
-            hess += p * (1. - p) * x * x;
-        }
-        scale_value = (scale_value - grad / hess.max(1e-8)).clamp(0.25, 4.);
-    }
-    best.temperature = scale_value.recip() as f32;
+    calibrate(&mut best, data, split);
     let (_, val) = stats(&best, data, &split[1], true);
     let (_, test) = stats(&best, data, &split[2], true);
     let name = kind.name();
@@ -639,4 +618,122 @@ mod tests {
             assert_eq!(row.turn_group(), group);
         }
     }
+}
+
+fn calibrate(net: &mut ValueNet, data: &[Example], split: &[Vec<usize>; 3]) {
+    // Fit one temperature on validation only, preserving ordering.
+    let mut logits = Vec::new();
+    for &i in &split[1] {
+        let e = &data[i];
+        for j in 0..2 {
+            logits.push((
+                net.logit(&e.x, j, true),
+                if j == 0 { e.y } else { 1. - e.y },
+            ));
+        }
+    }
+    let mut scale_value = 1f64;
+    for _ in 0..12 {
+        let (mut grad, mut hess) = (0., 0.);
+        for &(z, y) in &logits {
+            let x = f64::from(z);
+            let p = 1. / (1. + (-x * scale_value).exp());
+            grad += (p - f64::from(y)) * x;
+            hess += p * (1. - p) * x * x;
+        }
+        scale_value = (scale_value - grad / hess.max(1e-8)).clamp(0.25, 4.);
+    }
+    net.temperature = scale_value.recip() as f32;
+}
+
+// A round reuses the original feature scale, the frozen card lookup and
+// the candidate optimizer. The deployed copy stays unchanged until a gate.
+pub(crate) fn update(
+    parent: &Path,
+    active: &Path,
+    output: &Path,
+    round: u64,
+    games: &[(std::path::PathBuf, u8)],
+) -> Result<Value> {
+    let mut net = ValueNet::load(&parent.join("sampled.json"))?;
+    let deployed = ValueNet::load(&active.join("sampled.json"))?;
+    if net.kind != Kind::Sampled || net.scale != deployed.scale {
+        return Err("evaluator feature scale changed".into());
+    }
+    let mut adam: Adam = if round == 1 {
+        Adam {
+            m: Parameters::empty(2 * WIDTH),
+            v: Parameters::empty(2 * WIDTH),
+            step: 0,
+        }
+    } else {
+        read(parent.join("leaf-adam.json"))?
+    };
+    let mut rng = Rng::seeded(SEED + round as u128);
+    let mut split: [Vec<usize>; 3] = Default::default();
+    let mut data = vec![];
+    for (idx, (path, k)) in games.iter().enumerate() {
+        let raw = fs::read(path).map_err(io)?;
+        let size = 2 * WIDTH * 4;
+        if raw.len() < 4 || !(raw.len() - 4).is_multiple_of(size) {
+            return Err("truncated evaluator tape".into());
+        }
+        let y = f32::from_le_bytes(raw[..4].try_into().unwrap());
+        if ![0., 0.5, 1.].contains(&y) {
+            return Err("bad terminal label".into());
+        }
+        let part = match k {
+            0..=7 => 0,
+            8 => 1,
+            9 => 2,
+            _ => return Err("bad split".into()),
+        };
+        for (j, row) in raw[4..].chunks_exact(size).enumerate() {
+            let mut x = [[0.; WIDTH]; 2];
+            for (v, b) in x.iter_mut().flatten().zip(row.as_chunks::<4>().0) {
+                *v = f32::from_le_bytes(*b);
+                if !v.is_finite() {
+                    return Err("nonfinite evaluator feature".into());
+                }
+            }
+            let mut e = Example::from_raw(idx as u32, j as u64, y, x);
+            for side in &mut e.x {
+                for (v, s) in side.iter_mut().zip(&net.scale) {
+                    *v = (*v * s).clamp(-8., 8.);
+                }
+            }
+            split[part].push(data.len());
+            data.push(e);
+        }
+    }
+    if split.iter().any(Vec::is_empty) {
+        return Err("missing evaluator split".into());
+    }
+    let (_, current) = stats(&deployed, &data, &split[2], true);
+    let (before, _) = stats(&net, &data, &split[2], false);
+    let mut grad = Parameters::empty(2 * WIDTH);
+    rng.shuffle(&mut split[0]);
+    for batch in split[0].chunks(384) {
+        grad.clear();
+        for &i in batch {
+            gradient(&net, &mut grad, &data[i], rng.index(2));
+        }
+        adam.update(&mut net.params, &grad, batch.len(), 0.00015, Kind::Sampled);
+    }
+    calibrate(&mut net, &data, &split);
+    let (score, validation) = stats(&net, &data, &split[2], true);
+    if !score.mean().is_finite() || !score.brier.is_finite() {
+        return Err("non-finite evaluator loss".into());
+    }
+    for (name, payload) in [
+        ("sampled.json", serde_json::to_vec(&net)),
+        ("leaf-adam.json", serde_json::to_vec(&adam)),
+    ] {
+        fs::write(output.join(name), payload.map_err(|e| e.to_string())?).map_err(io)?;
+    }
+    ValueNet::load(&output.join("sampled.json"))?;
+    Ok(
+        json!({"current":current,"validation":validation,"pre_update":before.finish(),
+        "rows":split.each_ref().map(Vec::len),"temperature":net.temperature,"steps":adam.step}),
+    )
 }

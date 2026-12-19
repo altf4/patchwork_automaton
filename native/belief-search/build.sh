@@ -7,12 +7,12 @@ export LC_ALL=C
 source_dir=$(cd "$(dirname "$0")" && pwd)
 revision=91a7111f4d2557fb9a7f92c8d194b979c158ba67
 if [[ $# != 3 && $# != 4 ]]; then
-    echo "Usage: $0 NEW_BUILD_DIR PINNED_RUNTIME RUSTMAGE_GIT [--prepare|--test]" >&2
+    echo "Usage: $0 NEW_BUILD_DIR PINNED_RUNTIME RUSTMAGE_GIT [--prepare|--test|--attack-audit]" >&2
     exit 2
 fi
 case ${4:-} in
-    ''|--prepare|--test) ;;
-    *) echo "Expected --prepare or --test" >&2; exit 2 ;;
+    ''|--prepare|--test|--attack-audit) ;;
+    *) echo "Expected --prepare, --test or --attack-audit" >&2; exit 2 ;;
 esac
 runtime=$(realpath -e "$2")
 git_repo=$(realpath -e "$3")
@@ -49,12 +49,14 @@ install_if_changed() {
 install_if_changed "$source_dir/Cargo.toml.in" belief-search/Cargo.toml
 install_if_changed "$source_dir/Cargo.lock" belief-search/Cargo.lock
 install_if_changed "$source_dir/examples/play_game.rs" belief-search/examples/play_game.rs
+install_if_changed "$source_dir/examples/attack_audit.rs" belief-search/examples/attack_audit.rs
+install_if_changed "$source_dir/examples/attack_report.rs" belief-search/examples/attack_report.rs
 for file in "$source_dir"/src/*.rs; do install_if_changed "$file" "$dest/${file##*/}"; done
 install_if_changed "$source_dir/engine_hypothesis.rs" crates/engine/src/engine_hypothesis.rs
 install_if_changed "$source_dir/ffi_search.rs" src/ffi_search.rs
 (
     cd "$source_dir"
-    sha256sum Cargo.toml.in Cargo.lock engine.patch engine_hypothesis.rs ffi_search.rs src/*.rs
+    sha256sum Cargo.toml.in Cargo.lock engine.patch engine_hypothesis.rs ffi_search.rs src/*.rs examples/*.rs
     cd "$runtime"
     sha256sum rustmage-source.patch libpatchwork_replay_converter.so
 ) > .belief-search-hashes
@@ -66,6 +68,20 @@ fi
 # Keep the pinned dependency graph and the search crate in one guarded
 # invocation. Unit separators preserve spaces in the runtime path.
 export CARGO_ENCODED_RUSTFLAGS="-C"$'\x1f'"target-cpu=native"$'\x1f'"-L"$'\x1f'"native=$runtime"
+if [[ ${4:-} == --attack-audit ]]; then
+    export LD_LIBRARY_PATH="$runtime${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export RUST_MIN_STACK=12582912
+    audit_args=(--manifest-path belief-search/Cargo.toml --release --locked --offline --features attack-audit)
+    python3 scripts/resource_guard.py -- cargo test "${audit_args[@]}" --lib --example attack_report -- --test-threads=1
+    python3 scripts/resource_guard.py -- cargo build "${audit_args[@]}" --example attack_audit --example attack_report
+    target=$(cd scripts && python3 -c 'from build_platform import cargo_environment; print(cargo_environment()["CARGO_TARGET_DIR"])')
+    mkdir -p audit-dist
+    install -m 0755 "$target/release/examples/attack_audit" "$target/release/examples/attack_report" audit-dist/
+    install -m 0755 "$runtime/libpatchwork_replay_converter.so" audit-dist/
+    cp "$dest/sources.sha256" audit-dist/
+    (cd audit-dist && sha256sum attack_audit attack_report libpatchwork_replay_converter.so sources.sha256 > SHA256SUMS)
+    exit 0
+fi
 if [[ ${4:-} == --test ]]; then
     export LD_LIBRARY_PATH="$runtime${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export RUST_MIN_STACK=12582912

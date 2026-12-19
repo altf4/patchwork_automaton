@@ -557,6 +557,14 @@ impl Session<'_, '_> {
             return Err("search_line_limit".into());
         }
         let lanes = self.search.cfg.scoring_threads.min(end - begin);
+        #[cfg(all(feature = "fleet", target_os = "linux"))]
+        let pass = if lanes == 1 && self.search.cfg.time_ms == 0 && end > begin + 1 {
+            crate::scoring_slots::borrow(end - begin)
+        } else {
+            None
+        };
+        #[cfg(all(feature = "fleet", target_os = "linux"))]
+        let lanes = pass.as_ref().map_or(lanes, |p| p.lanes());
         if lanes <= 1 {
             for k in begin..end {
                 self.round(stream(root, k as u64), arms, false, Some(samples))?;
@@ -595,7 +603,19 @@ impl Session<'_, '_> {
                 parts.push(job.join().unwrap_or_else(|_| Err("engine_panic".into())));
             }
             parts.into_iter().collect()
-        })?;
+        });
+        // Different stride assignments can encounter failures in a
+        // different order. Recreate the serial error on the pristine
+        // caller before committing any samples or search counters.
+        #[cfg(all(feature = "fleet", target_os = "linux"))]
+        if pass.is_some() && parts.is_err() {
+            drop(pass);
+            for k in begin..end {
+                self.round(stream(root, k as u64), arms, false, Some(samples))?;
+            }
+            return Ok(());
+        }
+        let parts = parts?;
         self.budget.check()?;
         let mut rows = Vec::with_capacity(end - begin);
         for (work, part) in parts {
