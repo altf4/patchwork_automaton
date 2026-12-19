@@ -1,0 +1,19 @@
+{
+  "workers": 24,
+  "deals": 25,
+  "seconds": 130,
+  "schedule_seed": 126913857938737,
+  "player": {
+    "mode": "search",
+    "trace": 1,
+    "gate": "tactical",
+    "max_attempts": 3,
+    "from_turn": 3,
+    "per_turn": 1,
+    "search": {
+      "margin": 0.04,
+      "tree_rounds": 3,
+      "extra_per_action": 1
+    }
+  }
+}

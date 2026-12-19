@@ -1,0 +1,19 @@
+{
+  "workers": 24,
+  "deals": 2500,
+  "seconds": 480,
+  "schedule_seed": 112603009477682,
+  "player": {
+    "mode": "search",
+    "from_turn": 4,
+    "max_attempts": 12,
+    "per_turn": 2,
+    "gate": "tactical",
+    "search": {
+      "width": 4,
+      "margin": 0.04,
+      "worlds": 12,
+      "max_worlds": 12
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "workers": 24,
+  "deals": 2500,
+  "seconds": 480,
+  "schedule_seed": 112603009477682,
+  "player": {
+    "mode": "policy"
+  },
+  "opponent": "assets30"
+}
