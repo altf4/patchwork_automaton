@@ -6,6 +6,7 @@ observation, including during mulligans. Inference can use a shared batcher.
 import asyncio
 from collections import Counter
 from pathlib import Path
+import math
 import time
 import traceback
 
@@ -16,13 +17,15 @@ from ..neural.rustmage_observation import learning_observation
 
 
 def _play_standard_game_python(game, *, output=None, model=None, batcher=None,
-                       learner_seat=None, greedy=False, version=0,
+                       learner_seat=None, greedy=False, temperature=1., version=0,
                        opponent_model=None, opponent_batcher=None,
                        opponent_version=None, opponent_sha256=None,
                        opponent_policy_factory=None,
                        max_decisions=6000, max_turns=50, game_timeout=60, progress_path=None,
                        record_ppo=False):
     """Play through turn 50; resource draws are explicitly adjudicated."""
+    if not math.isfinite(temperature) or temperature <= 0:
+        raise ValueError('Temperature must be finite and positive')
     async def play():
         started = time.monotonic()
         row = dict(game, status='error', decisions=0, trajectories=[])
@@ -47,12 +50,12 @@ def _play_standard_game_python(game, *, output=None, model=None, batcher=None,
                         from ..neural.rollout_records import TrajectoryWriter
                         writers[player] = TrajectoryWriter(Path(output) / f"game-{game['index']:06d}-p{player}.pkl.gz")
                     policies[player] = StandardPolicy(model, batcher=batcher,
-                        seed=game['seed'] * 2 + player, greedy=greedy, version=version,
+                        seed=game['seed'] * 2 + player, greedy=greedy, temperature=temperature, version=version,
                         sink=writers.get(player))
                 elif opponent_kind == 'frozen_neural':
                     from ..neural.standard_inference import StandardInferencePolicy as StandardPolicy
                     policies[player] = StandardPolicy(opponent_model, batcher=opponent_batcher,
-                        seed=game['seed'] * 2 + player, greedy=greedy,
+                        seed=game['seed'] * 2 + player, greedy=greedy, temperature=temperature,
                         version=opponent_version, sink=None)
                 elif output is not None and not record_ppo:
                     from ..neural.demonstrations import DemonstrationWriter, RecordingExpert

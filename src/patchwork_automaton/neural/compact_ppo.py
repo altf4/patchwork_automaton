@@ -19,10 +19,17 @@ from .update_progress import UpdateProgress
 
 
 class CompactPPOTrainer(PPOTrainer):
-    def __init__(self,model,*,seed=0,input_budget_bytes=512*1024**2,concurrent_updates=True,**kwargs):
+    def __init__(self,model,*,seed=0,input_budget_bytes=512*1024**2,concurrent_updates=True,
+                 advantage_estimator='monte-carlo',gae_lambda=.95,**kwargs):
         if not isinstance(model,CompactActorCritic):raise ValueError('Compact PPO requires the compact actor/critic architecture')
         if type(input_budget_bytes) is not int or input_budget_bytes<=0:raise ValueError('Compact input budget must be positive integer bytes')
         if kwargs.get('critic_unroll',1)!=1:raise ValueError('Stateless compact PPO requires critic_unroll=1')
+        if advantage_estimator not in ('monte-carlo','gae') or not np.isfinite(gae_lambda) or not 0<=gae_lambda<=1:
+            raise ValueError('Invalid actor advantage estimator')
+        if advantage_estimator=='gae' and kwargs.get('advantage_baseline','critic')!='critic':
+            raise ValueError('GAE requires the frozen behavior critic baseline')
+        self.advantage_estimator=advantage_estimator
+        self.gae_lambda=gae_lambda
         model(model_example_batch(model),training=False)
         super().__init__(model,**kwargs)
         self.input_budget_bytes=input_budget_bytes
@@ -44,10 +51,10 @@ class CompactPPOTrainer(PPOTrainer):
         progress.emit('packing',force=True,samples=0,total=sum(t['samples'] for t in trajectories))
         from .compact_dispatch import codec,neural
         builder=codec(self.model).PackedBuilder(self.input_budget_bytes)
-        values=[];returns=[];advancing=[];old=[]
+        values=[];returns=[];advancing=[];old=[];raw_advantages=[]
         for t in trajectories:
             if t['reward'] not in (-1.,0.,1.):raise ValueError('Expected terminal win/loss/draw')
-            seen=0
+            seen=0;trajectory_start=len(values)
             for sample in read_trajectory(t['path']):
                 if '_compact' not in sample.arrays or np.size(sample.memory):
                     raise ValueError('Compact PPO requires fresh stateless compact trajectories; legacy rollouts cannot be adopted')
@@ -62,12 +69,20 @@ class CompactPPOTrainer(PPOTrainer):
                 old.append(np.asarray(p,np.float32).copy());seen+=1
                 if len(values)%10000==0:progress.emit('packing',samples=len(values))
             if seen!=t['samples']:raise ValueError('Incomplete compact trajectory')
+            if self.advantage_estimator=='gae':
+                from .advantages import terminal_gae
+                raw_advantages.extend(terminal_gae(values[trajectory_start:],t['reward'],lam=self.gae_lambda))
         arrays=builder.finish();del builder
         values=np.asarray(values,np.float32);returns=np.asarray(returns,np.float32)
         advancing=np.asarray(advancing,np.float32);count=len(values)
         choices=np.diff(arrays['action_splits'])>1
         baseline=values if self.advantage_baseline=='critic' else np.zeros_like(values)
-        adv=normalized_advantages(returns,baseline,choices,self.advantage_scale_floor)
+        if self.advantage_estimator=='gae':
+            # Reuse exactly the existing choices-only normalization and floor.
+            # Critic targets stay terminal returns; only actor credit changes.
+            adv=normalized_advantages(raw_advantages,np.zeros_like(values),choices,self.advantage_scale_floor)
+        else:
+            adv=normalized_advantages(returns,baseline,choices,self.advantage_scale_floor)
         arrays.update(behavior_log_probs=np.concatenate(old),returns=returns,adv=adv,advancing=advancing)
         input_bytes=sum(a.nbytes for a in arrays.values())
         if input_bytes>self.input_budget_bytes:raise ValueError('Compact rollout exceeds its declared input budget')
@@ -151,6 +166,8 @@ class CompactPPOTrainer(PPOTrainer):
             early_stop=stopped,gradient_norm=norm,exact_kl=float(exact[0]),max_state_kl=float(exact[1]),
             largest_accepted_kl=float(largest[0]),largest_accepted_state_kl=float(largest[1]),
             reward_std=float(returns.std()),advantage_std=float(adv.std()),advantage_baseline=self.advantage_baseline,
+            advantage_estimator=self.advantage_estimator,gae_lambda=self.gae_lambda if self.advantage_estimator=='gae' else None,
+            advantage_gamma=1.,critic_target='terminal_outcome',
             value_loss_before=value_loss_before,behavior_critic=value_prediction_diagnostics(returns,values,advancing.astype(bool)),
             sample_order='global_shuffle_v1',update_schedule='concurrent' if self.concurrent_updates else 'sequential',
             recurrent_updates='stateless current observation',terminal_rewards_only=True,guard_proposals=proposals,

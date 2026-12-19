@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import runpy
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'src'))
@@ -35,6 +36,7 @@ def main():
             raise ValueError('Pinned RustMage revision marker differs')
     else:
         raise ValueError('Existing source snapshot has no revision marker; refusing to overwrite')
+    extension=runpy.run_path(str(ROOT/'scripts/patch-forced-engine.py'))['patch_engine'](SNAPSHOT)
     traits_path=ROOT/'src/patchwork_automaton/data/rustmage-card-traits.json'
     traits=json.loads(traits_path.read_text())['manifest']
     coverage=json.loads((SNAPSHOT/'data/standard/coverage.json').read_text())
@@ -64,7 +66,7 @@ def main():
         catalogue_version=coverage['catalogue_version'],engine_source=str(SNAPSHOT),
         library=str(library),sha256=digest,traits_file_sha256=file_sha256(traits_path),
         coverage_sha256=file_sha256(SNAPSHOT/'data/standard/coverage.json'),
-        direct_sources_sha256=source_hash)
+        direct_sources_sha256=source_hash,forced_choice_extension=extension)
     temporary=manifest.with_suffix('.tmp')
     temporary.write_text(json.dumps(record,indent=2)+'\n')
     temporary.replace(manifest)

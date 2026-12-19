@@ -23,6 +23,20 @@ from ..errors import Disconnected, GameEnded, StaleDecision, UnsupportedInteract
 
 RUSTMAGE_REVISION = 'e732a4bb42774fc20672dc2aad3952f9d1b57ae7'
 OBSERVATION_SCHEMA = 198
+
+
+def runtime_observation_schema():
+    """Explicit opt-in contract for the separately pinned native experiment."""
+    revision = os.environ.get('PATCHWORK_RUSTMAGE_RUNTIME_REVISION')
+    if revision is None:
+        return OBSERVATION_SCHEMA
+    from ..replay.runtime_213 import RUNTIME_REVISION, RUNTIME_SCHEMA
+    from ..replay import runtime_225
+    if revision == runtime_225.RUNTIME_REVISION:
+        return runtime_225.RUNTIME_SCHEMA
+    if revision != RUNTIME_REVISION:
+        raise UnsupportedInteraction('Unvalidated RustMage runtime revision')
+    return RUNTIME_SCHEMA
 CAPABILITIES = Capabilities('rustmage', frozenset((
     'private_views', 'sequential_choices', 'seed', 'concede', 'snapshot', 'restore', 'fork')))
 PHASES = {'Pregame': None, 'Main1': 'precombat_main', 'Main2': 'postcombat_main',
@@ -47,8 +61,9 @@ def load_binding(checkout=None):
         pass
     else:
         module.json = SimpleNamespace(dumps=json.dumps, loads=orjson.loads)
-    if module.OBSERVATION_SCHEMA != OBSERVATION_SCHEMA:
-        raise UnsupportedInteraction(f'Expected RustMage observation schema {OBSERVATION_SCHEMA}, got {module.OBSERVATION_SCHEMA}')
+    expected = runtime_observation_schema()
+    if module.OBSERVATION_SCHEMA != expected:
+        raise UnsupportedInteraction(f'Expected RustMage observation schema {expected}, got {module.OBSERVATION_SCHEMA}')
     return module
 
 
@@ -160,8 +175,11 @@ class RustMageMatch:
 
     @staticmethod
     def _validate_view(raw, viewer, *, previous_revision=None):
-        if raw['schema'] != OBSERVATION_SCHEMA:
+        if raw['schema'] != runtime_observation_schema():
             raise UnsupportedInteraction('RustMage shared library schema does not match the adapter')
+        if raw['schema'] == 225:
+            from ..replay.runtime_225 import validate
+            validate(raw)
         if raw['viewer'] != viewer:
             raise UnsupportedInteraction('RustMage returned a different private viewer')
         if previous_revision is not None and raw['revision'] <= previous_revision:

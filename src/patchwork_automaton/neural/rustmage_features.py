@@ -34,12 +34,17 @@ class TraitRegistry(dict):
 REGISTRY = TraitRegistry({name: CardSemantics(i, Coverage.PARTIAL) for name, i in CARD_IDS.items()})
 
 
-def visible_identity(obj):
+def visible_name(obj):
     if any(obj.get(k) for k in ('hideInfo', 'faceDown', 'face_down')):
         return None
     identity = obj.get('card')
     if not isinstance(identity, str):
         identity = obj.get('name')
+    return identity
+
+
+def visible_identity(obj):
+    identity = visible_name(obj)
     return card_traits.ALIASES.get(identity, identity)
 
 

@@ -7,6 +7,7 @@ mod actions;
 mod encode;
 mod history;
 mod choices;
+mod forced;
 use entity::{Catalogue, ENTITY_WIDTH};
 use arrays::{Arrays, View as ArrayView};
 use rustmage::{Config, Game, Observation, Outcome, Player};

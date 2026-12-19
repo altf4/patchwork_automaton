@@ -102,6 +102,8 @@ def _initialize_worker(connections, counter, metadata):
     _worker_batcher = _RemoteInference(connections[index])
     for i, connection in enumerate(connections):
         if i != index: connection.close()
+    from ..replay.native_playback import warm_worker
+    warm_worker(_worker_model)
 
 
 def _run_game(options):
@@ -125,7 +127,7 @@ def _run_game(options):
 
 
 class ProcessGameCollector:
-    def __init__(self, model, batcher=None, *, workers=4, inference_processes=2, wait_ms=0,
+    def __init__(self, model, batcher=None, *, workers=48, inference_processes=2, wait_ms=0,
                  inference_device='cpu'):
         if workers < 1: raise ValueError('Positive worker count required')
         if batcher is None and (type(inference_processes) is not int or not 1 <= inference_processes <= workers):
@@ -146,6 +148,8 @@ class ProcessGameCollector:
         # Keras wraps dictionaries in trackers containing non-picklable callbacks.
         metadata = dict(card_count=model.card_count, memory_size=model.memory_size, feature_spec=dict(model.feature_spec))
         metadata['input_format']=getattr(model,'input_format',None)
+        if hasattr(model,'native_cards'):
+            metadata['native_cards']=list(model.native_cards)
         self.pool = ProcessPoolExecutor(max_workers=workers, mp_context=context,
             initializer=_initialize_worker, initargs=(self.worker_connections, context.Value('i', 0), metadata))
         self.closed = self.active = self.broken = False

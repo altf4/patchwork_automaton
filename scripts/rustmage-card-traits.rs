@@ -155,6 +155,8 @@ fn target_rule(s: &mut Summary, rule: TargetRule) {
             }
         }
         TargetRule::Filtered { base, .. }
+        | TargetRule::OtherThanEventObject { base, .. }
+        | TargetRule::ManaValueLessThanX { base, .. }
         | TargetRule::Grouped { base, .. }
         | TargetRule::ManaValueExactly { base, .. }
         | TargetRule::ManaValueAtMost { base, .. } => {
@@ -170,6 +172,52 @@ fn target_rule(s: &mut Summary, rule: TargetRule) {
         | TargetRule::YourSpellKinds { .. }
         | TargetRule::YourAbilityFromSourceKinds { .. }
         | TargetRule::SpellCharacteristics { .. } => s.flag("recipient.stack"),
+        TargetRule::YourSpell | TargetRule::YourUncastSpell | TargetRule::YourAbility => {
+            s.flag("recipient.stack");
+            s.flag("recipient.own");
+            s.flag("conditional");
+        }
+        TargetRule::SpellKindsControlled { relation: r, .. }
+        | TargetRule::TriggeredAbility { relation: r } => {
+            s.flag("recipient.stack");
+            relation(s, r);
+            s.flag("conditional");
+        }
+        TargetRule::SpellNotCastFromHand
+        | TargetRule::SpellTargetsControlledArtifactOrCreature
+        | TargetRule::SpellTargetsControlledPermanent => {
+            s.flag("recipient.stack");
+            s.flag("conditional");
+        }
+        TargetRule::DefendingPermanent(mask) => {
+            kinds(s, mask);
+            s.flag("conditional");
+        }
+        TargetRule::DamagedPlayerObject { zone, kinds: mask } => {
+            kinds(s, mask.into());
+            if zone == TargetZone::Graveyard {
+                s.flag("recipient.graveyard");
+            }
+            s.flag("conditional");
+        }
+        TargetRule::DefendingGraveyardCard | TargetRule::DamagedPlayerNonlandPermanentCard => {
+            s.flag("recipient.graveyard");
+            s.flag("conditional");
+        }
+        TargetRule::DamagedPlayerPlaneswalkerOrProtectedBattle => {
+            s.flag("recipient.permanent");
+            s.flag("conditional");
+        }
+        // No "recipient.exile" column. Do not conflate selecting a card in
+        // exile with exiling it as a spell effect.
+        TargetRule::LinkedExileCreature { .. } | TargetRule::CreatureExiledUntilSourceLeaves => {
+            s.flag("recipient.creature");
+            s.unknown();
+        }
+        TargetRule::LinkedExileCard { .. }
+        | TargetRule::FaceUpExiledCard { .. }
+        | TargetRule::OwnedExileWithFlashback
+        | TargetRule::ExileWithWarp => s.unknown(),
         TargetRule::GraveCreatureEnteredThisTurn
         | TargetRule::GraveCreatureSourcePower { .. }
         | TargetRule::GraveCreaturePower { .. } => {
@@ -236,10 +284,29 @@ fn trigger(s: &mut Summary, event: TriggerCondition) {
         | TriggerCondition::InterveningIf { event, .. }
         | TriggerCondition::DuringOpponentsTurn(event)
         | TriggerCondition::CastFromHand(event)
+        | TriggerCondition::CastFromExile(event)
+        | TriggerCondition::CastFromOwnGraveyard(event)
+        | TriggerCondition::PlayFromOutsideOwnHand(event)
+        | TriggerCondition::OncePerIncarnation(event)
         | TriggerCondition::TreasureManaSpent(event)
         | TriggerCondition::ManaSpent { event, .. } => {
             s.flag("conditional");
             trigger(s, *event);
+        }
+        TriggerCondition::SelfEvokedEnters
+        | TriggerCondition::SelfEntersUntapped
+        | TriggerCondition::SelfEntersManaSpent { .. }
+        | TriggerCondition::OtherFilteredEntersYou(_)
+        | TriggerCondition::FilteredEntersYou(_)
+        | TriggerCondition::FilteredEntersOpponent(_)
+        | TriggerCondition::FilteredEntersAny(_)
+        | TriggerCondition::FilteredEntersBatchYou { .. }
+        | TriggerCondition::CreatureEntersYouIfCast
+        | TriggerCondition::NontokenCreaturesEnterFromExile
+        | TriggerCondition::CreaturesFromGraveyardEnterYou { .. } => {
+            s.flag("trigger.entry");
+            s.flag("conditional");
+            s.unknown(); // Specific test on the entrant or the paid cost.
         }
         TriggerCondition::SelfEnters
         | TriggerCondition::SelfNontokenEnters
@@ -252,6 +319,7 @@ fn trigger(s: &mut Summary, event: TriggerCondition) {
         | TriggerCondition::CreatureEnters { .. }
         | TriggerCondition::PermanentEntersYou { .. }
         | TriggerCondition::ArtifactEntersYou
+        | TriggerCondition::OtherArtifactEntersYou
         | TriggerCondition::EnchantmentEntersYou
         | TriggerCondition::OtherSubtypeEntersYou(_)
         | TriggerCondition::SubtypeEntersYou(_)
@@ -276,6 +344,21 @@ fn trigger(s: &mut Summary, event: TriggerCondition) {
         TriggerCondition::SelfAttacks
         | TriggerCondition::SelfFirstAttack
         | TriggerCondition::SelfAttacksAlone
+        | TriggerCondition::SelfAttacksWithOthers
+        | TriggerCondition::SelfAttacksWithGreaterPower
+        | TriggerCondition::SelfAttacksWithAtLeastOtherCreatures(_)
+        | TriggerCondition::SelfAttacksWithOtherSubtype(_)
+        | TriggerCondition::SelfAttacksWithTotalPowerAtLeast(_)
+        | TriggerCondition::SelfAttacksWithOneCompanion
+        | TriggerCondition::SelfAttacksWithCreatureToken
+        | TriggerCondition::ControlledCreatureAttacks
+        | TriggerCondition::ControlledSubtypeAttacks { .. }
+        | TriggerCondition::ControlledSubtypeAttacksAny(_)
+        | TriggerCondition::ControlledSubtypeAttacksAlone(_)
+        | TriggerCondition::ControlledSubtypeAttackDeclaration(_)
+        | TriggerCondition::ControlledCreatureAttacksWithKeyword(_)
+        | TriggerCondition::ControlledCreatureAttacksWithCounter(_)
+        | TriggerCondition::EquippedAttacksAlone
         | TriggerCondition::EquippedAttacks
         | TriggerCondition::GrantedAttacks
         | TriggerCondition::AttackDeclared { .. }
@@ -289,15 +372,24 @@ fn trigger(s: &mut Summary, event: TriggerCondition) {
         TriggerCondition::SelfCast => s.flag("trigger.cast"),
         TriggerCondition::LandEntersYou => s.flag("trigger.landfall"),
         TriggerCondition::SelfTargeted { .. }
+        | TriggerCondition::FirstTargetedByController
+        | TriggerCondition::OpponentTargetsControlledCreature
+        | TriggerCondition::OpponentTargetsControlledPermanent
+        | TriggerCondition::OpponentTargetsControllerOrOtherPermanent
+        | TriggerCondition::OpponentSpellTargetsControlledCreatureWithCounter(_)
         | TriggerCondition::OpponentTargetsControlledCreatureOrSpell
         | TriggerCondition::ControlledAbilityTargetsPlayerOrPermanent => s.flag("trigger.targeted"),
         TriggerCondition::SourceDealtCombatDamage
+        | TriggerCondition::SourceDealtDamage
+        | TriggerCondition::SourceDealtDamageAtLeast(_)
         | TriggerCondition::AttachedDealtCombatDamage
         | TriggerCondition::PlayerDamaged { .. }
         | TriggerCondition::SelfDamaged
         | TriggerCondition::CreatureDamaged { .. } => s.flag("trigger.damage"),
         TriggerCondition::LifeGained { .. } => s.flag("trigger.lifegain"),
-        TriggerCondition::CardDrawn { .. } => s.flag("trigger.draw"),
+        TriggerCondition::CardDrawn { .. } | TriggerCondition::FirstCardDrawnInOwnDrawStep => {
+            s.flag("trigger.draw")
+        }
         TriggerCondition::SelfDiscarded | TriggerCondition::Discarded { .. } => {
             s.flag("trigger.discard")
         }
@@ -339,7 +431,54 @@ fn mana(s: &mut Summary, value: ManaProduction) {
             s.produced_colors |= mask;
             s.effect("mana", None);
         }
+        ManaProduction::ChoiceStat { colors, .. }
+        | ManaProduction::TapGreatestControlledCreaturePower { colors } => {
+            s.produced_colors |= colors;
+            s.effect("mana", None);
+        }
+        ManaProduction::TapManaAtCreaturePowerThreshold {
+            color,
+            below,
+            at_least,
+            ..
+        } => {
+            s.produced_colors |= 1 << color;
+            s.flag("conditional");
+            s.effect("mana", Some(below.into()));
+            s.effect("mana", Some(at_least.into()));
+        }
+        ManaProduction::SacrificeManaValue(color) => {
+            s.produced_colors |= 1 << color.index();
+            s.effect("mana", None);
+        }
+        ManaProduction::SourcePowerSplit { first, second } => {
+            s.produced_colors |= (1 << first.index()) | (1 << second.index());
+            s.effect("mana", None);
+        }
+        ManaProduction::Split(split) => {
+            s.produced_colors |= (1 << split.first.index()) | (1 << split.second.index());
+            s.effect("mana", Some(split.total as f64));
+        }
+        ManaProduction::DistinctColorPair { amount } => {
+            s.produced_colors |= 31;
+            s.effect("mana", Some(2. * f64::from(amount)));
+        }
+        ManaProduction::ChosenColorAmount(amount)
+        | ManaProduction::AnyColorChangingSource(amount) => {
+            s.produced_colors |= 31;
+            s.effect("mana", Some(amount.into()));
+        }
         ManaProduction::ChosenColor
+        | ManaProduction::SourceColors
+        | ManaProduction::SourceColorsWithOtherActivation
+        | ManaProduction::TapLegendaryPermanentColor
+        | ManaProduction::LinkedExileCardColor => {
+            s.produced_colors |= 31;
+            s.flag("conditional");
+            s.effect("mana", Some(1.));
+        }
+        ManaProduction::ColorsAmongControlledPermanents
+        | ManaProduction::CraftMaterialColors
         | ManaProduction::MonocoloredPermanentColors
         | ManaProduction::DistinctCreaturePowers => {
             // Possible colors, not a guarantee that the board permits all five.
@@ -349,10 +488,103 @@ fn mana(s: &mut Summary, value: ManaProduction) {
         }
     }
 }
+fn battlefield_group(s: &mut Summary, filters: &[BattlefieldFilter]) {
+    s.flag("recipient.each");
+    for filter in filters {
+        kinds(s, filter.kinds);
+        relation(s, filter.relation);
+        if filter.nonland
+            || filter.tapped.is_some()
+            || filter.without != Keywords::NONE
+            || filter.subtype.is_some()
+            || filter.max_mana < u32::MAX
+        {
+            s.flag("conditional");
+            s.unknown();
+        }
+    }
+}
+
 fn instruction(s: &mut Summary, op: Instruction) -> Option<Value> {
     use Instruction::*;
     s.known_nodes += 1;
     match op {
+        // Triggered modal abilities (including combinations) carry their
+        // programs in the instruction, separate from top-level modal spells.
+        Modal(modes)
+        | ModalOnce(modes)
+        | ModalOncePerTurn(modes)
+        | ModalUpToX { modes, .. }
+        | ModalUpToStat { modes, .. } => {
+            s.flag("modal");
+            if matches!(op, ModalOncePerTurn(_)) {
+                s.flag("once_per_turn");
+            }
+            if !matches!(op, Modal(_)) {
+                s.flag("conditional");
+                s.unknown(); // The fixed dimensions do not encode choice bounds.
+            }
+            let mut branches = Vec::new();
+            for mode in modes {
+                let mut branch = Summary::default();
+                targets(&mut branch, mode.targets);
+                let steps = program(&mut branch, mode.program);
+                s.merge(&branch);
+                branches.push(json!({"steps":steps,"summary":branch}));
+            }
+            return Some(json!({"kind":"modal","modes":branches}));
+        }
+        ChooseObjects {
+            kind,
+            players,
+            amount,
+            optional_skip,
+            ..
+        } => {
+            use EffectChoiceKind as Choice;
+            player(s, players);
+            if optional_skip.is_some() {
+                s.flag("optional");
+                s.flag("conditional");
+            }
+            match kind {
+                Choice::Discard => s.effect("discard", Some(amount.into())),
+                Choice::DiscardCards(n) => s.effect("discard", Some(n.get().into())),
+                Choice::DiscardHand | Choice::DiscardXCards(_) => s.effect("discard", None),
+                Choice::TapPermanents(_) => s.flag("effect.tap"),
+                Choice::UntapCreatures(_) | Choice::UntapLands { .. } => s.flag("effect.untap"),
+                Choice::ExileGraveyard
+                | Choice::ExileGraveyardCards(_)
+                | Choice::ExileGraveyardRange { .. }
+                | Choice::ExileGraveyardLinked => {
+                    s.flag("recipient.graveyard");
+                    s.flag("effect.exile");
+                }
+                Choice::ReturnToHand
+                | Choice::ReturnUpToPermanentsToHand { .. }
+                | Choice::ReturnTappedCreature => s.flag("effect.bounce"),
+                Choice::ReturnGraveyardToHand { .. }
+                | Choice::ReturnUpToGraveyardToHand { .. }
+                | Choice::ReturnGraveyardToHandOrSubtype { .. }
+                | Choice::ReturnGraveyardToHandMatching(_)
+                | Choice::ReturnControllerGraveyardToHandRememberManaValue(_) => {
+                    s.flag("recipient.graveyard");
+                    // The only return-to-hand column is also used for
+                    // ReturnEventCardToHand. Expose the zone separately.
+                    s.flag("effect.bounce");
+                    s.unknown(); // filter and exact source binding
+                }
+                Choice::CounterDistribution { .. }
+                | Choice::CounterDistributionForPlayer { .. } => {
+                    s.effect("counter", Some(amount.into()))
+                }
+                Choice::DamageAmongTargetGroup { amount, .. } => {
+                    s.effect("damage", Some(amount.into()))
+                }
+                _ => s.unknown(),
+            }
+            return Some(json!({"kind":"choose_objects","skip":optional_skip}));
+        }
         Damage(n) => {
             s.effect("damage", Some(n.into()));
             s.flag("recipient.target");
@@ -377,9 +609,29 @@ fn instruction(s: &mut Summary, op: Instruction) -> Option<Value> {
             s.effect("damage", Some(damage.into()));
             s.effect("damage", Some(controller_damage.into()));
         }
-        DamageBattlefield { amount, .. } | DamageBattlefieldExceptSubtype { amount, .. } => {
+        DamageBattlefield {
+            amount,
+            filters,
+            players,
+        }
+        | DamageBattlefieldExceptSubtype {
+            amount,
+            filters,
+            players,
+            ..
+        } => {
+            battlefield_group(s, filters);
+            if let Some(p) = players {
+                player(s, p);
+            }
             s.effect("damage", Some(amount.into()));
-            s.flag("recipient.each");
+        }
+        DamageBattlefieldScaled { filters, amount: a }
+        | DamageBattlefieldExceptSubtypeScaled {
+            filters, amount: a, ..
+        } => {
+            battlefield_group(s, filters);
+            s.effect("damage", amount(a));
         }
         PowerDamage { .. }
         | CreaturePowerDamageAny { .. }
@@ -415,11 +667,18 @@ fn instruction(s: &mut Summary, op: Instruction) -> Option<Value> {
             s.effect("discard", Some(n.into()));
             player(s, p);
         }
+        RevealHandDiscard { .. }
+        | RevealHandDiscardAtMost { .. }
+        | RevealHandDiscardAtLeast { .. } => {
+            s.effect("discard", Some(1.));
+            s.flag("conditional");
+            s.unknown();
+        }
         DiscardScaled(p, a) => {
             s.effect("discard", amount(a));
             player(s, p);
         }
-        DiscardHand(p) | DiscardHandRememberCount(p) => {
+        DiscardHand(p) | DiscardHandRememberCount(p) | DiscardHandRememberCards(p) => {
             s.effect("discard", None);
             player(s, p);
         }
@@ -441,15 +700,50 @@ fn instruction(s: &mut Summary, op: Instruction) -> Option<Value> {
             s.effect("lose_life", amount(a));
             s.effect("gain_life", amount(a));
         }
+        EnsureJaceToken | EnsureGoblinArmy => {
+            s.effect("token", Some(1.));
+            s.flag("conditional");
+        }
+        EmpowerJace(n) => s.effect("counter", Some(n.into())),
+        EmpowerJaceScaled(a) => s.effect("counter", amount(a)),
+        CreateTokensFor {
+            players, amount, ..
+        } => {
+            player(s, players);
+            s.effect("token", Some(amount.into()));
+        }
+        CreateTokensForScaled {
+            players,
+            amount: a,
+            subtract,
+            ..
+        } => {
+            player(s, players);
+            s.effect(
+                "token",
+                amount(a).map(|n| (n - f64::from(subtract)).max(0.)),
+            );
+        }
         CreateTokens { amount, .. }
-        | CreateTokensFor { amount, .. }
         | CreateTokensReflexive { amount, .. }
         | CreateTokensWithSourceCounters { amount, .. }
         | CreateEquipmentForSource { amount, .. } => s.effect("token", Some(amount.into())),
         CreateTokensScaled { amount: a, .. }
+        | CreateTokensRepeated { amount: a, .. }
+        | CreateTokensScaledRememberEntrants { amount: a, .. }
         | CreateTokensWithTemporaryKeywords { amount: a, .. }
         | Mobilize { amount: a, .. } => s.effect("token", amount(a)),
-        CreateTokensWithCounters {
+        CreateTokensEnteringWithCounters {
+            amount: n,
+            counters,
+            ..
+        }
+        | CreateTokensThenCounters {
+            amount: n,
+            counters,
+            ..
+        }
+        | CreateTokensWithCounters {
             amount: n,
             counters,
             ..
@@ -480,6 +774,12 @@ fn instruction(s: &mut Summary, op: Instruction) -> Option<Value> {
         | PutPlayerCreatureCounters { amount, .. }
         | PutOtherControlledCreatureCounters { amount, .. } => {
             s.effect("counter", Some(amount.into()))
+        }
+        PutPermanentCountersScaled {
+            filters, amount: a, ..
+        } => {
+            battlefield_group(s, filters);
+            s.effect("counter", amount(a));
         }
         PutFilteredCounters { amount, .. } | DistributeCounters { total: amount, .. } => {
             s.effect("counter", Some(amount.into()))
@@ -515,13 +815,21 @@ fn instruction(s: &mut Summary, op: Instruction) -> Option<Value> {
         | MultiplyTargetStats { .. }
         | GrowCreaturesScaled { .. }
         | GrowPermanentGroupScaled { .. } => s.effect("buff", None),
-        GrantKeywords { subject: sub, .. } => {
+        GrantKeywords { subject: sub, .. }
+        | GrantKeywordsForIncarnation { subject: sub, .. }
+        | GrantKeywordsUntilNextTurn { subject: sub, .. } => {
             subject(s, sub);
             s.flag("effect.grant_keyword");
         }
         GrantCreatures { .. }
         | GrantPermanentsThisTurn(_)
         | GrantPermanentGroupKeywords { .. }
+        | GrantOtherPermanentGroupKeywords { .. }
+        | GrantWarpedTargetsKeywords(_)
+        | GrantCounterBearingCreatures(_)
+        | GrantRememberedCreatures(_)
+        | GrantRememberedCreaturesUntilNextTurn(_)
+        | GrantControlledTokenKeywordsUntilNextTurn(_)
         | GrantCastCreatureKeywords(_)
         | GrantEquippedAttackers(_) => s.flag("effect.grant_keyword"),
         AddMana(value) => mana(s, value),
@@ -541,7 +849,52 @@ fn instruction(s: &mut Summary, op: Instruction) -> Option<Value> {
             s.produced_colors |= 1 << 3;
             s.effect("mana", Some(n.into()));
         }
-        Destroy | DestroyTargetNameGroup | DestroyManaValue { .. } => s.flag("effect.destroy"),
+        MoveBattlefield { filters, exile } => {
+            battlefield_group(s, filters);
+            s.flag(if exile {
+                "effect.exile"
+            } else {
+                "effect.destroy"
+            });
+        }
+        DestroyAndCreateForController { amount, .. } => {
+            s.flag("effect.destroy");
+            s.effect("token", Some(amount.into()));
+        }
+        DestroyLandAndSearch
+        | DestroyLandThenControllerMaySearch
+        | DestroyThenControllerMaySearchExtraBasicForLand => {
+            s.flag("effect.destroy");
+            s.flag("effect.search");
+            s.unknown(); // Who searches and under what conditions.
+        }
+        DestroyCreaturesWithPowerAtLeast(_)
+        | DestroyCreaturesWithPowerAtMost(_)
+        | DestroyCreaturesByToughness { .. }
+        | DestroyCreaturesByLegendaryStatus(_)
+        | DestroyCreaturesWithoutKinds(_)
+        | DestroyCreaturesExceptChosenType
+        | DestroyCreaturesExceptRemembered
+        | DestroyOtherDamagedCreatures => {
+            s.flag("recipient.each");
+            s.flag("recipient.creature");
+            s.flag("effect.destroy");
+            s.flag("conditional");
+            s.unknown();
+        }
+        Destroy
+        | DestroyTargetNameGroup
+        | DestroyManaValue { .. }
+        | DestroyEventPermanent
+        | DestroyEntering
+        | DestroyTargetsAtMostPower(_)
+        | DestroyManaValueExactly { .. }
+        | DestroyTargetsAtMostManaValue(_)
+        | DestroyTargetsRememberCreatureCards => s.flag("effect.destroy"),
+        ExileEventGraveyardCard | ExileEventGraveyardCardLinked => {
+            s.flag("recipient.graveyard");
+            s.flag("effect.exile");
+        }
         Exile
         | ExileUntilSourceLeaves
         | ExileGraveTargets
@@ -549,12 +902,23 @@ fn instruction(s: &mut Summary, op: Instruction) -> Option<Value> {
         | ExileGraveyard(_)
         | ExileTargetsForModifiedCast => s.flag("effect.exile"),
         ReturnToHand
+        | ReturnEventPermanentToHand
         | ReturnSourceToHand(_)
         | ReturnAllTargetsToHand
         | ReturnEventCardToHand
         | ReturnSourceFromFirstPublicZoneToHand
         | ReturnSpellToHand => s.flag("effect.bounce"),
+        ReturnGraveyardCreaturesToOwnersExceptRemembered => {
+            s.flag("recipient.graveyard");
+            s.flag("recipient.creature");
+            s.flag("recipient.each");
+            s.flag("effect.reanimate");
+            s.unknown();
+        }
         ReturnToBattlefield
+        | ReturnSourceToBattlefieldWithCounter { .. }
+        | ReturnEventCardToBattlefieldUnderControl
+        | Unearth
         | ReturnToBattlefieldTapped
         | ReturnToBattlefieldUnderControl
         | ReturnSourceToBattlefield { .. }
@@ -572,14 +936,46 @@ fn instruction(s: &mut Summary, op: Instruction) -> Option<Value> {
         | UntapPlayerCreatures(_)
         | UntapLands(_) => s.flag("effect.untap"),
         Search(_)
+        | SearchWithoutShuffle(_)
+        | SearchScaled { .. }
+        | SearchDifferentNamesWithoutShuffle(_)
+        | SearchDistinctPowers(_)
+        | SearchDistinctColors { .. }
+        | SearchDifferentNamesChosenX(_)
+        | SearchTwoQualitiesToHand(_)
+        | SearchCreaturesUpToChosenX(_)
+        | SearchLibraryAndOrGraveyardToHand(_)
+        | SearchLibraryAndOrGraveyardToBattlefield(_)
+        | SearchLibraryAndOrGraveyardToBattlefieldUpToX(_)
         | SearchRequired(_)
         | SearchTargetController(_)
         | SearchTargetPlayer(_)
         | SearchHandAndOrLibrary(_)
         | SearchDifferentNames(_) => s.flag("effect.search"),
-        Scry(n) => s.effect("scry", Some(n.into())),
-        Surveil(n) => s.effect("surveil", Some(n.into())),
-        Mill(_, _) | MayMill(_) | MillLifeEvent => s.flag("effect.mill"),
+        Scry(n) | ScryTargetPlayer(n) => s.effect("scry", Some(n.into())),
+        ScryForPlayer { player: p, amount } => {
+            player(s, p);
+            s.effect("scry", Some(amount.into()));
+        }
+        Surveil(n) | SurveilRememberTop(n) => s.effect("surveil", Some(n.into())),
+        SurveilScaled(a) => s.effect("surveil", amount(a)),
+        ScryScaled(a) => s.effect("scry", amount(a)),
+        Mill(p, n) => {
+            player(s, p);
+            s.effect(
+                "mill",
+                match n {
+                    MillAmount::Fixed(n) => Some(n.into()),
+                    MillAmount::Amount(a) => amount(a),
+                    _ => None,
+                },
+            );
+        }
+        MayMill(_) => {
+            s.flag("optional");
+            s.flag("effect.mill");
+        }
+        MillLifeEvent => s.flag("effect.mill"),
         ExileTopPlay { amount, .. }
         | ExileTopChoosePlay { amount, .. }
         | ExileTargetLibraryPlay { amount } => s.effect("exile_play", Some(amount.into())),
@@ -591,6 +987,8 @@ fn instruction(s: &mut Summary, op: Instruction) -> Option<Value> {
         | CreateCopyTokenWithExceptions { .. }
         | BecomeCopy(_)
         | CopyTargetSpell { .. }
+        | CopyTargetSpellOrAbility { .. }
+        | CopyTargetAbilityX { .. }
         | CopyTargetAbility { .. } => s.flag("effect.copy"),
         IfKicked { skip } => {
             s.flag("conditional");
@@ -600,7 +998,10 @@ fn instruction(s: &mut Summary, op: Instruction) -> Option<Value> {
             s.flag("conditional");
             return Some(json!({"kind":"if_gift","promised":promised,"skip":skip}));
         }
-        IfAmountAtLeast { skip, .. }
+        If { skip, .. }
+        | IfBargained { skip }
+        | IfBlighted { skip }
+        | IfAmountAtLeast { skip, .. }
         | IfSubject { skip, .. }
         | IfManaSpent { skip, .. }
         | IfAnotherInstantSorceryCast { skip }
@@ -644,6 +1045,44 @@ fn program(s: &mut Summary, ops: &[Instruction]) -> Vec<Value> {
         })
         .collect()
 }
+fn additional_cost(s: &mut Summary, cost: AdditionalCost) {
+    use EffectChoiceKind as Choice;
+    let k = cost.kind;
+    s.flag("nonmana_additional_cost");
+    // The cost flags reflect possible costs. They cannot express exclusions,
+    // constraints on the objects, or which of several alternatives is paid.
+    s.unknown();
+    if k.additional_life_payment().is_some() {
+        s.flag("cost.life");
+    }
+    if k.generic_reduction_per_card().is_some() {
+        s.flag("cost_reduction");
+    }
+    if k.sacrifices_permanent_as_cost() {
+        s.flag("cost.sacrifice");
+    }
+    if matches!(k, Choice::SacrificeAndDiscardCard) {
+        s.flag("cost.discard");
+    }
+    match k.alternative_object_payment().unwrap_or(k).payment_kind() {
+        Choice::Discard
+        | Choice::DiscardCards(_)
+        | Choice::DiscardXCards(_)
+        | Choice::DiscardHand => s.flag("cost.discard"),
+        Choice::SacrificeOrDiscard { .. } => {
+            s.flag("cost.sacrifice");
+            s.flag("cost.discard");
+        }
+        Choice::ExileGraveyard
+        | Choice::ExileGraveyardCards(_)
+        | Choice::ExileGraveyardRange { .. }
+        | Choice::ExileControlled
+        | Choice::ExileFromHand
+        | Choice::ExileCardFromAnyGraveyard => s.flag("cost.exile"),
+        Choice::TapPermanents(_) | Choice::TapForGenericReduction => s.flag("cost.tap"),
+        _ => (),
+    }
+}
 fn activation_cost(s: &mut Summary, cost: ActivationCost) {
     for (flag, present) in [
         ("tap", cost.tap),
@@ -662,9 +1101,8 @@ fn activation_cost(s: &mut Summary, cost: ActivationCost) {
             s.flag(&format!("cost.{flag}"));
         }
     }
-    if cost.additional.is_some() {
-        s.flag("nonmana_additional_cost");
-        s.unknown();
+    if let Some(additional) = cost.additional {
+        additional_cost(s, additional);
     }
 }
 fn static_fragment(s: &mut Summary, fragment: StaticAbilityFragment) {
@@ -715,10 +1153,37 @@ fn static_fragment(s: &mut Summary, fragment: StaticAbilityFragment) {
         | LandMana {
             production: value, ..
         } => mana(s, value),
-        CostReduction(_, _) | TargetCostReduction(_, _) | EquipTargetReduction(_) => {
-            s.flag("cost_reduction")
+        CostReduction(_, _)
+        | TargetCostReduction(_, _)
+        | EquipTargetReduction(_)
+        | PlotCostReduction(_)
+        | FirstEquipZeroCost { .. } => s.flag("cost_reduction"),
+        ControlledSubtypeKeywords { .. }
+        | ControlledSubtypeKeywordsOnYourTurn { .. }
+        | AttachmentEntryTurnKeywords(_) => {
+            s.flag("effect.grant_keyword");
+            s.flag("conditional");
+            s.unknown();
         }
-        AttachmentTrigger(_) | AttachmentActivation(_) => s.flag("recipient.attached"),
+        ChosenBasicLandType | ChosenBasicLandTypeInAddition => {
+            // The chosen subtype determines which intrinsic mana ability applies.
+            s.flag("conditional");
+            s.produced_colors |= 31;
+            s.effect("mana", Some(1.));
+            s.unknown();
+        }
+        AdditionalDrawWithAtMostOneCard => {
+            s.flag("conditional");
+            s.effect("draw", Some(1.));
+            s.unknown();
+        }
+        AttachmentTrigger(_) => s.flag("recipient.attached"),
+        AttachmentActivation { tap_attachment, .. } => {
+            s.flag("recipient.attached");
+            if tap_attachment {
+                s.flag("cost.tap");
+            }
+        }
         _ => s.unknown(),
     }
 }
@@ -752,10 +1217,16 @@ pub fn export() -> Value {
         }
         // Basics and some mana creatures use an intrinsic engine activation
         // instead of an authored entry in rules.activated.
-        let intrinsic = card.mana_color().map(|_| card.activation(u16::MAX));
+        let intrinsic = card.printed_intrinsic_mana_colors().map(|color| {
+            let slot = activation_slots::intrinsic(color);
+            (usize::from(slot), card.activation(slot))
+        });
         let activated = rules.activated.iter().enumerate()
-            .chain(intrinsic.into_iter().map(|ability| (usize::from(u16::MAX), ability)));
+            .filter(|(i, _)| !card.legacy_subtype_mana_activation(*i as u16))
+            .chain(intrinsic);
+        let mut activation_count = 0;
         for (i, ability) in activated {
+            activation_count += 1;
             let mut s = Summary::default(); activation_cost(&mut s, ability.cost);
             if ability.sorcery { s.flag("sorcery_activation"); }
             if ability.once_per_turn || ability.exhaust { s.flag("once_per_turn"); }
@@ -773,23 +1244,56 @@ pub fn export() -> Value {
             all.merge(&s); abilities.push(json!({"kind":"static","slot":i,"summary":s}));
         }
         counts.insert("triggered_abilities", rules.triggers.len());
-        counts.insert("activated_abilities", rules.activated.len() + usize::from(intrinsic.is_some()));
+        counts.insert("activated_abilities", activation_count);
         counts.insert("static_abilities", groups.len());
         for (kind, cost) in [("kicker", extra.kicker_cost), ("offspring", extra.offspring_cost),
             ("flashback", extra.flashback_cost), ("plot", extra.plot_cost), ("warp", extra.warp_cost),
             ("disguise", extra.disguise_cost), ("sneak", extra.sneak_cost), ("harmonize", extra.harmonize_cost),
             ("additional", extra.additional_mana_alternative)] { if let Some(cost) = cost { alternatives.push(alternative(kind, cost)); } }
         if let Some(costs) = extra.tiered_costs { for cost in costs { alternatives.push(alternative("tiered", *cost)); } }
-        for cost in extra.cost_alternatives { alternatives.push(alternative("hybrid_alternative", *cost)); }
+        for cost in extra.cost_alternatives {
+            if !extra.evoke_costs.contains(cost) {
+                alternatives.push(alternative("hybrid_alternative", *cost));
+            }
+        }
+        // Keep aggregate mana and color features for newer mechanics even
+        // when the original 252 columns have no dedicated flag for them.
+        for (kind, cost) in [("impending", extra.impending.map(|v| v.cost)),
+            ("foretell", extra.foretell_cost), ("disturb", extra.disturb_cost),
+            ("blitz", extra.blitz.map(|v| v.mana)), ("cleave", extra.cleave.map(|v| v.mana)),
+            ("beam_me_up", extra.beam_me_up_cost), ("web_slinging", extra.web_slinging_cost),
+            ("mayhem", extra.mayhem_cost)] {
+            if let Some(cost) = cost { alternatives.push(alternative(kind, cost)); all.unknown(); }
+        }
+        for (kind, costs) in [("evoke", extra.evoke_costs), ("mayhem", extra.mayhem_cost_alternatives),
+            ("mutate", extra.mutate.map_or(&[][..], |v| v.costs))] {
+            if !costs.is_empty() { all.unknown(); }
+            for cost in costs { alternatives.push(alternative(kind, *cost)); }
+        }
+        for (kind, costs) in [("sneak", extra.sneak_costs), ("flashback", extra.flashback_cost_alternatives),
+            ("kicker", extra.independent_kicker_costs.as_slice().as_flattened())] {
+            for cost in costs { alternatives.push(alternative(kind, *cost)); }
+        }
+        if let Some(warp) = extra.warp {
+            alternatives.push(alternative("warp", warp.mana));
+            for cost in warp.alternatives { alternatives.push(alternative("warp", *cost)); }
+        }
         for (kind, face) in [("adventure", extra.adventure_spell), ("omen", extra.omen_spell),
             ("prepared", extra.prepared_spell), ("back_face", card.back_face())] {
             if let Some(face) = face { let (colored, generic) = face.cost(); let mut value = alternative(kind, ManaCost { colored, generic }); value["identity"] = json!(face.identity()); alternatives.push(value); }
         }
-        if extra.additional_cost.is_some() || extra.flashback_additional.is_some() { all.flag("nonmana_additional_cost"); all.unknown(); }
+        for cost in [extra.additional_cost, extra.flashback_additional, extra.kicker_additional_cost].into_iter().flatten() {
+            additional_cost(&mut all, cost);
+        }
         if extra.target_cost_reduction.is_some() || !extra.cost_reductions.is_empty() || extra.has_convoke || extra.has_improvise || extra.bargain_reduction.is_some() { all.flag("cost_reduction"); }
         if card.is_legendary() { all.flag("legendary"); } if card.is_basic_land() { all.flag("basic"); }
         if card.is_token() { all.flag("token"); }
-        if card.inset_parent().is_some() || card.face_parent().is_some() { all.flag("alternate_face"); }
+        if card.inset_parent().is_some() || card.face_parent().is_some()
+            || card.room_parent().is_some() || card.split_parent().is_some()
+            || card.prototype_parent().is_some() { all.flag("alternate_face"); }
+        // Keyword slots above the original 31 are preserved in the export,
+        // but the model cannot represent them in its fixed-width input.
+        if card.keywords().0 >> 31 != 0 { all.unknown(); }
         match rules.entry { EntryTapped::Never => (), EntryTapped::Always => all.flag("enters_tapped"), _ => all.flag("conditional_entry") }
         let (mut power, mut toughness) = match rules.effect { Effect::Creature(p, t) => (Some(p), Some(t)), _ => (None, None) };
         if extra.dynamic_stats.is_some() { power = None; toughness = None; all.flag("power_dynamic"); all.flag("toughness_dynamic"); }
@@ -809,13 +1313,16 @@ pub fn export() -> Value {
             }
         }
         let (colored, generic) = card.cost();
+        let halves = extra.room.map(|room| room.halves).or(extra.split_faces);
         json!({"index":card.index(),"identity":card.identity(),"name":card.name(),"implemented":card.is_supported(),
             "rules_known":!matches!(rules.effect, Effect::Unsupported),"mana_cost":card.info().mana_cost,
+            "combined_cost":halves.is_some(),
+            "combined_mana_costs":halves.map(|faces| faces.map(|face| face.info().mana_cost)),
             "mana_value":card.fixed_mana_value(),"cost":{"colored":colored,"generic":generic},"x_symbols":card.x_symbols(),
             "kinds":card.kind_mask(),"colors":card.colors(),"keywords":card.keywords().0,"produced_colors":all.produced_colors,
             "power":power,"toughness":toughness,"starting_loyalty":card.starting_loyalty(),
             "alternative_costs":alternatives,"abilities":abilities,"flags":all.flags,"numbers":numbers,
             "known_nodes":all.known_nodes,"unknown_nodes":all.unknown_nodes})
     }).collect();
-    json!({"catalogue_version":CATALOGUE_VERSION,"cards":cards})
+    json!({"catalogue_version":generated::catalogue().version,"cards":cards})
 }

@@ -30,6 +30,9 @@ def _initialize_worker(connections, counter, metadata):
         for i, connection in enumerate(role):
             if i != index:
                 connection.close()
+    from ..replay.native_playback import warm_worker
+    warm_worker(_learner_model)
+    warm_worker(_opponent_model)
 
 
 def _run_game(options):
@@ -53,7 +56,7 @@ def _run_game(options):
 
 class StandardSelfplayCollector:
     """Persistent engines with independently versioned learner/opponent groups."""
-    def __init__(self, model, opponent_model, *, workers=24,
+    def __init__(self, model, opponent_model, *, workers=48,
                  inference_processes=1, opponent_inference_processes=1):
         if type(workers) is not int or workers < 1:
             raise ValueError('Positive worker count required')
@@ -72,6 +75,11 @@ class StandardSelfplayCollector:
         metadata = [dict(card_count=m.card_count, memory_size=m.memory_size,
                          feature_spec=dict(m.feature_spec),input_format=getattr(m,'input_format',None))
                     for m in (model, opponent_model)]
+        for row, source in zip(metadata, (model, opponent_model), strict=True):
+            if hasattr(source, 'native_cards'):
+                row['native_cards'] = list(source.native_cards)
+            if hasattr(source, 'historical_runtime_projection'):
+                row['historical_runtime_projection'] = source.historical_runtime_projection
         self.pool = ProcessPoolExecutor(max_workers=workers, mp_context=context,
             initializer=_initialize_worker,
             initargs=(self.worker_connections, context.Value('i', 0), metadata))
