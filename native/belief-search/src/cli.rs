@@ -11,6 +11,8 @@ const HELP: &str = r#"belief-search
   rl-charts WORK_DIR
   rl-check CONTROL NEW_DIR
   run ASSETS CATALOG VALUES CONFIG NEW_PANEL
+  effort CONTROL MATRIX FIRST_ARM COUNT NEW_OUTPUT
+  effort-cost CONTROL MATRIX CALIBRATION SAMPLE_SIZE NEW_OUTPUT
   compare CONTROL_PANEL OTHER_PANEL
   catalog-audit ASSETS CATALOG CONTROL_PANEL OTHER_PANEL NEW_OUTPUT
   parity CONTROL_PANEL OTHER_PANEL
@@ -50,6 +52,17 @@ pub fn run() -> Result<()> {
         }
         #[cfg(feature = "fleet")]
         [cmd, tail @ ..] if cmd.starts_with("fleet-") => crate::fleet::command(cmd, tail),
+        #[cfg(feature = "fleet")]
+        [cmd, c, m, first, count, out] if matches!(cmd.as_str(), "effort" | "effort-cost") => {
+            crate::effort::run(
+                Path::new(c),
+                Path::new(m),
+                first,
+                count.parse().map_err(|_| "count")?,
+                Path::new(out),
+                cmd == "effort-cost",
+            )
+        }
         [cmd, work] if cmd == "rl-charts" => crate::rl_report::chart(Path::new(work)),
         [cmd, tail @ ..] if cmd == "rl" || cmd == "rl-check" => crate::rl::command(cmd, tail),
         [cmd, a, c, n, mode]

@@ -1,7 +1,8 @@
 """Numerical Standard inference in game workers, without importing TensorFlow."""
-from .compact_dispatch import is_compact,codec,neural,V2
+from .compact_dispatch import is_compact,codec,neural,V2,ARENA
 
 from types import SimpleNamespace
+import math
 import numpy as np
 from ..errors import StaleDecision
 from .history import History
@@ -9,11 +10,26 @@ from .standard_features import StandardEncoder
 
 
 class StandardInferencePolicy:
-    def __init__(self, model, *, batcher, seed=0, greedy=False, version=0, sink=None):
+    def __init__(self, model, *, batcher, seed=0, greedy=False, temperature=1., version=0, sink=None):
+        if not math.isfinite(temperature) or temperature <= 0:
+            raise ValueError('Temperature must be finite and positive')
+        if greedy and sink is not None:
+            raise ValueError('PPO trajectories require sampled actions, not greedy selection')
         self.model, self.batcher, self.greedy, self.version = model, batcher, greedy, version
-        if getattr(model,'input_format',None)==V2:
-            from .compact_identity import IdentityEncoder
-            self.encoder=IdentityEncoder()
+        self.temperature = temperature
+        if getattr(model,'input_format',None)==ARENA:
+            from ..hartford.native_playback import encoder
+            self.encoder=encoder(model.native_cards)
+        elif getattr(model,'input_format',None)==V2:
+            projection = getattr(model, 'historical_runtime_projection', None)
+            if projection is not None:
+                from ..hartford.historical_identity_runtime import Runtime213IdentityEncoder, VERSION
+                if projection != VERSION:
+                    raise ValueError('Unknown historical identity runtime projection')
+                self.encoder = Runtime213IdentityEncoder()
+            else:
+                from .compact_identity import IdentityEncoder
+                self.encoder=IdentityEncoder()
         else:self.encoder = StandardEncoder()
         if model.feature_spec != self.encoder.feature_spec:
             raise ValueError('Model feature schema does not match Standard')
@@ -33,6 +49,44 @@ class StandardInferencePolicy:
         key = (token.session, token.game, token.actor)
         if self.previous.get(key) == token: raise StaleDecision('Already answered')
         self.observe(obs)
+        if getattr(self.model,'input_format',None)==ARENA:
+            from ..hartford.hartford_native_policy import factored_response
+            pending = []
+            def select(encoded):
+                arrays=codec(self.model).observation(encoded.arrays)
+                if len(arrays['candidate_mask']) == 1:
+                    return 0
+                output=self.batcher.predict(dict(arrays,memory_in=np.zeros(0,np.float32),advance_memory=np.ones(1,np.float32)),
+                    version=self.version,identity=key,unbatched=True)
+                logits=np.asarray(output['logits'])[0].astype(np.float64)
+                if self.temperature != 1.:
+                    logits /= self.temperature
+                if not np.isfinite(logits).all():raise ValueError('Nonfinite factored scores')
+                probabilities=np.exp(logits-logits.max());probabilities/=probabilities.sum()
+                index = int(np.argmax(logits) if self.greedy else self.rng.choice(len(logits),p=probabilities))
+                if self.sink is not None:
+                    from .rollout_records import Sample
+                    value = float(np.asarray(output['value'])[0, 0])
+                    if not np.isfinite(value):
+                        raise ValueError('Nonfinite behavior value')
+                    logp = logits - logits.max()
+                    logp -= np.log(np.exp(logp).sum())
+                    # Each factor is a stateless policy decision with its own
+                    # causal prefix, normalized distribution and critic value.
+                    # Monte Carlo returns therefore credit every sampled factor;
+                    # forced factors require neither inference nor a record.
+                    pending.append(Sample(arrays, np.zeros(0,np.float32), True,
+                                          index, value, logp.astype(np.float32)))
+                return index
+            response=factored_response(self.encoder,obs,select)
+            if response is not None:
+                # Publish only after the assembled engine response is validated.
+                # A failed later factor must not leave an actionable prefix in
+                # a trajectory that could be mistaken for a completed response.
+                for sample in pending:
+                    self.sink.write(sample)
+                self.previous[key]=token
+                return SimpleNamespace(response=response)
         choices = self.encoder.expand_options(obs.decision)
         if len(choices) == 1:
             self.previous[key] = token
@@ -49,6 +103,8 @@ class StandardInferencePolicy:
         output = self.batcher.predict(dict(arrays, memory_in=state, advance_memory=np.ones(1, np.float32)),
             version=self.version, identity=key, unbatched=True)
         logits = np.asarray(output['logits'])[0].astype(np.float64)
+        if self.temperature != 1.:
+            logits /= self.temperature
         if not np.isfinite(logits).all(): raise ValueError('Nonfinite model scores')
         logp = logits - np.max(logits)
         logp -= np.log(np.exp(logp).sum())

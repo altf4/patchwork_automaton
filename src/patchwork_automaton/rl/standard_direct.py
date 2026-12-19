@@ -9,6 +9,8 @@ from ..neural.compact_dispatch import is_compact,codec,V2
 from collections import Counter
 import ctypes as C
 import json
+import math
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import time
@@ -20,17 +22,24 @@ from ..backends.rustmage import _plain, domain_action
 from ..baselines.standard import StandardAggro
 from ..baselines.standard_decks import standard_deck
 from ..core import Handle
-from ..neural.direct_standard import Metadata, arrays, check, library, string, validate_model
+from ..neural.direct_standard import ForcedBatch, Metadata, arrays, check, library, string, validate_model
 from ..neural.rustmage_observation import learning_observation
 from ..neural.rollout_records import Sample, TrajectoryWriter
 
 
 def play(game, *, output=None, model=None, batcher=None, learner_seat=None,
-         greedy=False, version=0, opponent_model=None, opponent_batcher=None,
+         greedy=False, temperature=1., version=0, opponent_model=None, opponent_batcher=None,
          opponent_version=None, opponent_sha256=None, opponent_policy_factory=None,
          max_decisions=6000, max_turns=50, game_timeout=60, progress_path=None,
-         record_ppo=False):
-    """Play a game with an in-process typed engine and private model inputs."""
+         record_ppo=False, skip_forced_choices=None):
+    """Play a game with an in-process typed engine and private model inputs.
+
+    Native forced-choice advancement is experimental and opt-in: it did not
+    improve the measured Hartford neural rollout workflow. Enable with
+    skip_forced_choices=True or PATCHWORK_SKIP_FORCED_CHOICES=1 after rebuilding.
+    """
+    if not math.isfinite(temperature) or temperature <= 0:
+        raise ValueError('Temperature must be finite and positive')
     started = time.monotonic()
     row = dict(game, status='error', decisions=0, trajectories=[])
     lib = library()
@@ -38,6 +47,17 @@ def play(game, *, output=None, model=None, batcher=None, learner_seat=None,
     writers, scripts, counts = {}, {}, Counter()
     last_turn = None
     try:
+        forced_mode = (os.environ.get('PATCHWORK_SKIP_FORCED_CHOICES', '0')
+                       if skip_forced_choices is None else '1' if skip_forced_choices else '0')
+        if forced_mode not in ('auto', '0', '1'):
+            raise ValueError('PATCHWORK_SKIP_FORCED_CHOICES must be auto, 0 or 1')
+        if forced_mode == '1' and not hasattr(lib, 'ds_advance_forced'):
+            raise RuntimeError('Forced choices require a rebuilt direct Standard library')
+        # Custom scripts may learn from every observation or choose() call.
+        # Preserve those callbacks until the policy explicitly supports skipping.
+        forced = (forced_mode != '0' and hasattr(lib, 'ds_advance_forced')
+                  and opponent_policy_factory in (None, StandardAggro))
+        row.update(forced_choices_enabled=forced, forced_choices_skipped=0)
         kind = game.get('opponent_kind', 'scripted')
         if kind not in ('scripted', 'frozen_neural'):
             raise ValueError('Unknown Standard opponent kind')
@@ -72,12 +92,27 @@ def play(game, *, output=None, model=None, batcher=None, learner_seat=None,
         handle = check(lib, lib.ds_new(json.dumps(config, separators=(',', ':')).encode()))
         rng = [np.random.default_rng(game['seed'] * 2 + p) for p in range(2)]
         states, previous = [None, None], [None, None]
+        history_mask = sum(1 << player for player in range(2)
+            if not is_compact(model if player == learner_seat else opponent_model if player in neural else None))
+        if forced:
+            from ..neural.standard_features import StandardEncoder
+            action_names = StandardEncoder().actions
         # Materialize only the acting player's already-redacted observation.
         game_handle = Handle('rustmage', 'game', uuid.uuid4().hex)
         session = uuid.uuid4().hex
         while True:
             views, metadata = [], []
             try:
+                if forced:
+                    batch = ForcedBatch()
+                    remaining = max(0., game_timeout - (time.monotonic() - started))
+                    limit = max(0, min(32, max_decisions - row['decisions']))
+                    check(lib, lib.ds_advance_forced(handle, limit, max_turns, history_mask,
+                                                     remaining, C.byref(batch)))
+                    for event in batch.events[:batch.steps]:
+                        counts[f'p{event.actor}:{action_names[event.kind]}'] += 1
+                    row['decisions'] += batch.steps
+                    row['forced_choices_skipped'] += batch.steps
                 for player in range(2):
                     view = check(lib, lib.ds_observe(handle, player)); views.append(view)
                     meta = Metadata(); check(lib, lib.ds_metadata(view, C.byref(meta)))
@@ -174,6 +209,8 @@ def play(game, *, output=None, model=None, batcher=None, learner_seat=None,
                         result = service.predict(dict(data, memory_in=state, advance_memory=np.ones(1, np.float32)),
                             version=role_version, identity=(game['seed'], actor), unbatched=True)
                         logits = np.asarray(result['logits'])[0].astype(np.float64)
+                        if temperature != 1.:
+                            logits /= temperature
                         if not np.isfinite(logits).all(): raise ValueError('Nonfinite model scores')
                         logp = logits - np.max(logits); logp -= np.log(np.exp(logp).sum())
                         index = int(np.argmax(logits) if greedy else rng[actor].choice(len(logp), p=np.exp(logp)))

@@ -103,6 +103,9 @@ pub struct Decision {
     pub evidence: String,
     pub baseline_prior: f64,
     pub elapsed_us: u64,
+    #[cfg(feature = "fleet")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_us: Option<u64>,
     pub setup_us: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
@@ -320,6 +323,35 @@ impl<'a> PlayerSearch<'a> {
         if !self.accepts(v, m) {
             return Ok(m.base);
         }
+        #[cfg(feature = "fleet")]
+        let clock = crate::effort::before(v.viewer, v.revision, m, |cfg, repeat| {
+            let mut trial = PlayerSearch::new(v.viewer, cfg, 0);
+            trial.track = self.track.clone();
+            trial.nonce = if repeat {
+                stream(self.nonce, 0xe44806)
+            } else {
+                self.nonce
+            };
+            let pick = trial.choose(
+                LiveDecision {
+                    game: g,
+                    view: v,
+                    menu: m,
+                    pilot,
+                },
+                main,
+                loaded,
+                None,
+            )?;
+            Ok((
+                pick,
+                trial
+                    .stats
+                    .attempts
+                    .pop()
+                    .ok_or("calibration missed search")?,
+            ))
+        })?;
         self.used += 1;
         let start = Instant::now();
         let mut d = Decision {
@@ -399,6 +431,10 @@ impl<'a> PlayerSearch<'a> {
         });
         let mut pick = m.base;
         d.elapsed_us = start.elapsed().as_micros() as u64;
+        #[cfg(feature = "fleet")]
+        if let Some(t) = clock {
+            d.cpu_us = Some(crate::effort::cpu_us().saturating_sub(t));
+        }
         match outcome {
             Err(e) => d.failure = Some(e),
             Ok(r) => {

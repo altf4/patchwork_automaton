@@ -14,9 +14,9 @@ from patchwork_automaton.backends.rustmage import action_options, RustMageMatch
 from patchwork_automaton.baselines.standard_decks import standard_deck
 from patchwork_automaton.neural.rustmage_observation import learning_observation
 from patchwork_automaton.core import Decision
-from patchwork_automaton.errors import UnsupportedInteraction
 from patchwork_automaton.neural.demonstrations import Demonstration, DemonstrationWriter, read_demonstration
-from patchwork_automaton.neural.standard_features import StandardEncoder, expand_standard_options
+from patchwork_automaton.neural.standard_features import (
+    STANDARD_CANDIDATE_LIMIT, StandardEncoder, expand_standard_options)
 from patchwork_automaton.rl.standard_imitation import (
     play_standard_game, timed_standard_game, _play_standard_game_python)
 from examples.collect_standard_demonstrations import schedule
@@ -79,8 +79,8 @@ class StandardImitationTests(unittest.TestCase):
         self.assertTrue(all(sum(action['payment']) == 1 for _, action in choices))
         huge = Decision(None, 'x', '', action_options(dict(actions=[],
             x_choice=dict(intervals=[dict(minimum=0, maximum=100000)]))))
-        with self.assertRaises(UnsupportedInteraction):
-            expand_standard_options(huge)
+        self.assertEqual([a['value'] for _, a in expand_standard_options(huge)],
+                         list(range(STANDARD_CANDIDATE_LIMIT)))
 
     def test_color_choice_production_and_library_destination_have_distinct_features(self):
         encoder = StandardEncoder()
@@ -187,8 +187,9 @@ class StandardImitationTests(unittest.TestCase):
         if 'tensorflow' in sys.modules:
             # Other suites may have initialized TF before loading this module.
             # Match production: isolate the supervisor in a TF-free process.
-            import subprocess
+            import os, subprocess
             subprocess.run([sys.executable, '-m', 'unittest', self.id()],
+                env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)),
                 check=True, capture_output=True, timeout=15)
             return
         # A blocked native call cannot cooperate with checks inside the game loop.

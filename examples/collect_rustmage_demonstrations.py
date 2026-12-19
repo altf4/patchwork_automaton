@@ -19,14 +19,17 @@ def atomic_json(path, value):
 
 
 def collect(args):
+    from patchwork_automaton.neural.rustmage_features import RustMageEncoder
+
     if min(args.games, args.games_per_batch, args.workers) < 1 or args.games % args.games_per_batch:
         raise ValueError('Positive counts and complete game batches are required')
     if not 0 < args.validation_fraction < 1:
         raise ValueError('A nonempty whole-game holdout is required')
+    encoder = RustMageEncoder().manifest()
     args.output.mkdir(parents=True, exist_ok=False)
     report = dict(status='collecting', config={k: str(v) if isinstance(v, Path) else v
         for k, v in vars(args).items()}, teacher='FoundationsAggro versus FoundationsAggro',
-        rewards_used=False, neural_inference=False, batches=[], completed_games=0)
+        rewards_used=False, neural_inference=False, encoder=encoder, batches=[], completed_games=0)
     started = time.monotonic()
     report_path = args.output / 'dataset.json'
     atomic_json(report_path, report)

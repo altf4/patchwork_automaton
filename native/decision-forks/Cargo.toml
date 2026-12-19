@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "patchwork-decision-forks"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rustmage = { path = "../../../../rustmage", version = "=0.1.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+
+[profile.dev]
+debug = false
+incremental = false
+
+[profile.test]
+debug = false
+incremental = false
+
+[profile.test.package."*"]
+opt-level = 1
+
+[profile.release]
+lto = false
+codegen-units = 8

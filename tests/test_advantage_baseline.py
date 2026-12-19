@@ -124,6 +124,15 @@ class AdvantageBaselineTests(unittest.TestCase):
                     explicit = self.make_trainer(model,original,kind,'critic')
                     reference,rng = self.update(default[1],kind,paths)
                     result,other_rng = self.update(explicit[1],kind,paths)
+                    if kind == 'streamed':
+                        # Compare scan counts and all training results exactly.
+                        # Wall-clock durations vary between the two executions.
+                        for metrics in (reference, result):
+                            timing = metrics['pipeline']['timing']
+                            for key in list(timing):
+                                if key.endswith('_seconds'):
+                                    self.assertGreaterEqual(timing[key], 0)
+                                    timing[key] = 0
                     self.assertEqual(reference,result)
                     self.assertEqual(rng,other_rng)
                     self.assert_state_equal(default,explicit)

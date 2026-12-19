@@ -188,6 +188,9 @@ async def train(args):
     config = dict(algorithm='imitation', seed=args.seed, policy_scope='shared',
         training_decks=list(STANDARD_DECKS), learner_device=args.learner_device, learning_rate=args.learning_rate, epochs=args.epochs,
         train_batch=args.train_batch, unroll=args.unroll, action_kinds=list(encoder.actions))
+    # Keep the original config identical for existing runs and their resumes.
+    if args.skip_scripted_evaluation:
+        config['skip_scripted_evaluation'] = True
     args.output.mkdir(parents=True, exist_ok=True)
     checkpoint_root = args.output / 'checkpoints'
     report_path = args.output / f'stage-{args.stage}.json'
@@ -276,11 +279,21 @@ async def train(args):
             raise AssertionError('Validation changed weights, optimizer or training sampler')
         if weights_digest(model.critic.get_weights()) != frozen_critic:
             raise AssertionError('Imitation updated the critic')
-        report.update(status='evaluating', validation_read_only=True, critic_unchanged=True)
+        if args.skip_scripted_evaluation:
+            report['scripted_evaluation_skipped'] = True
+            report['evaluations'] = []
+        report.update(status='checkpoint_saved' if args.skip_scripted_evaluation else 'evaluating',
+            validation_read_only=True, critic_unchanged=True)
         atomic_json(report_path, report)
         save_checkpoint(checkpoint_root, model, trainer,
             dict(round=args.stage, config=config, round_result=report), policy_type=StandardPolicy)
-    await evaluate(model, args, args.stage, report, report_path)
+    if args.skip_scripted_evaluation:
+        if report.get('evaluations'):
+            raise ValueError('Cannot skip a scripted evaluation already in progress')
+        report['scripted_evaluation_skipped'] = True
+        report['evaluations'] = []
+    else:
+        await evaluate(model, args, args.stage, report, report_path)
     for saved in fingerprints:
         if hashlib.sha256(Path(saved['path']).read_bytes()).hexdigest() != saved['sha256']:
             raise AssertionError('Expert dataset changed during training/evaluation')
@@ -309,6 +322,8 @@ def parser():
     p.add_argument('--game-timeout', type=float, default=60)
     p.add_argument('--max-turns', type=int, default=50)
     p.add_argument('--eval-seed', type=int, default=502610270000)
+    p.add_argument('--skip-scripted-evaluation', action='store_true',
+        help='Save the imitation checkpoint without the scripted-opponent evaluation panel')
     return p
 
 

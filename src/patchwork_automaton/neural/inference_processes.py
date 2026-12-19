@@ -142,6 +142,8 @@ def _replica_main(control, connections, config, weights, version, wait_ms, devic
         from . import model as registered_models  # noqa: F401
         from . import compact_standard_model as registered_compact_models  # noqa: F401
         from . import compact_identity_model as registered_identity_models  # noqa: F401
+        from . import compact_attention_model as registered_attention_models  # noqa: F401
+        from ..hartford import hartford_native_model as registered_arena_models  # noqa: F401
         from .batching import InferenceBatcher, model_example_batch
         from .devices import device_scope, assert_model_device
         import tensorflow as tf

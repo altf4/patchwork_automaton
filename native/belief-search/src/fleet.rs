@@ -65,6 +65,28 @@ const FILES: [&str; 10] = [
     "outcome-v1/visible.json",
 ];
 
+pub(crate) fn effort(
+    root: &Path,
+    settings: Value,
+    plan: &[Deal],
+    out: &Path,
+    timeout: u64,
+) -> Result<Vec<Result<Vec<u8>>>> {
+    Request {
+        kind: "control",
+        left: root,
+        right: Some(root),
+        catalog: &root.join("family-decks.json"),
+        settings,
+        plan,
+        target: plan.len(),
+        timeout,
+        out,
+        dest: mailbox()?.join("result-control"),
+    }
+    .results()
+}
+
 struct Request<'a> {
     kind: &'a str,
     left: &'a Path,
@@ -352,7 +374,10 @@ fn worker(id: &str, n: usize) -> Result<()> {
     let kind = string(&job["kind"])?;
     let training = matches!(kind, "train" | "probe");
     let plan: Vec<Deal> = serde_json::from_value(job["schedule"].clone()).map_err(err)?;
-    let settings: Settings = if kind == "ranking" {
+    let effort = crate::effort::decode(&job, &plan)?;
+    let settings: Settings = if let Some(x) = &effort {
+        x.base.clone()
+    } else if kind == "ranking" {
         Settings::default()
     } else {
         serde_json::from_value(job["settings"].clone()).map_err(err)?
@@ -416,7 +441,9 @@ fn worker(id: &str, n: usize) -> Result<()> {
         take,
         |i| {
             let d = &plan[i];
-            let row = if training {
+            let row = if let Some(x) = &effort {
+                x.play(&a, opponent.as_ref(), &sets, d)?
+            } else if training {
                 let mut row =
                     rl::game(&a, &sets, &settings, d, &scratch.join(i.to_string()), false)?;
                 row.as_object_mut().unwrap().remove("path");

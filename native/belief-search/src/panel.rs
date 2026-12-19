@@ -253,44 +253,9 @@ pub fn run(dir: &Path, catalog: &Path, models: &Path, config: &Path, out: &Path)
         *p = p.canonicalize().map_err(io)?;
     }
     let sets = Catalog::read(catalog)?;
-    let primary = manifest(dir)?;
-    let other = cfg.opponent_identity(dir)?;
-    let other_mode = if cfg.control_opponent.is_some() {
-        "search"
-    } else {
-        "sampled"
-    };
     let (assets, opponent) = load_seats(dir, models, &cfg)?;
     let schedule = sets.sample(cfg.schedule_seed, cfg.deals);
-    let values = value_hashes(models)?;
-    let binary = digest(&std::env::current_exe().map_err(io)?)?;
-    // Embed hashes at build time. A later checkout must not change the
-    // provenance recorded by a running or archived binary.
-    let mut source = BTreeMap::new();
-    for line in include_str!("sources.sha256").lines() {
-        let (digest, name) = line.split_once("  ").ok_or("malformed source manifest")?;
-        if digest.len() != 64 || source.insert(name, digest).is_some() {
-            return Err("invalid source hash".into());
-        }
-    }
-    fs::create_dir(out).map_err(io)?;
-    fs::write(
-        out.join("schedule.json"),
-        serde_json::to_vec(&schedule).unwrap(),
-    )
-    .map_err(io)?;
-    let protocol = json!({
-        "format":1,"temperature":0.5,"selection":cfg.player.mode,"baseline_selection":if cfg.player.greedy(){"greedy"}else{"sampled"},"opponent_selection":other_mode,
-        "player":primary,"opponent":other,"values":values,"control":{"autotap":"atomic","failure_budget":5,"resets":3,"combat_retries":2,
-        "turn_limit":crate::play::MAX_TURN,"step_limit":LIMIT},"config":cfg,"rules":"91a7111f4d2557fb9a7f92c8d194b979c158ba67","schema":227,
-        "schedule":digest(&out.join("schedule.json"))?,"catalog":digest(catalog)?,"binary":binary,"source":source,
-        "policy":sets.recipe(),"analysis":"all deals, unfinished=0.5, 5000 deal bootstraps seed 42"
-    });
-    fs::write(
-        out.join("protocol.json"),
-        serde_json::to_vec_pretty(&protocol).unwrap(),
-    )
-    .map_err(io)?;
+    write_protocol(dir, catalog, models, &cfg, &sets, &schedule, out)?;
     let mut log = BufWriter::new(File::create(out.join("games.jsonl")).map_err(io)?);
     let start = Instant::now();
     let mut games = Vec::with_capacity(schedule.len());
@@ -400,5 +365,54 @@ pub fn run(dir: &Path, catalog: &Path, models: &Path, config: &Path, out: &Path)
         seconds,
         out.join("result.json").display()
     );
+    Ok(())
+}
+
+/// Preserve an ordinary, replayable protocol for each arm of a mixed fleet.
+pub(crate) fn write_protocol(
+    dir: &Path,
+    catalog: &Path,
+    models: &Path,
+    cfg: &Protocol,
+    sets: &Catalog,
+    schedule: &[Deal],
+    out: &Path,
+) -> Result<()> {
+    let primary = manifest(dir)?;
+    let other = cfg.opponent_identity(dir)?;
+    let other_mode = if cfg.control_opponent.is_some() {
+        "search"
+    } else {
+        "sampled"
+    };
+    let values = value_hashes(models)?;
+    let binary = digest(&std::env::current_exe().map_err(io)?)?;
+    // Embed hashes at build time. A later checkout must not change the
+    // provenance recorded by a running or archived binary.
+    let mut source = BTreeMap::new();
+    for line in include_str!("sources.sha256").lines() {
+        let (digest, name) = line.split_once("  ").ok_or("malformed source manifest")?;
+        if digest.len() != 64 || source.insert(name, digest).is_some() {
+            return Err("invalid source hash".into());
+        }
+    }
+    fs::create_dir(out).map_err(io)?;
+    fs::write(
+        out.join("schedule.json"),
+        serde_json::to_vec(&schedule).unwrap(),
+    )
+    .map_err(io)?;
+    let protocol = json!({
+        "format":1,"temperature":0.5,"selection":cfg.player.mode,"baseline_selection":if cfg.player.greedy(){"greedy"}else{"sampled"},"opponent_selection":other_mode,
+        "player":primary,"opponent":other,"values":values,"control":{"autotap":"atomic","failure_budget":5,"resets":3,"combat_retries":2,
+        "turn_limit":crate::play::MAX_TURN,"step_limit":LIMIT},"config":cfg,"rules":"91a7111f4d2557fb9a7f92c8d194b979c158ba67","schema":227,
+        "schedule":digest(&out.join("schedule.json"))?,"catalog":digest(catalog)?,"binary":binary,"source":source,
+        "policy":sets.recipe(),"analysis":"all deals, unfinished=0.5, 5000 deal bootstraps seed 42"
+    });
+    fs::write(
+        out.join("protocol.json"),
+        serde_json::to_vec_pretty(&protocol).unwrap(),
+    )
+    .map_err(io)?;
     Ok(())
 }

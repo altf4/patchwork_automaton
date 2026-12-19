@@ -32,6 +32,8 @@ def direct_sources_sha256(root=ROOT):
     root = Path(root)
     source = root / 'native/direct-standard'
     paths = [source / 'Cargo.toml', source / 'Cargo.lock', *sorted((source / 'src').rglob('*.rs'))]
+    if (source / 'forced-engine-methods.rs').is_file():
+        paths.extend([source / 'forced-engine-methods.rs', root / 'scripts/patch-forced-engine.py'])
     payload = [(str(p.relative_to(root)), file_sha256(p)) for p in paths]
     return hashlib.sha256(json.dumps(payload, separators=(',', ':')).encode()).hexdigest()
 

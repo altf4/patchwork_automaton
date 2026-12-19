@@ -37,6 +37,67 @@ struct Frame {
     steps: u32,
     changed: bool,
 }
+fn record_step(
+    table: &mut Table<'_>,
+    actor: Player,
+    v: &rustmage::Observation,
+    cancel: Option<&AtomicBool>,
+    hash: &mut DefaultHasher,
+) -> Result<Frame> {
+    let revision = v.revision;
+    let payment = v
+        .attempt
+        .is_some()
+        .then(|| table.pilot_for_replay().payment_before(actor));
+    hash.write_u64(revision);
+    hash.write_usize(actor.index());
+    let (source, action, steps) = match table.step(actor, revision, cancel)? {
+        Transition::Paid { steps, native } => {
+            hash.write_u32(steps);
+            hash.write_u8(u8::from(native));
+            let a = if native {
+                None
+            } else {
+                Some(
+                    payment
+                        .ok_or("missing funding state")?
+                        .recorded_fallback(v)?,
+                )
+            };
+            ("automatic", a, steps)
+        }
+        Transition::Played(x) => {
+            hash.write(&serde_json::to_vec(&x).map_err(|e| e.to_string())?);
+            // The live controller may turn a synthetic submit into a
+            // cancellation. The transcript hashes the menu choice, while
+            // the downstream rules engine needs the actual action.
+            let forced = matches!(v.decision, "attackers" | "blockers")
+                && (table.pilot_for_replay().recovering(actor)
+                    || matches!(
+                        x,
+                        Action::CancelAttackDeclaration | Action::CancelBlockDeclaration
+                    ));
+            let dispatched = if x == Action::FinishAttackers && !v.actions.contains(&x) {
+                Action::CancelAttackDeclaration
+            } else {
+                x
+            };
+            (if forced { "guard" } else { "policy" }, Some(dispatched), 1)
+        }
+    };
+    if table.revision() != revision + u64::from(steps) {
+        return Err("bad tape span".into());
+    }
+    Ok(Frame {
+        revision,
+        actor,
+        turn: v.turn,
+        source,
+        action,
+        steps,
+        changed: false,
+    })
+}
 pub(crate) fn replay(
     assets: &Arc<Loaded>,
     opponent: Option<&panel::Opponent>,
@@ -79,62 +140,13 @@ pub(crate) fn replay(
         // sample. A mismatched replay is retried with all searches enabled.
         // Only the measured seat has a recorded list of overrides.
         let cancel = (fast && actor == hero && !switched).then_some(&skip);
-        let payment = v
-            .attempt
-            .is_some()
-            .then(|| table.pilot_for_replay().payment_before(actor));
-        hash.write_u64(revision);
-        hash.write_usize(actor.index());
-        let (source, action, steps) = match table.step(actor, revision, cancel)? {
-            Transition::Paid { steps, native } => {
-                if switched {
-                    return Err("override during payment".into());
-                }
-                hash.write_u32(steps);
-                hash.write_u8(u8::from(native));
-                let a = if native {
-                    None
-                } else {
-                    Some(
-                        payment
-                            .ok_or("missing funding state")?
-                            .recorded_fallback(&v)?,
-                    )
-                };
-                ("automatic", a, steps)
-            }
-            Transition::Played(x) => {
-                hash.write(&serde_json::to_vec(&x).map_err(|e| e.to_string())?);
-                // The live controller may turn a synthetic submit into a
-                // cancellation. The transcript hashes the menu choice, while
-                // the downstream rules engine needs the actual action.
-                let forced = matches!(v.decision, "attackers" | "blockers")
-                    && (table.pilot_for_replay().recovering(actor)
-                        || matches!(
-                            x,
-                            Action::CancelAttackDeclaration | Action::CancelBlockDeclaration
-                        ));
-                let dispatched = if x == Action::FinishAttackers && !v.actions.contains(&x) {
-                    Action::CancelAttackDeclaration
-                } else {
-                    x
-                };
-                (if forced { "guard" } else { "policy" }, Some(dispatched), 1)
-            }
-        };
-        if table.revision() != revision + u64::from(steps) {
-            return Err("bad tape span".into());
+        let mut frame = record_step(&mut table, actor, &v, cancel, &mut hash)?;
+        if switched && frame.source == "automatic" {
+            return Err("override during payment".into());
         }
+        frame.changed = switched;
         next += usize::from(switched);
-        frames.push(Frame {
-            revision,
-            actor,
-            turn: v.turn,
-            source,
-            action,
-            steps,
-            changed: switched,
-        });
+        frames.push(frame);
     }
     let end = table.outcome().ok_or("no terminal outcome")?;
     let status = match end {
@@ -306,4 +318,86 @@ pub fn run(
     } else {
         Err("some games did not reproduce".into())
     }
+}
+
+/// Capture the v7 observer's inputs while playing the scheduled game once.
+/// Frames never enter either live player or any hypothetical search.
+#[cfg(feature = "fleet")]
+pub(crate) fn measured(
+    assets: &Arc<Loaded>,
+    opponent: Option<&panel::Opponent>,
+    sets: &Catalog,
+    d: &Deal,
+    cfg: &Settings,
+) -> Result<(GameRow, Option<String>, u64)> {
+    use std::sync::atomic::Ordering;
+    let start = Instant::now();
+    let hero = schedule::seat(d.learner_seat);
+    let (game, mains) = sets.start(d)?;
+    let seats = std::array::from_fn(|i| {
+        if i == hero.index() {
+            Seat::configured(assets, cfg)
+        } else {
+            panel::opposing_seat(opponent, assets)
+        }
+    });
+    let mut table = Table::start(game, mains.clone(), seats, d.seed, d.index as u64)?;
+    let mut hash = DefaultHasher::new();
+    let mut frames = Vec::new();
+    let calls = || assets.core.policy.fast_calls.load(Ordering::Relaxed);
+    let prior = calls();
+    let end = crate::play::catch_engine(|| {
+        while let Some(actor) = table.actor() {
+            let v = table.observe(actor);
+            let mut frame = record_step(&mut table, actor, &v, None, &mut hash)?;
+            frame.changed = actor == hero
+                && table
+                    .stats(hero)
+                    .and_then(|a| a.attempts.last())
+                    .is_some_and(|a| a.revision == v.revision && a.changed);
+            frames.push(frame);
+        }
+        table.outcome().ok_or_else(|| "missing_actor".into())
+    });
+    let (status, reason) = match &end {
+        Ok(Outcome::Winner(p)) => (if *p == hero { "win" } else { "loss" }, None),
+        Ok(Outcome::Draw) => ("draw", None),
+        Err(s) => ("unfinished", Some(s.clone())),
+    };
+    let other = table.stats(hero.other()).ok_or("missing opponent stats")?;
+    let opponent_changes = Some(other.changed);
+    let opponent_cpu = other.attempts.iter().filter_map(|a| a.cpu_us).sum();
+    let (probe, controller, stats) = table.finish(hero);
+    let transcript = hash.finish();
+    let game = GameRow {
+        index: d.index,
+        outcome: status.to_owned(),
+        reason,
+        transcript,
+        future_draws: Some(probe),
+        actor: controller,
+        player: stats,
+        opponent_changes,
+        us: start.elapsed().as_micros() as u64,
+        peak_kib: crate::memory::peak(),
+        fast_calls: calls() - prior,
+    };
+    let tape = if let Ok(outcome) = end {
+        if frames.iter().filter(|x| x.changed).count() != game.player.changed as usize {
+            return Err("tape: changed counts".into());
+        }
+        let raw = serde_json::to_vec(
+            &json!({"index":d.index,"block":d.block_id,"learner_seat":d.learner_seat,
+            "decks":mains,"seed":d.seed,"starting_player":d.starting_player,"outcome":outcome,
+            "status":status,"transcript":transcript,"future_draws":probe,"controller":game.actor,
+            "changed":game.player.changed,"shortcut":false,"frames":frames}),
+        )
+        .map_err(|e| e.to_string())?;
+        Some(crate::fleet_wire::hex(&crate::fleet_wire::compress(
+            &raw, 2,
+        )?))
+    } else {
+        None
+    };
+    Ok((game, tape, opponent_cpu))
 }

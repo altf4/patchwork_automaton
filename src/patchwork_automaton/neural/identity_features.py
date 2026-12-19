@@ -17,7 +17,9 @@ FEATURE_NAMES=tuple('entry.'+k for k in ENTRY_KINDS)+(
     'counter.tax_generic','counter.exile','target.spell','target.included_creature','target.excluded_creature',
     'target.min_mana','target.max_mana','target.max_known')+tuple('counter.tax_color.'+k for k in 'WUBRGC')+(
     'counter.multiple_or_modal',)
-CARDS=tuple(sorted(card_traits.CARDS))
+# The learned prefix and narrow residual are a separately frozen contract.
+# Updating the shared 252-column card traits must never renumber embeddings.
+CARDS=tuple(sorted(card_traits.PACKAGED_CARDS))
 CARD_IDS={name:i+1 for i,name in enumerate(CARDS)}
 VOCABULARY_SHA256=hashlib.sha256(json.dumps(CARDS,separators=(',',':')).encode()).hexdigest()
 
@@ -66,7 +68,7 @@ def catalogue():
     payload={k:data[k] for k in ('schema','cards')}
     digest=hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(',',':')).encode()).hexdigest()
     if digest!=data['manifest']['payload_sha256']:raise ValueError('Input descriptor content hash mismatch')
-    if data['manifest']['feature_traits_sha256']!=card_traits.MANIFEST['traits_sha256']:
+    if data['manifest']['feature_traits_sha256']!=card_traits.PACKAGED_MANIFEST['traits_sha256']:
         raise ValueError('Input descriptors belong to another feature catalogue')
     if set(data['cards'])!=set(CARDS):raise ValueError('Input descriptor identity vocabulary mismatch')
     return data

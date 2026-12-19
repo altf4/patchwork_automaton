@@ -150,6 +150,13 @@ class StandardPPOTests(unittest.TestCase):
 
     def test_numeric_records_roundtrip_and_no_tensorflow_in_worker(self):
         import sys
+        if 'tensorflow' in sys.modules:
+            # Check the worker's import boundary in a fresh interpreter.
+            import os, subprocess
+            subprocess.run([sys.executable, '-m', 'unittest', self.id()],
+                env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)),
+                check=True, timeout=15)
+            return
         self.assertNotIn('tensorflow',sys.modules)
         with tempfile.TemporaryDirectory() as directory:
             writer=TrajectoryWriter(Path(directory)/'sample.pkl.gz')

@@ -21,6 +21,8 @@ mod control;
 mod deadline;
 mod direct;
 mod domains;
+#[cfg(feature = "fleet")]
+mod effort;
 mod encoder;
 #[cfg(feature = "fleet")]
 mod fleet;

@@ -1,0 +1,15 @@
+[package]
+name = "patchwork-live-encoder"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+anyhow = "=1.0.104"
+serde_json = { version = "=1.0.150", features = ["preserve_order"] }
+
+[profile.release]
+debug = 1
