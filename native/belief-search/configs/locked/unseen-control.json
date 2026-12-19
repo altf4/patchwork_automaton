@@ -1,0 +1,9 @@
+{
+  "workers": 24,
+  "deals": 2500,
+  "seconds": 480,
+  "schedule_seed": 129117242877294,
+  "player": {
+    "mode": "policy"
+  }
+}

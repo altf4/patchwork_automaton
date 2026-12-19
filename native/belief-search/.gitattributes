@@ -1,0 +1,2 @@
+engine.patch -text whitespace=-blank-at-eol
+*.json -text
