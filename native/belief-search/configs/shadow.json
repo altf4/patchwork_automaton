@@ -1,0 +1,20 @@
+{
+  "workers": 24,
+  "deals": 25,
+  "seconds": 240,
+  "schedule_seed": 108170435839348,
+  "player": {
+    "mode": "shadow",
+    "from_turn": 4,
+    "max_attempts": 3,
+    "per_turn": 1,
+    "trace": 3,
+    "gate": "tactical",
+    "search": {
+      "worlds": 32,
+      "max_worlds": 32,
+      "verify_worlds": 32,
+      "margin": 0.04
+    }
+  }
+}
