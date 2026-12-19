@@ -74,6 +74,18 @@ def checkpoint_bundle_sha256(path):
 
 def configure_fork(config, args):
     """Admit the fixed 50-round comparison without resetting training state."""
+    if args.continuation_profile == 'attention-ab-v1':
+        from patchwork_automaton.rl.hartford_attention import configure
+        return configure(config, args)
+    if args.continuation_profile in ('gae-ab-v1','gae99-ab-v1'):
+        from patchwork_automaton.rl.hartford_gae import configure
+        return configure(config,args)
+    if args.continuation_profile == 'rollout-ab-v1':
+        from patchwork_automaton.rl.hartford_rollout_ab import configure
+        return configure(config, args)
+    if args.continuation_profile == 'adam-ab-v1':
+        from patchwork_automaton.rl.hartford_adam_ab import configure
+        return configure(config, args)
     from patchwork_automaton.rl.hartford_ab import EXTERNAL_BASE, PARENT_ROUND
     recipe = args.opponent_recipe
     if recipe is None:
@@ -136,6 +148,12 @@ def configure_fork(config, args):
 
 def prepare_fork_checkpoint(output, config):
     """Caller holds the new run's lock. Copy artifacts; never modify the parent."""
+    if config.get('continuation_profile') == 'adam-ab-v1':
+        from patchwork_automaton.rl.hartford_adam_ab import prepare_checkpoint
+        return prepare_checkpoint(output, config)
+    if config.get('attention_arm') == 'attention':
+        from patchwork_automaton.rl.hartford_attention import prepare_checkpoint
+        return prepare_checkpoint(output, config)
     output = Path(output)
     fork = config['fork']
     parent = Path(fork['parent_checkpoint'])
@@ -146,12 +164,12 @@ def prepare_fork_checkpoint(output, config):
     original_state = json.loads((parent / 'state.json').read_text())
     provenance = dict(schema=1, fork=fork, original_parent_state=original_state,
         preserved='Policy and both optimizer files are byte-identical; optimizer steps and trainer RNG are retained',
-        local_checkpoint_zero_lineage_checkpoint=100, new_rounds=50)
+        local_checkpoint_zero_lineage_checkpoint=fork.get('parent_lineage_checkpoint',fork['parent_round']), new_rounds=config['rounds'])
     pin_json(output / 'fork-provenance.json', provenance)
     root = output / 'checkpoints'
     destination = root / 'round-0000'
     state = {key: value for key, value in original_state.items() if key != 'round_result'}
-    state.update(round=0, config=config, lineage_checkpoint=100,
+    state.update(round=0, config=config, lineage_checkpoint=fork.get('parent_lineage_checkpoint',fork['parent_round']),
         parent_state_sha256=fork['parent_hashes']['state.json'])
     if not destination.exists():
         root.mkdir(exist_ok=True)
@@ -175,12 +193,16 @@ def prepare_fork_checkpoint(output, config):
     if not report_path.exists():
         atomic_json(report_path, dict(status='prepared', config=config, rounds=[],
             checkpoints={'0': checkpoint_hashes(destination)}, evaluations={}, completed_games=0,
-            lineage_checkpoint=100, parent_total_exposure_games=300000,
+            lineage_checkpoint=fork.get('parent_lineage_checkpoint',fork['parent_round']),
+            parent_total_exposure_games=fork['parent_total_exposure_games'],
             started_at=datetime.now(timezone.utc).isoformat()))
     return json.loads(report_path.read_text())
 
 
 def planned_training(config, number):
+    if config.get('continuation_profile') in ('rollout-ab-v1', 'adam-ab-v1'):
+        from patchwork_automaton.rl.hartford_rollout_ab import rollout_schedule
+        return rollout_schedule(tuple(HARTFORD_DECKS), config, number)
     if 'fork' in config:
         from patchwork_automaton.rl.hartford_ab import training_schedule as fork_schedule
         return fork_schedule(tuple(HARTFORD_DECKS), round_id=number, seed=config['seed'],
@@ -264,7 +286,7 @@ def adopt_memory_fix(output, previous_source, previous_guard, config, pins):
 
 
 def memory_runtime_policy(config=None):
-    if config and config.get('architecture') in ('compact-standard-v1','compact-identity-standard-v2'):
+    if config and config.get('architecture') in ('compact-standard-v1','compact-identity-standard-v2','compact-attention-standard-v1'):
         return dict(profile='sparse-device-resident-v1',measurement_workers=1,prefetch_batches=0,
             close_collectors_before_update=True,input_budget_mib=config['compact_input_mib'],
             stateless=True,representation=config.get('input_representation','sparse-factored-standard-v1'))
@@ -342,12 +364,16 @@ async def quiesce_collectors(collectors):
 
 
 def configuration(args):
-    compact=args.architecture in ('compact','compact-identity')
+    compact=args.architecture in ('compact','compact-identity','compact-attention')
     game_timeout = args.game_timeout if args.game_timeout is not None else (20 if compact else 60)
     if not math.isfinite(game_timeout) or game_timeout<=0:
         raise ValueError('Game timeout must be finite and positive')
-    if args.rounds < 1 or args.games_per_round != 1000:
-        raise ValueError('Positive round count and exactly 1,000 games per round required')
+    adam_state = getattr(args, 'adam_state', None)
+    if (args.continuation_profile == 'adam-ab-v1') != (adam_state is not None):
+        raise ValueError('--adam-state is required only for --continuation-profile adam-ab-v1')
+    allowed_sizes = (1000, 5000) if args.continuation_profile in ('rollout-ab-v1', 'adam-ab-v1') else (1000,)
+    if args.rounds < 1 or args.games_per_round not in allowed_sizes:
+        raise ValueError('Invalid round count or batch size for this continuation profile')
     if args.eval_games < 4 or args.eval_games % 4:
         raise ValueError('Evaluation games must balance four seat/start combinations')
     if args.eval_every_games < 1000 or args.eval_every_games % 1000:
@@ -365,13 +391,14 @@ def configuration(args):
         raise ValueError('Invalid weight or game seed')
     low, high = evaluation_seed_bounds(rounds=args.rounds,
         games_per_cell=args.eval_games, seed=args.eval_seed)
-    _, training_end = training_seed_bounds(rounds=args.rounds, seed=args.seed)
+    collection_blocks = args.rounds * (args.games_per_round // 1000)
+    _, training_end = training_seed_bounds(rounds=collection_blocks, seed=args.seed)
     if not (training_end < low or high < args.seed):
         raise ValueError('Training and evaluation seed ranges overlap')
     result = dict(experiment='hartford-selfplay-v1', algorithm='ppo',
         deck_catalog='hartford', training_decks=list(HARTFORD_DECKS),
         seed=args.seed, weight_seed=args.weight_seed, eval_seed=args.eval_seed,
-        rounds=args.rounds, games_per_round=1000, validation_fraction=.2,
+        rounds=args.rounds, games_per_round=args.games_per_round, validation_fraction=.2,
         eval_games_per_cell=args.eval_games, evaluation_every_round=args.eval_every_games == 1000,
         evaluation_every_games=args.eval_every_games,
         evaluation_opponents='previous_three_distinct',
@@ -414,11 +441,16 @@ def configuration(args):
             input_representation='sparse-identity-standard-v2',initialization='transfer_from_compact_v1',
             initialize_from=str(source.resolve()),initialize_from_sha256=digest,
             identity_width=16,use_identity=True,use_rules=False)
+    elif args.architecture == 'compact-attention':
+        raise ValueError('Attention architecture requires the validated attention-ab-v1 fork profile')
     elif source is not None or digest is not None:
         raise ValueError('Initialization transfer requires --architecture compact-identity')
     if getattr(args, 'fork_from', None) is None and (getattr(args, 'fork_from_sha256', None)
-            or getattr(args, 'opponent_recipe', None) or getattr(args, 'prepare_fork_only', False)):
+            or getattr(args, 'opponent_recipe', None) or getattr(args, 'prepare_fork_only', False)
+            or args.continuation_profile or args.advantage_estimator):
         raise ValueError('Continuation options require --fork-from')
+    if args.continuation_profile not in ('gae-ab-v1','gae99-ab-v1','attention-ab-v1','rollout-ab-v1','adam-ab-v1') and args.advantage_estimator:
+        raise ValueError('Explicit advantage estimator requires a validated continuation profile')
     if getattr(args, 'skip_evaluations', False):
         result['skip_evaluations'] = True
     return result
@@ -448,6 +480,8 @@ def initialize_random(config, *, device='gpu'):
             del source
             if sha256(path)!=config['initialize_from_sha256']:
                 raise ValueError('Initialization checkpoint changed during transfer')
+        elif config.get('architecture') == 'compact-attention-standard-v1':
+            raise ValueError('Attention initialization requires its prepared full-state fork checkpoint')
         elif config.get('architecture')=='compact-standard-v1':
             from patchwork_automaton.neural.compact_standard_model import CompactActorCritic
             model=CompactActorCritic(encoder.card_count,encoder.feature_spec,
@@ -793,6 +827,12 @@ async def run(args):
     if shutil.disk_usage(args.output.parent if args.output.parent.exists() else PROJECT).free < disk_floor * 1024**3:
         raise RuntimeError(f'At least {disk_floor} GiB free disk required for bounded update caches')
     if getattr(args, 'prepare_fork_only', False):
+        if config.get('attention_arm') == 'attention':
+            os.environ.setdefault('TF_ENABLE_ONEDNN_OPTS', '0')
+            os.environ.setdefault('TF_NUM_INTRAOP_THREADS', '2')
+            os.environ.setdefault('TF_NUM_INTEROP_THREADS', '2')
+            from patchwork_automaton.neural.devices import configure_runtime
+            configure_runtime('cpu', hide_gpu=True)
         args.output = args.output.resolve()
         args.output.mkdir(parents=True, exist_ok=args.resume)
         with (args.output / 'run.lock').open('a') as lock:
@@ -862,12 +902,13 @@ async def run(args):
                 model, trainer, state = load_checkpoint(root, policy_type=StandardPolicy, gru_backend='cudnn-memory')
             if state['round'] != completed:
                 raise ValueError('Restored the wrong checkpoint')
-        report.update(status='running', completed_games=completed * 1000)
+        games_per_round = config['games_per_round']
+        report.update(status='running', completed_games=completed * games_per_round)
         report.pop('error', None)
         atomic_json(report_path, report)
         assert_model_device(model, 'gpu')
         place_trainer(trainer, 'gpu')
-        if config.get('architecture') not in ('compact-standard-v1','compact-identity-standard-v2'):
+        if config.get('architecture') not in ('compact-standard-v1','compact-identity-standard-v2','compact-attention-standard-v1'):
             pipeline = resolve_update_pipeline('gpu', 'gpu', policy_cache_mib=args.policy_cache_mib,
                 actor_epoch_cache_mib=args.actor_cache_mib, compact_inputs=True)
             apply_update_pipeline(trainer, pipeline)
@@ -917,14 +958,27 @@ async def run(args):
                 raise ValueError(f'Frozen checkpoint {number} changed')
             return path / 'policy.keras'
 
+        def load_opponent(number):
+            path = check_checkpoint(number)
+            loaded = StandardPolicy.load(path).model
+            if config.get('attention_arm') == 'attention':
+                from patchwork_automaton.rl.hartford_attention import compatible_opponent, ATTENTION
+                proof = {}
+                loaded = compatible_opponent(loaded, config, evidence=proof)
+                if proof:
+                    pin_json(args.output / 'attention-opponents' / f'{number}.json', dict(
+                        checkpoint=str(path), checkpoint_sha256=sha256(path),
+                        attention={k: config[k] for k in ATTENTION}, transfer=proof,
+                        derived_weights_sha256=weights_digest(loaded.get_weights())))
+            return loaded
+
         async def pin_opponent(number):
             before = training_state(model, trainer)
             # The list passed to collect_round is populated only when it has
             # missing games. A complete saved rollout needs no inference workers.
             await ensure_collectors(active_version)
-            path = check_checkpoint(number)
             with device_scope('cpu'):
-                loaded = StandardPolicy.load(path).model
+                loaded = load_opponent(number)
                 opponent_model.set_weights(loaded.get_weights())
             del loaded
             gc.collect()
@@ -944,7 +998,7 @@ async def run(args):
             weights={}
             for number in numbers:
                 with device_scope('cpu'):
-                    loaded=StandardPolicy.load(check_checkpoint(number)).model
+                    loaded=load_opponent(number)
                     weights[number]=loaded.get_weights()
                 del loaded
             digests={n:weights_digest(w) for n,w in weights.items()}
@@ -1064,17 +1118,17 @@ async def run(args):
                 dict(round=number, config=config, round_result=row), policy_type=StandardPolicy)
             report['checkpoints'][str(number)] = checkpoint_hashes(checkpoint)
             report['rounds'].append(row)
-            report['completed_games'] = number * 1000
+            report['completed_games'] = number * games_per_round
             if 'fork' in config:
-                report['lineage_checkpoint'] = config['fork']['parent_round'] + number
-                report['total_exposure_games'] = config['fork']['parent_total_exposure_games'] + number * 1000
+                report['lineage_checkpoint'] = config['fork'].get('parent_lineage_checkpoint',config['fork']['parent_round']) + number
+                report['total_exposure_games'] = config['fork']['parent_total_exposure_games'] + report['completed_games']
             atomic_json(report_path, report)
             atomic_json(directory / 'committed.json', dict(round=number, checkpoint=str(checkpoint)))
             cleanup_rollouts(args.output / 'rollouts', number)
             await evaluate(number)
         evaluation_games = validate_evaluation_completion(report, config)
         report.update(status='complete', finished_at=datetime.now(timezone.utc).isoformat(),
-            completed_games=args.rounds * 1000,
+            completed_games=args.rounds * games_per_round,
             evaluation_games=evaluation_games)
         atomic_json(report_path, report)
         progress(args.rounds, 'complete', completed_games=report['completed_games'],
@@ -1098,13 +1152,18 @@ def parser():
     result.add_argument('--output', type=Path)
     result.add_argument('--preflight-only', action='store_true')
     result.add_argument('--resume', action='store_true')
-    result.add_argument('--architecture',choices=('compact','compact-identity','legacy'),default='compact',
+    result.add_argument('--architecture',choices=('compact','compact-identity','compact-attention','legacy'),default='compact',
         help='Compact stateless sparse actor/critic for fresh runs; legacy preserves the old recurrent recipe')
     result.add_argument('--compact-input-mib',type=int,default=512,help='Maximum encoded sparse rollout payload in MiB')
     result.add_argument('--initialize-from',type=Path,help='Pinned v1 policy for a fresh identity experiment')
     result.add_argument('--initialize-from-sha256',help='Required SHA256 of the initialization policy')
     result.add_argument('--fork-from', type=Path, help='Completed identity checkpoint directory; retain both optimizers and RNG')
     result.add_argument('--fork-from-sha256', help='SHA256 of the canonical checkpoint-file hash mapping')
+    result.add_argument('--continuation-profile', choices=('gae-ab-v1', 'gae99-ab-v1', 'attention-ab-v1', 'rollout-ab-v1', 'adam-ab-v1'),
+                        help='Validated Hartford continuation profile')
+    result.add_argument('--adam-state', choices=('inherited', 'fresh'),
+                        help='Required adam-ab-v1 arm: retain both Adam states or reset moments and iterations once at checkpoint zero')
+    result.add_argument('--advantage-estimator',choices=('monte-carlo','gae'),help='Explicit actor credit-assignment arm for the GAE experiment')
     result.add_argument('--opponent-recipe', choices=('current', 'diverse'),
         help='Fixed 50-round continuation recipe: diverse for a new fork; saved recipe on resume')
     result.add_argument('--prepare-fork-only', action='store_true', help='Prepare and pin local checkpoint zero without training')

@@ -1,0 +1,1509 @@
+diff --git a/src/patchwork_automaton/neural/inference_processes.py b/src/patchwork_automaton/neural/inference_processes.py
+index d86dc69..fe6485b 100644
+--- a/src/patchwork_automaton/neural/inference_processes.py
++++ b/src/patchwork_automaton/neural/inference_processes.py
+@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
+ import hashlib
+ import multiprocessing as mp
+ import os
++import pickle
+ from threading import Event
+ import time
+ import traceback
+@@ -69,22 +70,40 @@ def _versions_digest(digests):
+ 
+ 
+ def bridge_requests(connection, batcher, stopping):
+-    while not stopping.is_set():
+-        try:
++    from ..rl.inference_transport import send_message, recv_message
++    session, sequence = None, 0
++    try:
++        while not stopping.is_set():
+             if not connection.poll(.2): continue
+-            request = connection.recv()
+-            if len(request) == 2 and request[0] == 'reset':
+-                connection.send(request)
++            request = recv_message(connection, timeout=120)
++            if (not isinstance(request, tuple) or len(request) not in (3, 6)
++                    or request[0] not in ('inference-v1', 'reset-v1')):
++                raise ValueError('Invalid inference request envelope')
++            request_id = request[1]
++            if (not isinstance(request_id, tuple) or len(request_id) != 2
++                    or not isinstance(request_id[0], str) or not request_id[0]
++                    or type(request_id[1]) is not int or request_id[1] != sequence + 1
++                    or session is not None and request_id[0] != session):
++                raise ValueError('Invalid inference request sequence')
++            session, sequence = request_id
++            if request[0] == 'reset-v1':
++                if len(request) != 3:
++                    raise ValueError('Invalid inference reset envelope')
++                send_message(connection, request, timeout=120)
+                 continue
+-            batch, version, identity, unbatched = request
++            if len(request) != 6:
++                raise ValueError('Invalid inference prediction envelope')
++            _, _, version, identity, unbatched, batch = request
+             try:
+                 result = batcher.predict(batch,version=version,identity=identity,unbatched=unbatched)
+-                message = (True,result)
++                message = (*request[:4], True, result)
+             except Exception as error:
+-                message = (False,f'{type(error).__name__}: {error}')
+-            connection.send(message)
+-        except (EOFError,BrokenPipeError,OSError):
+-            return
++                message = (*request[:4], False, f'{type(error).__name__}: {error}')
++            send_message(connection, message, timeout=120)
++    except (EOFError, OSError, TimeoutError, ValueError, pickle.UnpicklingError):
++        return
++    finally:
++        connection.close()
+ 
+ 
+ class _VersionBatchers:
+diff --git a/src/patchwork_automaton/rl/inference_transport.py b/src/patchwork_automaton/rl/inference_transport.py
+new file mode 100644
+index 0000000..e99c028
+--- /dev/null
++++ b/src/patchwork_automaton/rl/inference_transport.py
+@@ -0,0 +1,246 @@
++"""Bounded POSIX pipe exchanges and disposable endpoints for native games.
++
++Only a persistent worker touches its reusable inference connections. A game
++child receives fresh proxy connections, so killing that child cannot leave a
++partially consumed frame on a connection that a later game will inherit.
++"""
++from contextlib import contextmanager
++import io
++import math
++from multiprocessing.reduction import ForkingPickler
++import os
++import select
++import struct
++import threading
++import time
++
++
++_CHUNK_BYTES = 64 * 1024
++_CLEANUP_SECONDS = 121.
++
++
++def _deadline(timeout):
++    if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout < 0:
++        raise ValueError('Finite nonnegative IPC timeout required')
++    return time.monotonic() + timeout
++
++
++@contextmanager
++def _nonblocking(connection):
++    """The endpoint must have exactly one owning thread for the whole exchange."""
++    if os.name != 'posix' or not hasattr(select, 'poll'):
++        raise RuntimeError('Deadline-bounded inference pipes require POSIX poll support')
++    fd = connection.fileno()
++    blocking = os.get_blocking(fd)
++    os.set_blocking(fd, False)
++    try:
++        yield fd
++    finally:
++        # A failed owner may invalidate the endpoint during bounded shutdown.
++        if not connection.closed:
++            os.set_blocking(fd, blocking)
++
++
++def _ready(fd, deadline, *, writing=False):
++    poller = select.poll()
++    poller.register(fd, select.POLLOUT if writing else select.POLLIN)
++    while True:
++        remaining = deadline - time.monotonic()
++        if remaining <= 0:
++            raise TimeoutError('Inference IPC frame timed out')
++        try:
++            ready = poller.poll(max(1, math.ceil(min(remaining, .1)*1000)))
++        except InterruptedError:
++            continue
++        if ready:
++            return
++
++
++def _write(fd, data, deadline):
++    view = memoryview(data)
++    while view:
++        _ready(fd, deadline, writing=True)
++        try:
++            count = os.write(fd, view[:_CHUNK_BYTES])
++        except (BlockingIOError, InterruptedError):
++            continue
++        if count <= 0:
++            raise BrokenPipeError('Inference IPC write made no progress')
++        view = view[count:]
++
++
++def _read(fd, size, deadline):
++    # Do not preallocate an untrusted announced length. Retain multiprocessing's
++    # complete 4/8-byte framing without truncating observations or action sets.
++    result = io.BytesIO()
++    remaining = size
++    while remaining:
++        _ready(fd, deadline)
++        try:
++            chunk = os.read(fd, min(remaining, _CHUNK_BYTES))
++        except (BlockingIOError, InterruptedError):
++            continue
++        if not chunk:
++            if remaining == size:
++                raise EOFError('Inference IPC peer closed')
++            raise OSError('Inference IPC peer closed during a frame')
++        result.write(chunk)
++        remaining -= len(chunk)
++    return result.getvalue()
++
++
++def send_message(connection, value, timeout=120):
++    """Send one stdlib-compatible pickle frame within one absolute deadline."""
++    deadline = _deadline(timeout)
++    payload = ForkingPickler.dumps(value)
++    size = len(payload)
++    header = struct.pack('!i', size) if size <= 0x7fffffff else struct.pack('!iQ', -1, size)
++    with _nonblocking(connection) as fd:
++        _write(fd, header, deadline)
++        _write(fd, payload, deadline)
++
++
++def recv_message(connection, timeout=120):
++    """Receive an entire frame, including its body, before the deadline."""
++    deadline = _deadline(timeout)
++    with _nonblocking(connection) as fd:
++        size, = struct.unpack('!i', _read(fd, 4, deadline))
++        if size == -1:
++            size, = struct.unpack('!Q', _read(fd, 8, deadline))
++        elif size < 0:
++            raise ValueError('Invalid negative inference IPC frame length')
++        payload = _read(fd, size, deadline)
++    if time.monotonic() >= deadline:
++        raise TimeoutError('Inference IPC frame timed out')
++    return ForkingPickler.loads(payload)
++
++
++class InferenceCleanupError(RuntimeError):
++    """A completed result is retained even when its transport cannot be reused."""
++
++    def __init__(self, message, *, completed_row=None):
++        super().__init__(message)
++        self.completed_row = completed_row
++
++
++class InferenceIsolation:
++    """Prepare pipes before fork; start parent-owned forwarding only afterward."""
++
++    def __init__(self, context, options):
++        from .rustmage_processes import _RemoteInference
++        self.options = dict(options)
++        self.relays = []
++        self.stopping = threading.Event()
++        self.started = self.closed = False
++        clients = {}
++        descriptors = set()
++        try:
++            for role in ('batcher', 'opponent_batcher'):
++                batcher = options.get(role)
++                if batcher is None:
++                    continue
++                if not isinstance(batcher, _RemoteInference):
++                    raise TypeError('Isolated games require worker-owned remote inference')
++                if batcher.broken or batcher.connection.closed:
++                    raise RuntimeError('Cannot reuse broken game inference')
++                if id(batcher) not in clients:
++                    fd = batcher.connection.fileno()
++                    if fd in descriptors:
++                        raise ValueError('Different inference clients share one endpoint')
++                    descriptors.add(fd)
++                    server, child = context.Pipe()
++                    client = _RemoteInference(child)
++                    self.relays.append(dict(batcher=batcher, server=server, client=client,
++                                            thread=None, error=None))
++                    clients[id(batcher)] = client
++                self.options[role] = clients[id(batcher)]
++        except BaseException as error:
++            try:
++                self.close()
++            except BaseException as cleanup_error:
++                error.add_note('Inference isolation setup cleanup also failed: '+repr(cleanup_error))
++            raise
++
++    def child_close_connections(self):
++        return tuple(connection for relay in self.relays
++                     for connection in (relay['batcher'].connection, relay['server']))
++
++    def invalidate(self):
++        for relay in self.relays:
++            relay['batcher'].invalidate()
++
++    def _forward(self, relay):
++        from ..neural.inference_processes import bridge_requests
++        try:
++            bridge_requests(relay['server'], relay['batcher'], self.stopping)
++        except BaseException as error:
++            relay['error'] = error
++            relay['batcher'].invalidate()
++        finally:
++            relay['server'].close()
++
++    def start(self):
++        if self.started or self.closed:
++            raise RuntimeError('Inference isolation is unavailable')
++        self.started = True
++        # These copies are no longer needed after fork. Closing them is required
++        # for a dead game child to yield EOF instead of stranding a proxy reader.
++        for relay in self.relays:
++            relay['client'].connection.close()
++        try:
++            for relay in self.relays:
++                thread = threading.Thread(target=self._forward, args=(relay,),
++                                          name='game-inference-proxy', daemon=True)
++                relay['thread'] = thread
++                thread.start()
++        except BaseException as error:
++            self.invalidate()
++            try:
++                self.close()
++            except BaseException as cleanup_error:
++                error.add_note('Inference isolation startup cleanup also failed: '+repr(cleanup_error))
++            raise
++
++    def close(self, timeout=_CLEANUP_SECONDS):
++        if self.closed:
++            return
++        deadline = _deadline(timeout)
++        self.closed = True
++        self.stopping.set()
++        errors = []
++        for relay in self.relays:
++            try:
++                relay['client'].connection.close()
++            except BaseException as error:
++                errors.append(repr(error))
++            thread = relay['thread']
++            if thread is not None and thread.ident is not None:
++                try:
++                    thread.join(max(0., deadline-time.monotonic()))
++                except BaseException as error:
++                    errors.append(repr(error))
++                if thread.is_alive():
++                    relay['batcher'].invalidate()
++                    try:
++                        relay['server'].close()
++                    except BaseException as error:
++                        errors.append(repr(error))
++                    # No new game can be forked after this error. Try to reap a
++                    # thread whose bounded operation noticed invalidation.
++                    try:
++                        thread.join(1.)
++                    except BaseException as error:
++                        errors.append(repr(error))
++                    errors.append('Inference proxy did not drain before cleanup deadline')
++            try:
++                relay['server'].close()
++            except BaseException as error:
++                errors.append(repr(error))
++            if relay['error'] is not None:
++                errors.append(repr(relay['error']))
++            if relay['batcher'].broken:
++                errors.append('Persistent inference endpoint is poisoned')
++        if errors:
++            for relay in self.relays:
++                relay['batcher'].invalidate()
++            raise InferenceCleanupError('; '.join(errors))
+diff --git a/src/patchwork_automaton/rl/rustmage_processes.py b/src/patchwork_automaton/rl/rustmage_processes.py
+index 1862441..2a6a35f 100644
+--- a/src/patchwork_automaton/rl/rustmage_processes.py
++++ b/src/patchwork_automaton/rl/rustmage_processes.py
+@@ -7,29 +7,90 @@ Only already-redacted numerical observations cross the inference boundary.
+ import asyncio
+ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+ import multiprocessing as mp
++import math
+ import os
+-from threading import Event
++from threading import Event, Lock
+ import time
+ from types import SimpleNamespace
++import uuid
+ from ..neural.inference_processes import InferenceProcessGroup, bridge_requests, weights_digest
+ 
+ 
++class InferenceProtocolError(RuntimeError):
++    """A reply cannot be attributed to the request that is awaiting it."""
++
++
+ class _RemoteInference:
+-    def __init__(self, connection):
++    def __init__(self, connection, *, timeout=120.):
++        if not math.isfinite(timeout) or timeout <= 0:
++            raise ValueError('Positive finite inference timeout required')
+         self.connection = connection
++        self.timeout = timeout
+         self.wait_seconds = 0.
+         self.requests = 0
++        self.broken = False
++        self.invalidation_error = None
++        self._session = uuid.uuid4().hex
++        self._sequence = 0
++        self._exchange_lock = Lock()
++
++    def invalidate(self):
++        """Never reuse a channel after an incomplete or mismatched exchange."""
++        self.broken = True
++        try:
++            self.connection.close()
++        except OSError as error:
++            # Preserve the original protocol/transport exception. The client
++            # remains unusable even if closing an already damaged fd fails.
++            self.invalidation_error = repr(error)
++
++    def _request_id(self):
++        if self.broken:
++            raise InferenceProtocolError('Inference connection is unusable after a transport failure')
++        self._sequence += 1
++        return self._session, self._sequence
+ 
+     def predict(self, batch, *, version, identity, unbatched=False):
++        from .inference_transport import send_message, recv_message
+         started = time.perf_counter()
+-        self.connection.send((batch, version, identity, unbatched))
+-        if not self.connection.poll(120): raise TimeoutError('Process inference timed out')
+-        ok, result = self.connection.recv()
+-        self.wait_seconds += time.perf_counter() - started
+-        self.requests += 1
++        with self._exchange_lock:
++            request_id = self._request_id()
++            expected = ('inference-v1', request_id, version, identity)
++            try:
++                deadline = time.monotonic() + self.timeout
++                send_message(self.connection, (*expected, unbatched, batch),
++                             timeout=max(0., deadline - time.monotonic()))
++                response = recv_message(self.connection,
++                                        timeout=max(0., deadline - time.monotonic()))
++                if (not isinstance(response, tuple) or len(response) != 6
++                        or response[:4] != expected or type(response[4]) is not bool):
++                    raise InferenceProtocolError('Inference response does not match its request')
++            except BaseException:
++                self.invalidate()
++                raise
++            ok, result = response[4:]
++            self.wait_seconds += time.perf_counter() - started
++            self.requests += 1
+         if not ok: raise RuntimeError(result)
+         return result
+ 
++    def reset(self, seed):
++        """Acknowledge a complete, identified exchange before the next game."""
++        from .inference_transport import send_message, recv_message
++        with self._exchange_lock:
++            expected = ('reset-v1', self._request_id(), seed)
++            try:
++                deadline = time.monotonic() + self.timeout
++                send_message(self.connection, expected,
++                             timeout=max(0., deadline - time.monotonic()))
++                response = recv_message(self.connection,
++                                        timeout=max(0., deadline - time.monotonic()))
++                if response != expected:
++                    raise InferenceProtocolError('Inference reset does not match its request')
++            except BaseException:
++                self.invalidate()
++                raise
++
+ 
+ def _initialize_worker(connections, counter, metadata):
+     global _worker_model, _worker_batcher
+diff --git a/src/patchwork_automaton/rl/standard_imitation.py b/src/patchwork_automaton/rl/standard_imitation.py
+index 8435fff..9e56bc9 100644
+--- a/src/patchwork_automaton/rl/standard_imitation.py
++++ b/src/patchwork_automaton/rl/standard_imitation.py
+@@ -224,9 +224,14 @@ def adjudicate_timeout(game, *, output=None, diagnostics, seconds=60, learner_se
+     return row
+ 
+ 
+-def _isolated_game(connection, game, options, trace_path):
++def _isolated_game(connection, game, options, trace_path, close_connections=()):
+     import faulthandler
+     import signal
++    from .inference_transport import send_message
++    # Fork copies descriptors, not ownership. The child must not retain either
++    # the reusable transport or the parent ends of its disposable transports.
++    for inherited in close_connections:
++        inherited.close()
+     with open(trace_path, 'w') as trace:
+         faulthandler.register(signal.SIGUSR1, file=trace, all_threads=True)
+         try:
+@@ -239,8 +244,41 @@ def _isolated_game(connection, game, options, trace_path):
+             if game.get('opponent_kind') == 'frozen_neural' and opponent_batcher is not None:
+                 row.update(opponent_game_inference_seconds=opponent_batcher.wait_seconds,
+                            opponent_game_inference_requests=opponent_batcher.requests)
+-            connection.send(row)
+-        finally: connection.close()
++            send_message(connection, row)
++        finally:
++            connection.close()
++            for role in ('batcher', 'opponent_batcher'):
++                batcher = options.get(role)
++                if batcher is not None:
++                    batcher.connection.close()
++
++
++_game_worker_broken = False
++
++
++def _stop_game_child(process, *, terminate=False):
++    """Try every cleanup stage, even when an earlier stage failed."""
++    errors = []
++    if process.pid is None:
++        return errors
++    try:
++        if terminate and process.is_alive():
++            process.terminate()
++    except BaseException as error:
++        errors.append(error)
++    try:
++        process.join(1)
++    except BaseException as error:
++        errors.append(error)
++    try:
++        if process.is_alive():
++            process.kill()
++            process.join(1)
++        if process.is_alive():
++            errors.append(RuntimeError('Native game child did not stop'))
++    except BaseException as error:
++        errors.append(error)
++    return errors
+ 
+ 
+ def timed_standard_game(game, *, diagnostics, game_timeout=60, **options):
+@@ -254,8 +292,15 @@ def timed_standard_game(game, *, diagnostics, game_timeout=60, **options):
+     import os
+     import signal
+     import sys
++    import threading
++    from .inference_transport import InferenceCleanupError, InferenceIsolation, recv_message
++    global _game_worker_broken
+     if 'tensorflow' in sys.modules:
+         raise RuntimeError('Native game isolation must run outside TensorFlow')
++    if _game_worker_broken:
++        raise RuntimeError('Native game worker is unusable after a cleanup failure')
++    if threading.active_count() != 1:
++        raise RuntimeError('Native game isolation requires a single-threaded worker before fork')
+     if game_timeout <= 0: raise ValueError('Positive wall-clock limit required')
+     if playback_mode() == 'direct':
+         # Load and configure in the single-threaded worker before the game
+@@ -267,40 +312,87 @@ def timed_standard_game(game, *, diagnostics, game_timeout=60, **options):
+     progress = directory / 'progress.json'
+     options = dict(options, progress_path=progress, game_timeout=float('inf'))
+     context = mp.get_context('fork')
++    isolation = InferenceIsolation(context, options)
+     parent, child = context.Pipe(duplex=False)
+     process = context.Process(target=_isolated_game,
+-        args=(child, game, options, directory / 'python-stack.txt'))
++        args=(child, game, isolation.options, directory / 'python-stack.txt',
++              (parent, *isolation.child_close_connections())))
+     started = time.monotonic()
+-    process.start()
+-    child.close()
++    row = error = None
++    cleanup_errors = []
+     try:
+-        if parent.poll(max(0, game_timeout - (time.monotonic() - started))):
+-            try: row = parent.recv()
+-            except EOFError:
+-                raise RuntimeError(f"Game child exited without a result: {game}")
+-            process.join(1)
++        process.start()
++        child.close()
++        isolation.start()
++        try:
++            # Readiness of a frame header does not imply the complete result has
++            # arrived. The hard deadline covers the complete result frame.
++            row = recv_message(parent, timeout=max(0., game_timeout-(time.monotonic()-started)))
++        except TimeoutError:
++            try:
++                os.kill(process.pid, signal.SIGUSR1)
++            except ProcessLookupError:
++                pass
++            time.sleep(.02)
++            cleanup_errors.extend(_stop_game_child(process, terminate=True))
++            row = adjudicate_timeout(game, output=options.get('output'), diagnostics=diagnostics,
++                seconds=time.monotonic() - started, learner_seat=options.get('learner_seat'),
++                record_ppo=options.get('record_ppo',False))
++            row['playback_pipeline'] = playback_mode()
++            row['timeout_seconds'] = game_timeout
++            (directory / 'adjudication.json').write_text(json.dumps(row, indent=2)+'\n')
++        except EOFError as cause:
++            raise RuntimeError(f"Game child exited without a result: {game}") from cause
++        else:
++            cleanup_errors.extend(_stop_game_child(process))
+             if row.get('adjudicated'):
+                 row['diagnostics'] = str(directory.resolve())
+                 (directory / 'adjudication.json').write_text(json.dumps(row, indent=2)+'\n')
+-            else:
+-                for path in directory.iterdir(): path.unlink()
+-                directory.rmdir()
+-            return row
+-        os.kill(process.pid, signal.SIGUSR1)
+-        time.sleep(.02)
+-        process.terminate()
+-        process.join(1)
+-        if process.is_alive(): process.kill(); process.join(1)
+-        row = adjudicate_timeout(game, output=options.get('output'), diagnostics=diagnostics,
+-            seconds=time.monotonic() - started, learner_seat=options.get('learner_seat'),
+-            record_ppo=options.get('record_ppo',False))
+-        row['playback_pipeline'] = playback_mode()
+-        row['timeout_seconds'] = game_timeout
+-        (directory / 'adjudication.json').write_text(json.dumps(row, indent=2)+'\n')
+-        return row
++    except BaseException as cause:
++        error = cause
+     finally:
+-        if process.is_alive(): process.kill(); process.join(1)
+-        parent.close()
++        cleanup_errors.extend(_stop_game_child(process, terminate=True))
++        for connection in (parent, child):
++            try:
++                connection.close()
++            except BaseException as cause:
++                cleanup_errors.append(cause)
++        try:
++            isolation.close()
++        except BaseException as cause:
++            cleanup_errors.append(cause)
++        try:
++            process.close()
++        except BaseException as cause:
++            cleanup_errors.append(cause)
++    if cleanup_errors:
++        _game_worker_broken = True
++        isolation.invalidate()
++        message = '; '.join(repr(cause) for cause in cleanup_errors)
++        if error is None:
++            error = InferenceCleanupError(message, completed_row=row)
++        else:
++            error.add_note('Native game cleanup also failed: ' + message)
++    if error is None:
++        try:
++            if row.get('status') not in ('win', 'loss', 'draw'):
++                # A returned failure still needs its original diagnostics.
++                (directory / 'original-result.json').write_text(json.dumps(row, indent=2)+'\n')
++            elif not row.get('adjudicated'):
++                for path in directory.iterdir():
++                    path.unlink()
++                directory.rmdir()
++        except Exception as cause:
++            error = cause
++    if error is not None:
++        if row is not None:
++            error.completed_row = row
++            try:
++                (directory / 'completed-result.json').write_text(json.dumps(row, indent=2)+'\n')
++            except Exception as publication_error:
++                error.add_note('Completed-result diagnostic publication also failed: '+repr(publication_error))
++        raise error
++    return row
+ 
+ 
+ def play_standard_evaluation(*, seed, index, learner_deck, opponent_deck,
+@@ -312,13 +404,19 @@ def play_standard_evaluation(*, seed, index, learner_deck, opponent_deck,
+     seat = decks.index(learner_deck) if learner_deck != opponent_deck else index % 2
+     game = dict(index=index, seed=seed, pairing=pair, decks=decks,
+                 starting_player=f'P{(index // 2) % 2}')
++    game_error = None
+     try:
+         return timed_standard_game(game, model=model, batcher=batcher, learner_seat=seat, **options)
++    except BaseException as error:
++        game_error = error
++        raise
+     finally:
+-        # Drain a request whose game may have died while inference was in flight.
+-        # The bridge acknowledges only after preceding responses were sent.
+-        batcher.connection.send(('reset', seed))
+-        while True:
+-            if not batcher.connection.poll(120): raise TimeoutError('Inference reset timed out')
+-            response = batcher.connection.recv()
+-            if response == ('reset', seed): break
++        # Disposable proxy traffic has drained; require an exact acknowledgement
++        # on the persistent connection before another game may use it.
++        if not batcher.broken:
++            try:
++                batcher.reset(seed)
++            except BaseException as reset_error:
++                if game_error is None:
++                    raise
++                game_error.add_note('Inference reset also failed: '+repr(reset_error))
+diff --git a/src/patchwork_automaton/rl/standard_ppo.py b/src/patchwork_automaton/rl/standard_ppo.py
+index fbd4316..f4823d5 100644
+--- a/src/patchwork_automaton/rl/standard_ppo.py
++++ b/src/patchwork_automaton/rl/standard_ppo.py
+@@ -62,12 +62,10 @@ def schedule(games=1000, *, seed=402610300000, round_id=1):
+ 
+ 
+ def _reset_inference(batcher, seed):
+-    # A timed-out game may leave an inference response in flight. The bridge
+-    # acknowledges reset only after draining responses from that game.
+-    batcher.connection.send(('reset', seed))
+-    while True:
+-        if not batcher.connection.poll(120): raise TimeoutError('Inference reset timed out')
+-        if batcher.connection.recv() == ('reset', seed): break
++    # Game children use disposable pipes. Reset never attempts to resynchronize
++    # a damaged stream; poisoned connections fail closed instead of being reused.
++    if not batcher.broken:
++        batcher.reset(seed)
+ 
+ 
+ def play_ppo_game(*, seed, index, game, model, batcher, version,
+@@ -92,24 +90,47 @@ def play_ppo_game(*, seed, index, game, model, batcher, version,
+                       if completed_directory is not None else None)
+     if completed_path is not None and completed_path.exists():
+         raise FileExistsError('Game already has a completed result handoff')
+-    try:
+-        row = timed_standard_game(game, model=model,batcher=batcher,version=version,
+-            learner_seat=game['learner_seat'],record_ppo=True,
+-            opponent_model=opponent_model,opponent_batcher=opponent_batcher,
+-            opponent_version=opponent_version,opponent_sha256=opponent_sha256,**options)
++    def publish(row):
+         if completed_path is not None:
+             import hashlib
+             import json
+             from .hartford_evaluation import atomic_json
+             payload = json.dumps(row, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+             atomic_json(completed_path, dict(row=row, sha256=hashlib.sha256(payload).hexdigest()))
++    game_error = None
++    try:
++        row = timed_standard_game(game, model=model,batcher=batcher,version=version,
++            learner_seat=game['learner_seat'],record_ppo=True,
++            opponent_model=opponent_model,opponent_batcher=opponent_batcher,
++            opponent_version=opponent_version,opponent_sha256=opponent_sha256,**options)
++        publish(row)
+         return row
++    except BaseException as error:
++        game_error = error
++        # The full game result can precede a failed proxy shutdown. Retain
++        # that original result before propagating the transport failure.
++        completed = getattr(error, 'completed_row', None)
++        if completed is not None:
++            try:
++                publish(completed)
++            except Exception as publication_error:
++                error.add_note('Completed-result publication also failed: '+repr(publication_error))
++        raise
+     finally:
+-        try:
+-            _reset_inference(batcher,seed)
+-        finally:
+-            if opponent_batcher is not None and opponent_batcher is not batcher:
+-                _reset_inference(opponent_batcher,seed)
++        failures = []
++        for client in (batcher, opponent_batcher if opponent_batcher is not batcher else None):
++            if client is not None:
++                try:
++                    _reset_inference(client,seed)
++                except BaseException as reset_error:
++                    failures.append(reset_error)
++        if failures:
++            if game_error is not None:
++                game_error.add_note('Inference reset also failed: '+repr(failures))
++            else:
++                for other in failures[1:]:
++                    failures[0].add_note('Other inference reset failed: '+repr(other))
++                raise failures[0]
+ 
+ 
+ def normalization(games):
+diff --git a/src/patchwork_automaton/rl/standard_selfplay_processes.py b/src/patchwork_automaton/rl/standard_selfplay_processes.py
+index 2d62273..2c5c685 100644
+--- a/src/patchwork_automaton/rl/standard_selfplay_processes.py
++++ b/src/patchwork_automaton/rl/standard_selfplay_processes.py
+@@ -176,11 +176,23 @@ class StandardSelfplayCollector:
+         if self.closed:
+             return
+         self.closed = True
++        errors = []
+         try:
+             await asyncio.to_thread(self.pool.shutdown, wait=True, cancel_futures=True)
+-        finally:
+-            for group in self.replicas:
++        except BaseException as error:
++            errors.append(error)
++        for group in self.replicas:
++            try:
+                 await group.close()
+-            for role in self.connections + self.worker_connections:
+-                for connection in role:
++            except BaseException as error:
++                errors.append(error)
++        for role in self.connections + self.worker_connections:
++            for connection in role:
++                try:
+                     connection.close()
++                except BaseException as error:
++                    errors.append(error)
++        if len(errors) == 1:
++            raise errors[0]
++        if errors:
++            raise BaseExceptionGroup('Standard self-play cleanup failed', errors)
+diff --git a/tests/inference_timeout_cases.py b/tests/inference_timeout_cases.py
+new file mode 100644
+index 0000000..bc97299
+--- /dev/null
++++ b/tests/inference_timeout_cases.py
+@@ -0,0 +1,397 @@
++"""Fork/pipe interruption cases run in a clean worker process without TF."""
++import json
++import multiprocessing as mp
++import os
++from pathlib import Path
++import pickle
++import signal
++import struct
++import tempfile
++import threading
++import time
++import unittest
++from unittest.mock import patch
++
++from patchwork_automaton.neural.inference_processes import bridge_requests
++from patchwork_automaton.rl import standard_imitation
++from patchwork_automaton.rl.inference_transport import (
++    InferenceCleanupError, InferenceIsolation, recv_message, send_message,
++)
++from patchwork_automaton.rl.rustmage_processes import _RemoteInference
++from patchwork_automaton.rl.standard_ppo import play_ppo_game
++
++
++_PERSISTENT_FDS = ()
++
++
++class _Echo:
++    def __init__(self, role):
++        self.role, self.calls = role, 0
++
++    def predict(self, batch, *, version, identity, unbatched):
++        self.calls += 1
++        if batch.get('delay'):
++            time.sleep(batch['delay'])
++        return dict(role=self.role, calls=self.calls, batch=batch,
++                    version=version, identity=identity, unbatched=unbatched)
++
++
++def _server(server, inherited_clients, role):
++    for connection in inherited_clients:
++        connection.close()
++    bridge_requests(server, _Echo(role), threading.Event())
++
++
++def _echo_game(game, **options):
++    closed = []
++    for fd in _PERSISTENT_FDS:
++        try:
++            os.fstat(fd)
++        except OSError:
++            closed.append(fd)
++    result = dict(game, status='win', winner_seat=0, trajectories=[],
++                  child_threads=threading.active_count(), closed_persistent_fds=closed)
++    try:
++        for role in ('batcher', 'opponent_batcher'):
++            if options.get(role) is not None:
++                result[role] = options[role].predict(
++                    dict(game=game['index'], delay=options.get('inference_delay', 0)),
++                    version=options.get('version', 3), identity=(game['seed'], role), unbatched=True)
++    except Exception as error:
++        result.update(status='error', error=f'{type(error).__name__}: {error}')
++    return result
++
++
++def _interrupted_game(game, **options):
++    batcher = options[options.get('break_role', 'batcher')]
++    mode = options['break_mode']
++    if mode == 'request_body':
++        # Leave a request frame incomplete while its sender is still alive.
++        os.write(batcher.connection.fileno(), struct.pack('!i', 4096) + b'partial')
++    else:
++        request = ('inference-v1', batcher._request_id(), 3,
++                   (game['seed'], options.get('break_role', 'batcher')), True, {'game': game['index']})
++        send_message(batcher.connection, request)
++        fd = batcher.connection.fileno()
++        # Read only part of the response, exactly where the old persistent-pipe
++        # design could be killed and poison the next game's receive.
++        header = os.read(fd, 4)
++        if len(header) != 4:
++            raise AssertionError('Expected a complete response header')
++        if mode == 'response_body':
++            if not os.read(fd, 7):
++                raise AssertionError('Expected response body bytes')
++    Path(options['progress_path']).with_name('interruption-reached').write_text(mode)
++    time.sleep(30)
++
++
++def _partial_result(connection, game, options, trace_path, close_connections=()):
++    for inherited in close_connections:
++        inherited.close()
++    signal.signal(signal.SIGUSR1, signal.SIG_IGN)
++    os.write(connection.fileno(), struct.pack('!i', 1000000) + b'partial')
++    time.sleep(30)
++
++
++def _bad_result(connection, game, options, trace_path, close_connections=()):
++    for inherited in close_connections:
++        inherited.close()
++    os.write(connection.fileno(),struct.pack('!i',-2))
++    connection.close()
++
++
++class InferenceTimeoutIsolationTests(unittest.TestCase):
++    def setUp(self):
++        import sys
++        self.assertNotIn('tensorflow', sys.modules)
++        self.context = mp.get_context('fork')
++        self.clients, self.servers = [], []
++        self.temp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.temp.cleanup)
++        self.directory = Path(self.temp.name)
++        self.runtime = patch.dict(os.environ, {'PATCHWORK_STANDARD_PLAYBACK': 'python'})
++        self.runtime.start(); self.addCleanup(self.runtime.stop)
++        self.worker = patch.object(standard_imitation, '_game_worker_broken', False)
++        self.worker.start(); self.addCleanup(self.worker.stop)
++        self.addCleanup(self.close_servers)
++
++    def close_servers(self):
++        for client in self.clients:
++            client.connection.close()
++        for process in self.servers:
++            if process.is_alive():
++                process.terminate()
++            process.join(2)
++            if process.is_alive():
++                process.kill(); process.join(2)
++            process.close()
++
++    def client(self, role='learner', timeout=1.):
++        server, child = self.context.Pipe()
++        process = self.context.Process(target=_server,
++            args=(server, [c.connection for c in self.clients]+[child], role))
++        process.start(); server.close()
++        remote = _RemoteInference(child, timeout=timeout)
++        self.clients.append(remote); self.servers.append(process)
++        return remote
++
++    def game(self, index=1):
++        return dict(seed=100+index, index=index, decks=['first', 'second'], learner_seat=0)
++
++    def play(self, game, *, implementation=_echo_game, timeout=1., **options):
++        with patch.object(standard_imitation, 'play_standard_game', implementation):
++            return standard_imitation.timed_standard_game(game,
++                diagnostics=self.directory, game_timeout=timeout, **options)
++
++    def assert_no_proxy_threads(self):
++        self.assertFalse([t for t in threading.enumerate() if t.name=='game-inference-proxy'])
++
++    def test_killed_partial_response_cannot_poison_next_game_on_either_role(self):
++        learner, opponent = self.client(), self.client('opponent')
++        for index, (role, mode) in enumerate((('batcher','response_header'),
++                                             ('opponent_batcher','response_header'),
++                                             ('batcher','response_body'),
++                                             ('opponent_batcher','response_body')), start=1):
++            with self.subTest(role=role, mode=mode):
++                first = self.game(index*2)
++                row = self.play(first, implementation=_interrupted_game, timeout=.2,
++                    batcher=learner, opponent_batcher=opponent, break_role=role, break_mode=mode)
++                self.assertEqual((row['status'],row['reason']),('draw','wall_clock_timeout'))
++                self.assertEqual(row['timeout_seconds'],.2)
++                self.assertTrue((Path(row['diagnostics'])/'interruption-reached').exists())
++                self.assert_no_proxy_threads()
++                learner.reset(first['seed']); opponent.reset(first['seed'])
++                second = self.game(index*2+1)
++                success = self.play(second, batcher=learner, opponent_batcher=opponent)
++                self.assertEqual(success['status'],'win')
++                for key, expected_role in [('batcher','learner'),('opponent_batcher','opponent')]:
++                    self.assertEqual(success[key]['batch']['game'],second['index'])
++                    self.assertEqual(success[key]['identity'],(second['seed'],key))
++                    self.assertEqual(success[key]['role'],expected_role)
++                self.assertFalse(learner.broken or opponent.broken)
++                self.assert_no_proxy_threads()
++
++    def test_killed_partial_request_never_reaches_reusable_server(self):
++        learner = self.client()
++        game = self.game()
++        row = self.play(game, implementation=_interrupted_game, timeout=.15,
++                        batcher=learner, break_mode='request_body')
++        self.assertEqual(row['status'],'draw')
++        self.assertTrue((Path(row['diagnostics'])/'interruption-reached').exists())
++        learner.reset(game['seed'])
++        success = self.play(self.game(2), batcher=learner)
++        self.assertEqual(success['batcher']['calls'],1)
++        self.assertEqual(success['batcher']['batch']['game'],2)
++        self.assertFalse(learner.broken)
++        self.assert_no_proxy_threads()
++
++    def test_child_has_no_reusable_descriptors_or_prefork_proxy_threads(self):
++        global _PERSISTENT_FDS
++        learner, opponent = self.client(), self.client('opponent')
++        _PERSISTENT_FDS = (learner.connection.fileno(),opponent.connection.fileno())
++        try:
++            row = self.play(self.game(), batcher=learner, opponent_batcher=opponent)
++            self.assertEqual(row['child_threads'],1)
++            self.assertEqual(tuple(row['closed_persistent_fds']),_PERSISTENT_FDS)
++        finally:
++            _PERSISTENT_FDS = ()
++        self.assert_no_proxy_threads()
++
++    def test_partial_result_frame_does_not_extend_hard_game_deadline(self):
++        started = time.monotonic()
++        with patch.object(standard_imitation,'_isolated_game',_partial_result):
++            row = self.play(self.game(), timeout=.15)
++        self.assertLess(time.monotonic()-started,1.)
++        self.assertEqual((row['status'],row['timeout_seconds']),('draw',.15))
++        self.assert_no_proxy_threads()
++
++    def test_inference_timeout_poison_prevents_worker_reuse_and_retains_result(self):
++        learner = self.client(timeout=.04)
++        game = dict(self.game(),opponent_kind='scripted')
++        with patch.object(standard_imitation,'play_standard_game',_echo_game):
++            with self.assertRaises(InferenceCleanupError):
++                play_ppo_game(seed=game['seed'],index=game['index'],game=game,
++                    model=object(),batcher=learner,version=3,diagnostics=self.directory,
++                    completed_result_directory=self.directory/'handoffs',
++                    game_timeout=.5,inference_delay=.25)
++        self.assertTrue(learner.broken)
++        saved = json.loads((self.directory/'handoffs/game-1.json').read_text())
++        self.assertEqual(saved['row']['status'],'error')
++        self.assertIn('TimeoutError',saved['row']['error'])
++        self.assertTrue((self.directory/'game-000001/completed-result.json').exists())
++        with self.assertRaisesRegex(RuntimeError,'unusable'):
++            self.play(self.game(2),batcher=learner)
++        self.assert_no_proxy_threads()
++
++    def test_completed_success_survives_cleanup_failure_before_publication(self):
++        learner = self.client()
++        game = dict(self.game(),opponent_kind='scripted')
++        original_close = InferenceIsolation.close
++        def fail_after_drain(isolation, *args, **kwargs):
++            original_close(isolation,*args,**kwargs)
++            raise RuntimeError('injected cleanup failure')
++        with patch.object(standard_imitation,'play_standard_game',_echo_game), \
++                patch.object(InferenceIsolation,'close',fail_after_drain):
++            with self.assertRaisesRegex(InferenceCleanupError,'injected cleanup failure'):
++                play_ppo_game(seed=game['seed'],index=game['index'],game=game,
++                    model=object(),batcher=learner,version=3,diagnostics=self.directory,
++                    completed_result_directory=self.directory/'handoffs',game_timeout=1.)
++        saved = json.loads((self.directory/'handoffs/game-1.json').read_text())
++        self.assertEqual(saved['row']['status'],'win')
++        self.assertTrue(learner.broken)
++        self.assert_no_proxy_threads()
++
++    def test_repeated_games_close_disposable_file_descriptors(self):
++        learner = self.client()
++        initial = len(os.listdir('/proc/self/fd'))
++        for index in range(8):
++            row = self.play(self.game(index),batcher=learner)
++            self.assertEqual(row['status'],'win')
++            learner.reset(100+index)
++        self.assertEqual(len(os.listdir('/proc/self/fd')),initial)
++        self.assert_no_proxy_threads()
++
++    def test_cleanup_failure_keeps_primary_error_and_closes_both_roles(self):
++        learner, opponent = self.client(), self.client('opponent')
++        original = InferenceIsolation.close
++        def fail_after_drain(isolation, *args, **kwargs):
++            original(isolation,*args,**kwargs)
++            raise RuntimeError('injected cleanup failure')
++        with patch.object(standard_imitation,'_isolated_game',_bad_result), \
++                patch.object(InferenceIsolation,'close',fail_after_drain):
++            with self.assertRaisesRegex(ValueError,'negative') as raised:
++                self.play(self.game(),batcher=learner,opponent_batcher=opponent)
++        self.assertIn('cleanup also failed',str(raised.exception.__notes__))
++        self.assertTrue(learner.broken and opponent.broken)
++        self.assert_no_proxy_threads()
++
++    def test_failed_start_closes_all_disposable_pipes_before_any_request(self):
++        learner = self.client()
++        before = len(os.listdir('/proc/self/fd'))
++        with patch('multiprocessing.process.BaseProcess.start',side_effect=OSError('start failed')):
++            with self.assertRaisesRegex(OSError,'start failed'):
++                self.play(self.game(),batcher=learner)
++        self.assertEqual(len(os.listdir('/proc/self/fd')),before)
++        self.assertFalse(learner.broken)
++        self.assertEqual(self.play(self.game(2),batcher=learner)['status'],'win')
++        self.assert_no_proxy_threads()
++
++    def test_isolation_setup_error_survives_a_cleanup_exception(self):
++        learner = self.client()
++        before = len(os.listdir('/proc/self/fd'))
++        original_close = InferenceIsolation.close
++        def fail_after_close(isolation, *args, **kwargs):
++            original_close(isolation,*args,**kwargs)
++            raise OSError('injected setup close failure')
++        with patch.object(InferenceIsolation,'close',fail_after_close):
++            with self.assertRaisesRegex(TypeError,'worker-owned remote') as raised:
++                InferenceIsolation(self.context,dict(batcher=learner,opponent_batcher=object()))
++        self.assertIn('injected setup close failure',str(raised.exception.__notes__))
++        self.assertEqual(len(os.listdir('/proc/self/fd')),before)
++        self.assert_no_proxy_threads()
++
++    def test_failed_diagnostic_write_keeps_completed_row_for_handoff(self):
++        learner = self.client()
++        game = dict(self.game(),opponent_kind='scripted')
++        original_close = InferenceIsolation.close
++        original_write = Path.write_text
++        def fail_after_close(isolation, *args, **kwargs):
++            original_close(isolation,*args,**kwargs)
++            raise RuntimeError('original cleanup failure')
++        def diagnostic_write(path, *args, **kwargs):
++            if path.name=='completed-result.json':
++                raise OSError('diagnostic disk failure')
++            return original_write(path,*args,**kwargs)
++        with patch.object(standard_imitation,'play_standard_game',_echo_game), \
++                patch.object(InferenceIsolation,'close',fail_after_close), \
++                patch.object(Path,'write_text',diagnostic_write):
++            with self.assertRaisesRegex(InferenceCleanupError,'original cleanup failure') as raised:
++                play_ppo_game(seed=game['seed'],index=game['index'],game=game,
++                    model=object(),batcher=learner,version=3,diagnostics=self.directory,
++                    completed_result_directory=self.directory/'handoffs',game_timeout=1.)
++        self.assertIn('diagnostic disk failure',str(raised.exception.__notes__))
++        self.assertEqual(raised.exception.completed_row['status'],'win')
++        saved = json.loads((self.directory/'handoffs/game-1.json').read_text())
++        self.assertEqual(saved['row'],json.loads(json.dumps(raised.exception.completed_row)))
++        self.assertTrue(learner.broken)
++        self.assert_no_proxy_threads()
++
++    def test_primary_game_error_survives_both_failed_resets(self):
++        class BrokenReset:
++            broken=False
++            def __init__(self,role):self.role=role;self.calls=0
++            def reset(self,seed):
++                self.calls+=1
++                raise ValueError(self.role+' reset failed')
++        learner,opponent = BrokenReset('learner'),BrokenReset('opponent')
++        game=dict(self.game(),opponent_kind='frozen_neural',opponent_version=3,
++                  opponent_checkpoint_sha256='a'*64)
++        with patch.object(standard_imitation,'timed_standard_game',side_effect=RuntimeError('primary failure')):
++            with self.assertRaisesRegex(RuntimeError,'primary failure') as raised:
++                play_ppo_game(seed=game['seed'],index=game['index'],game=game,
++                    model=object(),batcher=learner,version=3,opponent_model=object(),
++                    opponent_batcher=opponent,opponent_version=3,opponent_sha256='a'*64)
++        self.assertEqual((learner.calls,opponent.calls),(1,1))
++        self.assertIn('learner reset failed',str(raised.exception.__notes__))
++        self.assertIn('opponent reset failed',str(raised.exception.__notes__))
++
++
++class BoundedFrameTests(unittest.TestCase):
++    def test_stdlib_compatible_small_and_large_frames(self):
++        # The payload exceeds a pipe buffer, requiring a concurrent reader.
++        context = mp.get_context('fork')
++        left,right = context.Pipe()
++        payload = {'data':b'x'*(1024*1024)}
++        process = context.Process(target=lambda: (right.send(payload),right.close()))
++        process.start();right.close()
++        try:
++            self.assertEqual(recv_message(left,timeout=2),payload)
++        finally:
++            left.close();process.join(2)
++            if process.is_alive():process.kill();process.join(2)
++            process.close()
++
++    def test_partial_frame_with_live_sender_has_absolute_timeout(self):
++        for body in (b'\x00\x00',struct.pack('!i',4096)+b'partial'):
++            with self.subTest(body=body):
++                left,right = mp.get_context('fork').Pipe()
++                try:
++                    os.write(right.fileno(),body)
++                    started=time.monotonic()
++                    with self.assertRaises(TimeoutError):recv_message(left,timeout=.05)
++                    self.assertLess(time.monotonic()-started,.3)
++                finally:left.close();right.close()
++
++    def test_backpressured_send_has_absolute_timeout(self):
++        left,right = mp.get_context('fork').Pipe()
++        try:
++            started=time.monotonic()
++            with self.assertRaises(TimeoutError):send_message(left,b'x'*(4*1024*1024),timeout=.05)
++            self.assertLess(time.monotonic()-started,.3)
++        finally:left.close();right.close()
++
++    def test_negative_frame_length_is_rejected_without_unpickling(self):
++        left,right = mp.get_context('fork').Pipe()
++        try:
++            os.write(right.fileno(),struct.pack('!i',-2))
++            with self.assertRaisesRegex(ValueError,'negative'):recv_message(left,timeout=.1)
++        finally:left.close();right.close()
++
++    def test_extended_eight_byte_length_frame(self):
++        left,right = mp.get_context('fork').Pipe()
++        try:
++            payload=pickle.dumps({'extended':'frame'})
++            os.write(right.fileno(),struct.pack('!iQ',-1,len(payload))+payload)
++            self.assertEqual(recv_message(left,timeout=.2),{'extended':'frame'})
++        finally:left.close();right.close()
++
++    def test_bounded_sender_remains_compatible_with_stdlib_receiver(self):
++        left,right = mp.get_context('fork').Pipe()
++        try:
++            send_message(left,{'ordinary':'frame'},timeout=.2)
++            self.assertEqual(right.recv(),{'ordinary':'frame'})
++        finally:left.close();right.close()
++
++
++if __name__=='__main__':
++    unittest.main()
+diff --git a/tests/test_evaluation_result_handoff.py b/tests/test_evaluation_result_handoff.py
+index 810c2c8..a6592df 100644
+--- a/tests/test_evaluation_result_handoff.py
++++ b/tests/test_evaluation_result_handoff.py
+@@ -13,18 +13,19 @@ class ResultHandoffTests(unittest.TestCase):
+     def test_completed_result_survives_reset_failure_and_blocks_replay(self):
+         game = dict(seed=41, index=7, learner_seat=0, opponent_kind='scripted')
+         row = dict(game, behavior_version=150, status='draw', draw=True, trajectories=[])
++        batcher = object()
+         with tempfile.TemporaryDirectory() as directory:
+             with patch('patchwork_automaton.rl.standard_imitation.timed_standard_game', return_value=row) as play, \
+                     patch('patchwork_automaton.rl.standard_ppo._reset_inference', side_effect=TimeoutError('Inference reset timed out')):
+                 with self.assertRaises(TimeoutError):
+-                    play_ppo_game(seed=41, index=7, game=game, model=None, batcher=None, version=150,
++                    play_ppo_game(seed=41, index=7, game=game, model=None, batcher=batcher, version=150,
+                                   completed_result_directory=directory)
+                 saved = json.loads((Path(directory) / 'game-7.json').read_text())
+                 self.assertEqual(saved['row'], row)
+                 payload = json.dumps(row, sort_keys=True, separators=(',', ':')).encode()
+                 self.assertEqual(saved['sha256'], hashlib.sha256(payload).hexdigest())
+                 with self.assertRaises(FileExistsError):
+-                    play_ppo_game(seed=41, index=7, game=game, model=None, batcher=None, version=150,
++                    play_ppo_game(seed=41, index=7, game=game, model=None, batcher=batcher, version=150,
+                                   completed_result_directory=directory)
+                 self.assertEqual(play.call_count, 1)
+ 
+diff --git a/tests/test_inference_rpc.py b/tests/test_inference_rpc.py
+new file mode 100644
+index 0000000..f123a68
+--- /dev/null
++++ b/tests/test_inference_rpc.py
+@@ -0,0 +1,197 @@
++"""Inference replies must belong to a complete, bounded request exchange."""
++import multiprocessing as mp
++from concurrent.futures import ThreadPoolExecutor
++import os
++import struct
++from threading import Event, Thread
++import time
++import unittest
++from unittest.mock import patch
++
++from patchwork_automaton.neural.inference_processes import bridge_requests
++from patchwork_automaton.rl.inference_transport import recv_message, send_message
++from patchwork_automaton.rl.rustmage_processes import _RemoteInference, InferenceProtocolError
++
++
++class EchoBatcher:
++    def __init__(self):
++        self.calls = []
++
++    def predict(self, batch, *, version, identity, unbatched):
++        self.calls.append((batch, version, identity, unbatched))
++        if batch == 'reject':
++            raise ValueError('rejected by model')
++        return dict(batch=batch, version=version, identity=identity)
++
++
++@unittest.skipUnless(os.name == 'posix', 'Deadline-bounded fork workers require POSIX')
++class InferenceRPCTests(unittest.TestCase):
++    def pair(self, *, timeout=2.):
++        server, client = mp.Pipe()
++        self.addCleanup(server.close)
++        self.addCleanup(client.close)
++        return server, _RemoteInference(client, timeout=timeout)
++
++    def serve(self, server, batcher):
++        stopping = Event()
++        thread = Thread(target=bridge_requests, args=(server, batcher, stopping), daemon=True)
++        thread.start()
++
++        def close():
++            stopping.set()
++            thread.join(3)
++            self.assertFalse(thread.is_alive(), 'Inference bridge did not exit')
++        self.addCleanup(close)
++        return thread
++
++    def test_predict_reset_and_next_predict_preserve_exact_routing(self):
++        server, client = self.pair()
++        batcher = EchoBatcher()
++        self.serve(server, batcher)
++        first = client.predict({'observation': [1, 2, 3]}, version=200,
++                               identity=(12345, 'P0'), unbatched=True)
++        self.assertEqual(first, dict(batch={'observation': [1, 2, 3]}, version=200,
++                                     identity=(12345, 'P0')))
++        client.reset(12345)
++        second = client.predict('next', version=150, identity=(12346, 'P1'))
++        self.assertEqual(second, dict(batch='next', version=150, identity=(12346, 'P1')))
++        self.assertEqual(client.requests, 2)
++        self.assertFalse(client.broken)
++        self.assertEqual(len(batcher.calls), 2)
++
++    def test_model_error_is_identified_and_does_not_desynchronize_next_request(self):
++        server, client = self.pair()
++        self.serve(server, EchoBatcher())
++        with self.assertRaisesRegex(RuntimeError, 'rejected by model'):
++            client.predict('reject', version=7, identity=(1, 0))
++        self.assertFalse(client.broken)
++        client.reset(1)
++        self.assertEqual(client.predict('ok', version=7, identity=(2, 0))['batch'], 'ok')
++
++    def test_concurrent_predictions_and_resets_are_serialized_without_cross_consumption(self):
++        server, client = self.pair()
++        batcher = EchoBatcher()
++        self.serve(server, batcher)
++
++        def exchange(index):
++            if index % 3 == 0:
++                client.reset(index)
++                return None
++            return client.predict(str(index), version=200, identity=(index, index % 2))
++        with ThreadPoolExecutor(max_workers=8) as pool:
++            replies = list(pool.map(exchange, range(24)))
++        for index, reply in enumerate(replies):
++            if index % 3:
++                self.assertEqual(reply, dict(batch=str(index), version=200,
++                                            identity=(index, index % 2)))
++            else:
++                self.assertIsNone(reply)
++        self.assertEqual(client.requests, 16)
++        self.assertEqual(len(batcher.calls), 16)
++        self.assertFalse(client.broken)
++
++    def test_invalidation_close_error_cannot_mask_transport_failure(self):
++        server, client = self.pair(timeout=.05)
++        with patch.object(client.connection, 'close', side_effect=OSError('damaged descriptor')):
++            with self.assertRaises(TimeoutError):
++                client.predict('input', version=1, identity=(1, 0))
++        self.assertTrue(client.broken)
++        self.assertIn('damaged descriptor', client.invalidation_error)
++
++    def test_wrong_or_unidentified_responses_poison_the_channel(self):
++        def wrong_sequence(r): return (r[0], (r[1][0], r[1][1] + 1), *r[2:4], True, {})
++        def wrong_session(r): return (r[0], ('foreign-session', r[1][1]), *r[2:4], True, {})
++        mutations = {
++            'sequence': wrong_sequence,
++            'session': wrong_session,
++            'version': lambda r: (*r[:2], r[2] + 1, r[3], True, {}),
++            'identity': lambda r: (*r[:3], ('different-game', 0), True, {}),
++            'tag': lambda r: ('unknown', *r[1:4], True, {}),
++            'unidentified': lambda r: (True, {}),
++            'non_boolean_status': lambda r: (*r[:4], 1, {}),
++        }
++        for label, mutate in mutations.items():
++            with self.subTest(label=label):
++                server, client = self.pair()
++                errors = []
++
++                def reply():
++                    try:
++                        request = recv_message(server, timeout=2.)
++                        send_message(server, mutate(request), timeout=2.)
++                    except BaseException as error:
++                        errors.append(error)
++                thread = Thread(target=reply, daemon=True)
++                thread.start()
++                try:
++                    with self.assertRaisesRegex(InferenceProtocolError, 'does not match'):
++                        client.predict('observation', version=9, identity=(22, 'P1'))
++                    self.assertTrue(client.broken)
++                    self.assertTrue(client.connection.closed)
++                    with self.assertRaisesRegex(InferenceProtocolError, 'unusable'):
++                        client.predict('next', version=9, identity=(23, 'P1'))
++                finally:
++                    thread.join(3)
++                self.assertFalse(thread.is_alive())
++                self.assertEqual(errors, [])
++
++    def test_wrong_reset_acknowledgement_poison_the_channel(self):
++        server, client = self.pair()
++
++        def reply():
++            request = recv_message(server, timeout=2.)
++            send_message(server, (*request[:2], request[2] + 1), timeout=2.)
++        thread = Thread(target=reply, daemon=True)
++        thread.start()
++        try:
++            with self.assertRaisesRegex(InferenceProtocolError, 'reset does not match'):
++                client.reset(44)
++            self.assertTrue(client.broken)
++        finally:
++            thread.join(3)
++        self.assertFalse(thread.is_alive())
++
++    def test_partial_response_from_live_sender_has_a_full_frame_deadline(self):
++        server, client = self.pair(timeout=.15)
++        release = Event()
++        errors = []
++
++        def reply():
++            try:
++                recv_message(server, timeout=2.)
++                os.write(server.fileno(), struct.pack('!i', 4096) + b'partial')
++                release.wait(2.)
++            except BaseException as error:
++                errors.append(error)
++        thread = Thread(target=reply, daemon=True)
++        thread.start()
++        started = time.monotonic()
++        try:
++            with self.assertRaises(TimeoutError):
++                client.predict('observation', version=3, identity=(100, 0))
++            self.assertLess(time.monotonic() - started, 1.)
++            self.assertTrue(client.broken)
++            self.assertTrue(client.connection.closed)
++        finally:
++            release.set()
++            thread.join(3)
++        self.assertFalse(thread.is_alive())
++        self.assertEqual(errors, [])
++
++    def test_duplicate_request_sequence_is_rejected_before_model_execution(self):
++        server, client = self.pair()
++        batcher = EchoBatcher()
++        thread = self.serve(server, batcher)
++        request = ('inference-v1', ('session', 1), 200, (42, 0), False, 'input')
++        send_message(client.connection, request, timeout=2.)
++        self.assertEqual(recv_message(client.connection, timeout=2.)[:4], request[:4])
++        send_message(client.connection, request, timeout=2.)
++        with self.assertRaises((EOFError, ConnectionResetError)):
++            recv_message(client.connection, timeout=2.)
++        thread.join(3)
++        self.assertFalse(thread.is_alive())
++        self.assertEqual(len(batcher.calls), 1)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/test_inference_timeout_isolation.py b/tests/test_inference_timeout_isolation.py
+new file mode 100644
+index 0000000..933add9
+--- /dev/null
++++ b/tests/test_inference_timeout_isolation.py
+@@ -0,0 +1,14 @@
++"""Run fork and pipe fault tests in the same TF-free environment as workers."""
++from pathlib import Path
++import subprocess
++import sys
++import unittest
++
++
++@unittest.skipUnless(sys.platform.startswith('linux'), 'Requires Linux fork and /proc/self/fd')
++class InferenceTimeoutIsolationTests(unittest.TestCase):
++    def test_isolated_fork_and_pipe_faults(self):
++        cases = Path(__file__).with_name('inference_timeout_cases.py')
++        result = subprocess.run([sys.executable, str(cases), '-v'], text=True,
++                                capture_output=True, timeout=45)
++        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+diff --git a/tests/test_selfplay_cleanup.py b/tests/test_selfplay_cleanup.py
+new file mode 100644
+index 0000000..6c51bd9
+--- /dev/null
++++ b/tests/test_selfplay_cleanup.py
+@@ -0,0 +1,51 @@
++"""A failed inference role must not prevent cleanup of the other role."""
++import asyncio
++from types import SimpleNamespace
++import unittest
++
++from patchwork_automaton.rl.standard_selfplay_processes import StandardSelfplayCollector
++
++
++class SelfplayCleanupTests(unittest.TestCase):
++    def collector(self, failures):
++        calls = []
++
++        def step(name):
++            calls.append(name)
++            if name in failures:
++                raise failures[name]
++
++        async def close_role(name):
++            step(name)
++
++        collector = StandardSelfplayCollector.__new__(StandardSelfplayCollector)
++        collector.closed = False
++        collector.pool = SimpleNamespace(shutdown=lambda **kwargs: step('pool'))
++        collector.replicas = [SimpleNamespace(close=lambda name=n: close_role(name))
++                              for n in ('learner', 'opponent')]
++        collector.connections = [[SimpleNamespace(close=lambda: step('server'))]]
++        collector.worker_connections = [[SimpleNamespace(close=lambda: step('worker'))]]
++        return collector, calls
++
++    def test_failed_first_role_still_closes_other_role_and_all_connections(self):
++        failure = RuntimeError('learner cleanup failed')
++        collector, calls = self.collector({'learner': failure})
++        with self.assertRaises(RuntimeError) as caught:
++            asyncio.run(collector.close())
++        self.assertIs(caught.exception, failure)
++        self.assertEqual(calls, ['pool', 'learner', 'opponent', 'server', 'worker'])
++        asyncio.run(collector.close())
++        self.assertEqual(len(calls), 5)
++
++    def test_multiple_cleanup_errors_are_retained_after_every_resource_is_attempted(self):
++        errors = {'pool': RuntimeError('pool'), 'learner': ValueError('learner'),
++                  'server': OSError('server')}
++        collector, calls = self.collector(errors)
++        with self.assertRaises(BaseExceptionGroup) as caught:
++            asyncio.run(collector.close())
++        self.assertEqual(caught.exception.exceptions, tuple(errors.values()))
++        self.assertEqual(calls, ['pool', 'learner', 'opponent', 'server', 'worker'])
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/test_standard_ppo.py b/tests/test_standard_ppo.py
+index 28a507a..0cde73c 100644
+--- a/tests/test_standard_ppo.py
++++ b/tests/test_standard_ppo.py
+@@ -96,17 +96,16 @@ class StandardPPOTests(unittest.TestCase):
+             validate_collection(rows,planned,200)
+ 
+     def test_frozen_opponent_game_resets_both_inference_pipes(self):
+-        class Connection:
+-            def __init__(self): self.sent=[]
+-            def send(self,value): self.sent.append(value)
+-            def poll(self,seconds): return True
+-            def recv(self): return self.sent[-1]
++        class Remote:
++            broken = False
++            def __init__(self): self.resets=[]
++            def reset(self,seed): self.resets.append(seed)
+         game=schedule(240)[0]
+         digest='a'*64
+         game.update(opponent_kind='frozen_neural',opponent_checkpoint_sha256=digest,
+             opponent_version=200)
+-        learner=SimpleNamespace(connection=Connection())
+-        opponent=SimpleNamespace(connection=Connection())
++        learner=Remote()
++        opponent=Remote()
+         with patch('patchwork_automaton.rl.standard_imitation.timed_standard_game',
+                    return_value={'status':'win'}) as run:
+             result=play_ppo_game(seed=game['seed'],index=game['index'],game=game,
+@@ -114,8 +113,8 @@ class StandardPPOTests(unittest.TestCase):
+                 opponent_model=object(),opponent_batcher=opponent,
+                 opponent_version=200,opponent_sha256=digest)
+         self.assertEqual(result['status'],'win')
+-        self.assertEqual(learner.connection.sent,[('reset',game['seed'])])
+-        self.assertEqual(opponent.connection.sent,[('reset',game['seed'])])
++        self.assertEqual(learner.resets,[game['seed']])
++        self.assertEqual(opponent.resets,[game['seed']])
+         self.assertEqual(run.call_args.kwargs['opponent_sha256'],digest)
+         with patch('patchwork_automaton.rl.standard_imitation.timed_standard_game',
+                    side_effect=RuntimeError('game failure')):
+@@ -124,8 +123,8 @@ class StandardPPOTests(unittest.TestCase):
+                     model=object(),batcher=learner,version=200,
+                     opponent_model=object(),opponent_batcher=opponent,
+                     opponent_version=200,opponent_sha256=digest)
+-        self.assertEqual(learner.connection.sent,[('reset',game['seed'])]*2)
+-        self.assertEqual(opponent.connection.sent,[('reset',game['seed'])]*2)
++        self.assertEqual(learner.resets,[game['seed']]*2)
++        self.assertEqual(opponent.resets,[game['seed']]*2)
+         with self.assertRaisesRegex(ValueError,'hash mismatch'):
+             play_ppo_game(seed=game['seed'],index=game['index'],game=game,
+                 model=object(),batcher=learner,version=200,
