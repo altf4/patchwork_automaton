@@ -193,7 +193,17 @@ impl Game {
             || !s.pending_triggers.is_empty()
             || !s.hits.is_empty()
             || !s.damage_choices.is_empty()
-            || s.outside_game.is_some()
+            // A configured collection is private even when it happens to be empty.
+            // Only games started without one can have a supported lazy record.
+            || s.search_outside_configured
+            || s.outside_game.as_ref().is_some_and(|o| {
+                o.choice.is_some()
+                    || o.pending_entry.is_some()
+                    || o.mode != OutsideGameMode::CasualCollection
+                    || o.pool_versions != [0; 2]
+                    || o.known.iter().any(|cards| !cards.is_empty())
+                    || o.pools.iter().any(|cards| !cards.is_empty())
+            })
             || s.player_control.is_some()
             || s.outside_play.is_some()
             || s.resolution_free_casts.is_some()
@@ -345,8 +355,21 @@ impl Game {
         }));
         let public = State {
             search_shuffles: [0; 2],
+            search_outside_configured: false,
             proposal_affordability: s.proposal_affordability.clone(),
-            outside_game: None,
+            // Declining leaves the choice sequence allocated. Preserve its
+            // identity for later effects without carrying over either pool.
+            outside_game: s.outside_game.as_ref().map(|o| {
+                Box::new(OutsideGameState {
+                    mode: OutsideGameMode::CasualCollection,
+                    pools: [Vec::new(), Vec::new()],
+                    choice: None,
+                    pending_entry: None,
+                    pool_versions: [0; 2],
+                    next_choice_id: o.next_choice_id,
+                    known: [Vec::new(), Vec::new()],
+                })
+            }),
             library_top: library,
             cast_rollback: None,
             last_attempt_outcome: attempts,
