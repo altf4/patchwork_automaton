@@ -29,23 +29,6 @@ orders. After a few moves in each simulation, it estimates its chances of
 winning from the resulting position. It sticks with the attack unless
 holding back has a clear advantage on average.
 
-## What the replays reveal
-
-After 100,000 games of self-play, the bot won 6,944 of 10,000 games against
-the version it started from. Both versions could look ahead. Each played
-both sides of every matchup and took turns going first.
-
-The stronger bot still passed up some good attacks. It called off 842 attacks
-when the opponent had no creatures. A
-[replay experiment](native/belief-search/src/attack_audit.rs) restored each
-attack one at a time, then let both players continue as usual. Attacking
-improved the bot’s score 90 times, hurt it 61 times, and made no difference
-the other 691 times.
-
-The experiments measure progress against earlier versions of the bot on
-familiar Standard decks. How well it plays against people remains an open
-question.
-
 ## The software behind the games
 
 The [Python library](src/patchwork_automaton/) gives scripted and learned
