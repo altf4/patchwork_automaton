@@ -7,6 +7,9 @@ use std::{env, path::Path};
 
 const HELP: &str = r#"belief-search
   defaults
+  rl CONTROL HUMAN_PACK LEARNER WORK_DIR WORKERS bench|pilot|start|resume|first
+  rl-charts WORK_DIR
+  rl-check CONTROL NEW_DIR
   run ASSETS CATALOG VALUES CONFIG NEW_PANEL
   compare CONTROL_PANEL OTHER_PANEL
   catalog-audit ASSETS CATALOG CONTROL_PANEL OTHER_PANEL NEW_OUTPUT
@@ -42,6 +45,10 @@ See native/belief-search/README.md for runtime pins and protocols."#;
 pub fn run() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.as_slice() {
+        #[cfg(feature = "fleet")]
+        [cmd, tail @ ..] if cmd.starts_with("fleet-") => crate::fleet::command(cmd, tail),
+        [cmd, work] if cmd == "rl-charts" => crate::rl_report::chart(Path::new(work)),
+        [cmd, tail @ ..] if cmd == "rl" || cmd == "rl-check" => crate::rl::command(cmd, tail),
         [cmd, a, c, n, mode]
             if cmd == "profile" && matches!(mode.as_str(), "typed" | "reference") =>
         {

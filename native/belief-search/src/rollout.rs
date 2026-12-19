@@ -112,6 +112,10 @@ impl Decisions for Flat {
 
 #[derive(Clone)]
 pub struct Line {
+    #[cfg(feature = "attack-audit")]
+    pub(crate) audit: Option<Box<crate::attack_audit::Watch>>,
+    #[cfg(feature = "attack-audit")]
+    pub(crate) until: Option<(u32, Step)>,
     pub game: Game,
     pub pilot: Pilot,
     pub hero: Player,
@@ -139,6 +143,10 @@ impl Line {
         pilot.reseed(rollout_seed);
         pilot.start_line(&mut game, view, action)?;
         Ok(Self {
+            #[cfg(feature = "attack-audit")]
+            audit: None,
+            #[cfg(feature = "attack-audit")]
+            until: None,
             game,
             pilot,
             hero: view.viewer,
@@ -154,6 +162,13 @@ impl Line {
         })
     }
     fn enough(&self, v: &Observation, b: &Budget) -> bool {
+        #[cfg(feature = "attack-audit")]
+        if let Some((turn, step)) = self.until {
+            return (v.turn, v.step as u8) >= (turn, step as u8)
+                && leaf::boundary(v)
+                && v.stack.is_empty()
+                && v.actor == Some(v.active);
+        }
         let count = if matches!(b.horizon, Horizon::Raw | Horizon::FirstReply) {
             self.decisions
         } else {
@@ -217,6 +232,10 @@ impl Line {
                 j = control.act(v, m)?;
             }
         }
+        #[cfg(feature = "attack-audit")]
+        if let Some(watch) = &mut self.audit {
+            j = watch.reply(v, m, j);
+        }
         let x = m.actions.get(j).ok_or("bad_continuation")?;
         self.pilot.submit(&mut self.game, v, m, x)
     }
@@ -236,6 +255,10 @@ impl Line {
             }
             let actor = self.game.actor().ok_or("missing_actor")?;
             let v = self.game.observe(actor);
+            #[cfg(feature = "attack-audit")]
+            if let Some(watch) = &mut self.audit {
+                watch.observe(&v);
+            }
             if v.turn > crate::play::MAX_TURN {
                 return Err("rollout_turn_limit".into());
             }
@@ -273,7 +296,13 @@ impl Line {
                 .pilot
                 .prepare(&mut self.game, &v, &core.policy, scratch, false, remaining)?
             {
-                Event::Paid(_) => continue,
+                Event::Paid(_) => {
+                    #[cfg(feature = "attack-audit")]
+                    if let Some(watch) = &mut self.audit {
+                        watch.paid(&v, &self.pilot);
+                    }
+                    continue;
+                }
                 Event::Choice(m) if m.needs_scores() => return Ok(Stop::Request(v, m)),
                 Event::Choice(m) => self.dispatch(control, &v, &m)?,
             }

@@ -1,0 +1,12 @@
+[workspace]
+
+[package]
+name = "search-fleet"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+libc = "0.2"
+serde_json = { version = "1", features = ["arbitrary_precision"] }

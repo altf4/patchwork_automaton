@@ -9,6 +9,7 @@ use crate::{
     payment::{self, Payment, Span},
     policy::Policy,
     rng::Rng,
+    trace_rl::Pending,
 };
 use rustmage::{Action, Game, Observation, Player};
 use serde::{Deserialize, Serialize};
@@ -153,13 +154,50 @@ impl Pilot {
         greedy: bool,
         remaining: u32,
     ) -> Result<Event> {
+        self.next_recorded(g, v, policy, scratch, greedy, remaining, None)
+    }
+
+    // Only Table::step_training supplies storage. The pilot can be cloned
+    // for simulations without sharing or copying a live training trace.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn next_recorded(
+        &mut self,
+        g: &mut Game,
+        v: &Observation,
+        policy: &Policy,
+        scratch: &mut Scratch,
+        greedy: bool,
+        remaining: u32,
+        mut pending: Option<&mut Pending>,
+    ) -> Result<Event> {
+        if greedy && pending.is_some() {
+            return Err("greedy_training_policy".into());
+        }
         let remaining = remaining.min(LIMIT.saturating_sub(self.stats.steps));
-        let mut event = self.prepare(g, v, policy, scratch, greedy, remaining)?;
+        let mut event = self.prepare_recorded(
+            g,
+            v,
+            policy,
+            scratch,
+            greedy,
+            remaining,
+            pending.as_deref_mut(),
+        )?;
         if let Event::Choice(m) = &mut event
             && m.needs_scores()
         {
-            let scores = policy.logits(v, &m.actions, scratch)?;
-            self.select(m, &scores, greedy)?;
+            if let Some(pending) = pending {
+                let record = policy.record(v, &[], &m.actions)?;
+                let scores = policy.actor.forward(&record, scratch);
+                if scores.iter().any(|s| !s.is_finite()) {
+                    return Err("invalid policy scores".into());
+                }
+                self.select(m, &scores, greedy)?;
+                pending.factor(&record, m.base, &m.prior, None)?;
+            } else {
+                let scores = policy.logits(v, &m.actions, scratch)?;
+                self.select(m, &scores, greedy)?;
+            }
         }
         Ok(event)
     }
@@ -181,6 +219,20 @@ impl Pilot {
         scratch: &mut Scratch,
         greedy: bool,
         remaining: u32,
+    ) -> Result<Event> {
+        self.prepare_recorded(g, v, policy, scratch, greedy, remaining, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_recorded(
+        &mut self,
+        g: &mut Game,
+        v: &Observation,
+        policy: &Policy,
+        scratch: &mut Scratch,
+        greedy: bool,
+        remaining: u32,
+        pending: Option<&mut Pending>,
     ) -> Result<Event> {
         if g.revision() != v.revision || v.actor != Some(v.viewer) || g.actor() != v.actor {
             return Err("stale_decision".into());
@@ -229,6 +281,7 @@ impl Pilot {
             rng: &mut p.rng,
             scratch,
             greedy,
+            pending,
         };
         let factored = domains::expand(v, spell, &mut actions, &mut draw)?;
         if actions.is_empty() {
@@ -292,6 +345,17 @@ impl Pilot {
         m: &Menu,
         choice: &Action,
     ) -> Result<()> {
+        self.submit_recorded(g, v, m, choice, None)
+    }
+
+    pub(crate) fn submit_recorded(
+        &mut self,
+        g: &mut Game,
+        v: &Observation,
+        m: &Menu,
+        choice: &Action,
+        pending: Option<&mut Pending>,
+    ) -> Result<()> {
         if m.actor != v.viewer
             || g.actor() != Some(m.actor)
             || m.revision != v.revision
@@ -305,6 +369,11 @@ impl Pilot {
         let j = m.find(choice)?;
         let p = &mut self.seats[m.actor.index()];
         let a = p.combat.resolve(v, m.actions[j].clone());
+        if let Some(pending) = pending
+            && a != *choice
+        {
+            pending.guard_dispatch = Some(a.clone());
+        }
         if p.payment.owns(v) && payment::funding(v, &a) {
             return Err("manual_spell_payment".into());
         }

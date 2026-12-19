@@ -89,11 +89,13 @@ impl GameRow {
 pub(crate) enum Opponent {
     Sampled(Box<Policy>),
     Control(Box<crate::Control>),
+    Child(Arc<Loaded>, Box<Settings>),
 }
 
 pub(crate) fn opposing_seat<'a>(opponent: Option<&'a Opponent>, assets: &'a Loaded) -> Seat<'a> {
     match opponent {
         Some(Opponent::Control(c)) => c.seat(),
+        Some(Opponent::Child(loaded, cfg)) => Seat::configured(loaded, cfg),
         Some(Opponent::Sampled(p)) => Seat::sampled(p),
         None => Seat::sampled(&assets.core.policy),
     }
@@ -295,7 +297,35 @@ pub fn run(dir: &Path, catalog: &Path, models: &Path, config: &Path, out: &Path)
     let mut searched = 0;
     let mut changed = 0;
     crate::memory::trim();
-    crate::pool::run(
+    let imported = None;
+    #[cfg(feature = "fleet")]
+    let imported = if crate::fleet::enabled() {
+        if cfg.audit_graphs
+            || cfg.reference_encoder
+            || models != dir.parent().ok_or("asset root")?.join("outcome-v1")
+        {
+            return Err("unsupported remote panel assets or graph override".into());
+        }
+        let (kind, right) = match (&cfg.control_opponent, &cfg.opponent) {
+            (Some(root), None) => ("control", Some(root.as_path())),
+            (None, Some(a)) if a.ends_with("assets") => ("actor-only", a.parent()),
+            _ => return Err("fleet panels require a pinned opponent".into()),
+        };
+        Some(crate::fleet::panel(
+            kind,
+            dir.parent().unwrap(),
+            right,
+            catalog,
+            &cfg.player,
+            &schedule,
+            out,
+            cfg.seconds,
+        )?)
+    } else {
+        imported
+    };
+    crate::pool::run_or_import(
+        imported,
         schedule.len(),
         cfg.workers,
         cfg.seconds,

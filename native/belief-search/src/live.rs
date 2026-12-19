@@ -9,6 +9,7 @@ use crate::{
     play::{Event, LIMIT, Pilot},
     player::{LiveDecision, Mode, PlayerSearch, Settings, Stats},
     policy::Policy,
+    trace_rl::Trace,
 };
 use rustmage::{Action, Card, Config, Game, Outcome, Player};
 use std::{
@@ -176,6 +177,30 @@ impl<'a> Table<'a> {
         revision: u64,
         cancel: Option<&AtomicBool>,
     ) -> Result<Transition> {
+        self.step_inner(expected, revision, cancel, None)
+    }
+
+    /// Only for the training host's offline outcome labels.
+    pub(crate) fn training_game(&self) -> &Game {
+        &self.game
+    }
+
+    pub(crate) fn step_training(
+        &mut self,
+        expected: Player,
+        revision: u64,
+        trace: &mut Trace,
+    ) -> Result<Transition> {
+        self.step_inner(expected, revision, None, Some(trace))
+    }
+
+    fn step_inner(
+        &mut self,
+        expected: Player,
+        revision: u64,
+        cancel: Option<&AtomicBool>,
+        mut trace: Option<&mut Trace>,
+    ) -> Result<Transition> {
         if self.game.actor() != Some(expected) || self.game.revision() != revision {
             return Err("stale_decision".into());
         }
@@ -193,13 +218,14 @@ impl<'a> Table<'a> {
         }
         let i = expected.index();
         let greedy = self.agents[i].as_ref().is_some_and(|a| a.greedy);
-        match self.pilot.next(
+        match self.pilot.next_recorded(
             &mut self.game,
             &real,
             self.policies[i],
             &mut self.scratch,
             greedy,
             LIMIT,
+            trace.as_deref_mut().map(Trace::begin),
         )? {
             Event::Paid(span) => {
                 for a in self.agents.iter_mut().flatten().filter(|a| a.mode.plans()) {
@@ -211,6 +237,18 @@ impl<'a> Table<'a> {
                 })
             }
             Event::Choice(mut menu) => {
+                if let Some(t) = &mut trace {
+                    let a = self.agents[i].as_ref().ok_or("missing_training_player")?;
+                    let opponent = self.agents[1 - i]
+                        .as_ref()
+                        .ok_or("missing_training_opponent")?;
+                    t.belief.record(
+                        &self.game,
+                        &a.player.track,
+                        &a.assets.belief.bank,
+                        &opponent.own,
+                    )?;
+                }
                 let mut j = menu.base;
                 if let Some(a) = &mut self.agents[i] {
                     j = a.player.choose(
@@ -231,9 +269,18 @@ impl<'a> Table<'a> {
                     }
                 }
                 let x = menu.actions.get(j).ok_or("bad_dispatch")?;
-                self.pilot.submit(&mut self.game, &real, &menu, x)?;
+                self.pilot.submit_recorded(
+                    &mut self.game,
+                    &real,
+                    &menu,
+                    x,
+                    trace.as_deref_mut().map(|t| &mut t.pending),
+                )?;
                 if let Some(a) = &mut self.agents[i] {
                     a.player.record_choice(&real, &menu, j);
+                    if let Some(t) = trace {
+                        t.commit(&menu, j, a.player.stats.attempts.last())?;
+                    }
                 }
                 Ok(Transition::Played(menu.actions.swap_remove(j)))
             }

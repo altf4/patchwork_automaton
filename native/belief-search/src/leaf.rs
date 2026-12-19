@@ -107,6 +107,35 @@ impl Projection {
         if rows.len() != bank.len() || p.actor.identity.len() != ids.len() + 1 {
             return Err("leaf table shape".into());
         }
+        // Children train the actor's lookup table independently. The value
+        // model must continue seeing the embeddings it was fitted with.
+        let frozen = dir.join("leaf-identity.f32");
+        let manifest: serde_json::Value = json(dir.join("manifest.json"))?;
+        let rows_id;
+        let identity = if manifest.get("rl").is_some() {
+            if crate::assets::digest(&frozen)?
+                != "5f56ce3eb580486a2705c5bfe1174ea15fc7a7898833a40d4412d8a71dff852c"
+            {
+                return Err("wrong Control evaluator embedding table".into());
+            }
+            let bytes = std::fs::read(&frozen).map_err(crate::io)?;
+            if bytes.len() != p.actor.identity.len() * 64 {
+                return Err("invalid leaf embeddings".into());
+            }
+            rows_id = bytes
+                .as_chunks::<64>()
+                .0
+                .iter()
+                .map(|row| {
+                    std::array::from_fn(|j| {
+                        f32::from_le_bytes(row[j * 4..j * 4 + 4].try_into().unwrap())
+                    })
+                })
+                .collect::<Vec<[f32; 16]>>();
+            &rows_id
+        } else {
+            &p.actor.identity
+        };
         let mut table = vec![[0.; GROUP]; Card::catalogue().len()];
         for c in Card::catalogue() {
             let o = &mut table[c.index()];
@@ -120,7 +149,7 @@ impl Projection {
                 }
             }
             if let Some(id) = ids.get(canon) {
-                o[TRAITS.len()..].copy_from_slice(&p.actor.identity[*id]);
+                o[TRAITS.len()..].copy_from_slice(&identity[*id]);
             }
         }
         Ok(Self { table })

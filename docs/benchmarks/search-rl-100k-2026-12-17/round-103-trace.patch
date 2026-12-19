@@ -1,0 +1,222 @@
+--- a/Cargo.toml.in
++++ b/Cargo.toml.in
+@@ -3,7 +3,7 @@
+ resolver = "3"
+
+ [package]
+-name = "belief-search"
++name = "belief-start-trace"
+ version = "0.1.0"
+ edition = "2024"
+ publish = false
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3,7 +3,7 @@
+ version = 4
+
+ [[package]]
+-name = "belief-search"
++name = "belief-start-trace"
+ version = "0.1.0"
+ dependencies = [
+  "rustmage",
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -81,3 +81,5 @@
+ fn io(e: std::io::Error) -> String {
+     e.to_string()
+ }
++
++pub mod diag;
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,7 +1,7 @@
+ use std::process::ExitCode;
+
+ fn main() -> ExitCode {
+-    match belief_search::run() {
++    match belief_start_trace::diag::run() {
+         Ok(()) => ExitCode::SUCCESS,
+         Err(e) => {
+             eprintln!("belief-search: {e}");
+--- a/src/live.rs
++++ b/src/live.rs
+@@ -205,6 +205,7 @@
+             return Err("stale_decision".into());
+         }
+         let real = self.game.observe(expected);
++        crate::diag::observe(&real, true);
+         for a in self.agents.iter_mut().flatten().filter(|a| a.mode.plans()) {
+             let track = &mut a.player.track;
+             let other;
+@@ -251,6 +252,7 @@
+                 }
+                 let mut j = menu.base;
+                 if let Some(a) = &mut self.agents[i] {
++                    crate::diag::phase("choose", menu.actions.len());
+                     j = a.player.choose(
+                         LiveDecision {
+                             game: &self.game,
+@@ -269,6 +271,7 @@
+                     }
+                 }
+                 let x = menu.actions.get(j).ok_or("bad_dispatch")?;
++                crate::diag::phase("submit", menu.actions.len());
+                 self.pilot.submit_recorded(
+                     &mut self.game,
+                     &real,
+@@ -277,6 +280,7 @@
+                     trace.as_deref_mut().map(|t| &mut t.pending),
+                 )?;
+                 if let Some(a) = &mut self.agents[i] {
++                    crate::diag::phase("done", menu.actions.len());
+                     a.player.record_choice(&real, &menu, j);
+                     if let Some(t) = trace {
+                         t.commit(&menu, j, a.player.stats.attempts.last())?;
+--- a/src/rollout.rs
++++ b/src/rollout.rs
+@@ -255,6 +255,7 @@
+             }
+             let actor = self.game.actor().ok_or("missing_actor")?;
+             let v = self.game.observe(actor);
++            crate::diag::observe(&v, false);
+             #[cfg(feature = "attack-audit")]
+             if let Some(watch) = &mut self.audit {
+                 watch.observe(&v);
+--- /dev/null
++++ b/src/diag.rs
+@@ -0,0 +1,134 @@
++//! Offline one-game diagnostic. Never part of the publisher or worker.
++use crate::{
++    Result, Settings,
++    assets::digest,
++    fleet_wire as wire, io,
++    net::json as read,
++    rl,
++    schedule::{Catalog, Deal},
++};
++use serde_json::{Value, json};
++use std::{
++    path::Path,
++    sync::{
++        OnceLock,
++        atomic::{AtomicU64, Ordering::Relaxed},
++    },
++    time::Instant,
++};
++static CLOCK: OnceLock<Instant> = OnceLock::new();
++static REAL: AtomicU64 = AtomicU64::new(0);
++static BRANCHES: AtomicU64 = AtomicU64::new(0);
++static BIGGEST: AtomicU64 = AtomicU64::new(0);
++static DEEPEST: AtomicU64 = AtomicU64::new(0);
++static PRINTED: AtomicU64 = AtomicU64::new(0);
++fn ms() -> u64 {
++    CLOCK.get_or_init(Instant::now).elapsed().as_millis() as u64
++}
++pub fn phase(name: &str, n: usize) {
++    eprintln!(
++        "phase {} {} {} {} {}",
++        ms(),
++        REAL.load(Relaxed),
++        name,
++        n,
++        BRANCHES.load(Relaxed)
++    );
++}
++pub fn observe(v: &rustmage::Observation, live: bool) {
++    let now = ms();
++    if live {
++        REAL.store(v.revision, Relaxed);
++    } else {
++        BRANCHES.fetch_add(1, Relaxed);
++    }
++    let mut n = 0;
++    let mut tr = 0;
++    let mut h = 0;
++    let mut d = 0;
++    let mut r = 0;
++    for o in v
++        .objects
++        .iter()
++        .filter(|o| o.zone == rustmage::Zone::Battlefield && !o.phased_out)
++    {
++        n += 1;
++        match o.name {
++            "Troubling Tribbles" => tr += 1,
++            "Hinterland Sanctifier" => h += 1,
++            "Doubling Season" => d += 1,
++            "Roaming Throne" => r += 1,
++            _ => (),
++        }
++    }
++    let k = v.stack.len() as u64;
++    if !live {
++        let a = BIGGEST.fetch_max(n, Relaxed);
++        let b = DEEPEST.fetch_max(k, Relaxed);
++        if n <= a && k <= b && now < PRINTED.load(Relaxed) + 500 {
++            return;
++        }
++        PRINTED.store(now, Relaxed);
++    }
++    eprintln!(
++        "{} {} {} {} {} {:?} {} {:?} {} {} {} {} {} {} {} {} {}",
++        if live { "live" } else { "hypo" },
++        now,
++        REAL.load(Relaxed),
++        v.revision,
++        v.turn,
++        v.step,
++        v.decision,
++        v.viewer,
++        v.players[0].life,
++        v.players[1].life,
++        n,
++        tr,
++        h,
++        d,
++        r,
++        k,
++        BRANCHES.load(Relaxed)
++    );
++}
++pub fn run() -> Result<()> {
++    let index: usize = std::env::args()
++        .nth(1)
++        .ok_or("missing index")?
++        .parse()
++        .map_err(|_| "bad index")?;
++    let source: Value = read("source.json")?;
++    let job = &source["job"];
++    if job["kind"] != "train"
++        || job["version"] != 1
++        || source["id"] != wire::hex(&wire::sha(&serde_json::to_vec(job).unwrap()))
++    {
++        return Err("unverified frozen job".into());
++    }
++    for (name, hash) in job["files"].as_object().ok_or("no files")? {
++        if hash != &json!(digest(Path::new(name))?) {
++            return Err(format!("input mismatch {name}"));
++        }
++    }
++    let plan: Vec<Deal> =
++        serde_json::from_value(job["schedule"].clone()).map_err(|e| e.to_string())?;
++    let cfg: Settings =
++        serde_json::from_value(job["settings"].clone()).map_err(|e| e.to_string())?;
++    cfg.validate()?;
++    if cfg.search.scoring_threads != 1
++        || cfg.search.time_ms != 0
++        || plan.get(index).is_none_or(|s| s.index != index)
++    {
++        return Err("invalid reference game".into());
++    }
++    let sets = Catalog::read(Path::new("catalog.json"))?;
++    let a = rl::load(Path::new("left"))?;
++    let out = Path::new("samples").join(index.to_string());
++    std::fs::create_dir_all(&out).map_err(io)?;
++    eprintln!(
++        "kind ms root rev turn step decision viewer life0 life1 board tribbles sanctifier season throne stack fork_views"
++    );
++    let r = rl::game(&a, &sets, &cfg, &plan[index], &out.join("trial"), false)?;
++    println!("{r}");
++    Ok(())
++}

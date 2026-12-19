@@ -11,75 +11,9 @@ use crate::{
     sample::{Belief, Evidence},
 };
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    fs::{self, File},
-    io::{Read, Seek, SeekFrom},
-    path::Path,
-    time::Instant,
-};
+use std::{collections::BTreeMap, fs, path::Path, time::Instant};
 
-/// Only the small fixed NumPy v1 integer matrices in the pack are accepted.
-pub(crate) struct Matrix<const WIDTH: usize> {
-    file: File,
-    offset: u64,
-    rows: usize,
-    dtype: usize,
-}
-impl<const WIDTH: usize> Matrix<WIDTH> {
-    pub(crate) fn open(root: &Path, name: &str, dtype: usize) -> Result<Self> {
-        let mut file = File::open(root.join(format!("{name}.npy"))).map_err(io)?;
-        let mut head = [0u8; 10];
-        file.read_exact(&mut head).map_err(io)?;
-        if &head[..8] != b"\x93NUMPY\x01\x00" {
-            return Err("npy version".into());
-        }
-        let mut info = vec![0; u16::from_le_bytes([head[8], head[9]]) as usize];
-        file.read_exact(&mut info).map_err(io)?;
-        let header = std::str::from_utf8(&info).map_err(|_| "npy header")?;
-        let offset = 10 + info.len() as u64;
-        let size = file.metadata().map_err(io)?.len() - offset;
-        let rows = size as usize / (dtype * WIDTH);
-        if size as usize != rows * dtype * WIDTH
-            || !header.contains(&format!("'descr': '<i{dtype}'"))
-            || !header.contains("'fortran_order': False")
-            || !header.contains(&format!("'shape': ({rows}, {WIDTH})"))
-        {
-            return Err(format!("unexpected matrix {name}"));
-        }
-        Ok(Self {
-            file,
-            offset,
-            rows,
-            dtype,
-        })
-    }
-    fn read(&mut self, at: usize, n: usize) -> Result<Vec<[i32; WIDTH]>> {
-        if at > self.rows || n > self.rows - at {
-            return Err("packed offset".into());
-        }
-        let stride = WIDTH * self.dtype;
-        let mut b = vec![0; stride * n];
-        self.file
-            .seek(SeekFrom::Start(self.offset + (stride * at) as u64))
-            .map_err(io)?;
-        self.file.read_exact(&mut b).map_err(io)?;
-        Ok(b.chunks_exact(stride)
-            .map(|x| {
-                std::array::from_fn(|i| {
-                    if self.dtype == 2 {
-                        i16::from_le_bytes(x[i * 2..i * 2 + 2].try_into().unwrap()) as i32
-                    } else {
-                        i32::from_le_bytes(x[i * 4..i * 4 + 4].try_into().unwrap())
-                    }
-                })
-            })
-            .collect())
-    }
-    pub(crate) fn all(mut self) -> Result<Vec<[i32; WIDTH]>> {
-        self.read(0, self.rows)
-    }
-}
+pub(crate) use crate::belief_rl::data::Matrix;
 struct Prefix {
     index: usize,
     ev: Vec<Event>,
@@ -185,14 +119,14 @@ const DRAWS: usize = 64;
 /// includes absent cards and is normalized by the true number of cards.
 /// Subtract finite Monte Carlo variance from the squared-probability term.
 #[derive(Default)]
-struct Score {
+pub(crate) struct Score {
     observed: BTreeMap<(Id, usize), usize>,
     n: usize,
     shared: usize,
     size: usize,
 }
 impl Score {
-    fn new(truth: &[Id]) -> Self {
+    pub(crate) fn new(truth: &[Id]) -> Self {
         let mut observed = BTreeMap::new();
         let mut count = [0usize; VOCAB];
         for &c in truth {
@@ -206,7 +140,7 @@ impl Score {
             size: truth.len(),
         }
     }
-    fn add(&mut self, cards: &[(Id, u16)], truth: &[Id]) {
+    pub(crate) fn add(&mut self, cards: &[(Id, u16)], truth: &[Id]) {
         self.n += 1;
         for &(id, count) in cards {
             let actual = truth.iter().filter(|&&k| k == id).count();
@@ -216,7 +150,7 @@ impl Score {
             }
         }
     }
-    fn finish(self, truth: &[Id]) -> [f64; 2] {
+    pub(crate) fn finish(self, truth: &[Id]) -> [f64; 2] {
         let n = self.n as f64;
         let mut brier = 0.;
         for ((c, k), p) in self.observed {
@@ -256,7 +190,7 @@ fn scores(b: &Belief, x: &Prefix, uniform: bool) -> Result<[f64; 4]> {
 }
 
 type Holding = [[f64; 4]; 3];
-fn report(rows: &[Holding]) -> Value {
+pub(crate) fn report(rows: &[Holding]) -> Value {
     let n = rows.len().max(1) as f64;
     let average = |j: usize| {
         std::array::from_fn::<_, 4, _>(|i| rows.iter().map(|r| r[j][i]).sum::<f64>() / n)
