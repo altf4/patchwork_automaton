@@ -281,7 +281,10 @@ pub fn games(dir: &Path, fixtures: &Path, catalog: &Path, plan: &Path) -> Result
 /// Replace all unrevealed opposing cards. A seed from the planner determines
 /// every unknown incarnation, including draws made *after* a branch diverges.
 pub fn engine() -> Result<()> {
-    use rustmage::{Action::*, Card, Config, DeckRules, Game, Observation, Player, Step, Zone};
+    use rustmage::{
+        Action::*, Card, Config, DeckRules, Game, Observation, OutsideGameConfig, OutsideGameMode,
+        Player, Step, Zone,
+    };
     use rustmage_core::engine::{Completion, SeatCompletion};
     let card = |name: &str| Card::from_name(name).unwrap();
     let plains = card("Plains");
@@ -291,15 +294,29 @@ pub fn engine() -> Result<()> {
     let mountain = card("Mountain");
     let mut tests = 0;
     for viewer in [Player::P0, Player::P1] {
-        let create = |hidden: Card| -> Result<Game> {
+        let create = |hidden: Card, outside: Option<Vec<Card>>| -> Result<Game> {
             let mut decks = [vec![hidden; 60], vec![hidden; 60]];
             decks[viewer.index()] = vec![plains; 60];
-            let mut g = Game::new_with_proposal_affordability(Config {
+            let config = Config {
                 decks,
                 seed: 427,
                 starting_player: viewer,
                 deck_rules: DeckRules::Constructed,
-            })
+            };
+            let mut g = match outside {
+                None => Game::new_with_proposal_affordability(config),
+                Some(pool) => {
+                    let mut pools = [vec![], vec![]];
+                    pools[viewer.other().index()] = pool;
+                    Game::new_with_outside(
+                        config,
+                        OutsideGameConfig {
+                            mode: OutsideGameMode::CasualCollection,
+                            pools,
+                        },
+                    )
+                }
+            }
             .map_err(|e| format!("setup {e:?}"))?;
             for _ in 0..32 {
                 let a = g.actor().ok_or("unexpected terminal")?;
@@ -320,8 +337,19 @@ pub fn engine() -> Result<()> {
             }
             Err("no opening".into())
         };
-        let real = create(island)?;
-        let twin = create(mountain)?;
+        // A private collection's emptiness must not affect search eligibility.
+        let empty = create(island, Some(vec![]))?;
+        let private = create(island, Some(vec![forest]))?;
+        if json!(empty.observe(viewer)) != json!(private.observe(viewer))
+            || [empty, private].iter().any(|g| {
+                g.search_position(viewer, g.revision()).err().as_deref()
+                    != Some("unsupported pending rule state")
+            })
+        {
+            return Err("outside registration leaked or admitted".into());
+        }
+        let real = create(island, None)?;
+        let twin = create(mountain, None)?;
         let before = real.observe(viewer);
         let stable = json!(&before);
         if json!(twin.observe(viewer)) != stable {
