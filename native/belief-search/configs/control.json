@@ -35,7 +35,7 @@
     "trace": 0
   },
   "reference_encoder": false,
-  "schedule_seed": 112603009477682,
+  "schedule_seed": 8787117167729629017,
   "seconds": 480,
-  "workers": 24
+  "workers": 48
 }

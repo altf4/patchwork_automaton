@@ -13,11 +13,18 @@ from pathlib import Path
 DEALS = 625
 SEED = 202612180625
 SCHEDULE_SHA256 = "8857c43db3e80f5ba327be06c48ebef637bdbdde5817183ef76938ce8b1137b4"
-RELEASE = "belief-search-150k-2026-12-17"
-EVALUATION = "7988774fd11afbe80cc0a8f095fa846336bacf23f85c9c8012689a07b156b579"
 CATALOG = "e18ddcbc2ec63ff9f393b26ec3afdfee970ae8a2e1eee1b8a6a398edd3b828c4"
-# Canonical JSON of the pinned evaluation's config.player, player and values.
-PROFILE = "35f3f8e56d395da101547e62f23685af54b69990e544fbabbde6c05042752a6b"
+# Raw evaluation digest and canonical digest of its settings, player and values.
+RELEASES = {
+    "belief-search-rl-100k-2026-12-18": (
+        "a6b980795dafc21985824a65489c99f6af62008aea87bd9df002ad1318d7d257",
+        "a1daf1fa2943ae730a9b77cf7baa425160cc75879b9a1d7b74c90b00316fbf70",
+    ),
+    "belief-search-150k-2026-12-17": (
+        "7988774fd11afbe80cc0a8f095fa846336bacf23f85c9c8012689a07b156b579",
+        "35f3f8e56d395da101547e62f23685af54b69990e544fbabbde6c05042752a6b",
+    ),
+}
 
 
 def check(condition, message):
@@ -37,8 +44,11 @@ def verify_protocol(p, deals):
           and cfg.get("control_opponent") and cfg["opponent"] is None,
           "expected search on both seats with a Control opponent")
     profile = dict(settings=cfg["player"], player=p["player"], values=p["values"])
-    check(digest(profile) == PROFILE, "player settings or model hashes differ from Control")
-    check(p["opponent"] == dict(profile, release=RELEASE, evaluation_protocol_sha256=EVALUATION),
+    release = p["opponent"].get("release")
+    check(release in RELEASES, "unknown opponent release")
+    evaluation, expected = RELEASES[release]
+    check(digest(profile) == expected, "player settings or model hashes differ from Control")
+    check(p["opponent"] == dict(profile, release=release, evaluation_protocol_sha256=evaluation),
           "opponent release, settings or model hashes differ from Control")
     check(p["catalog"] == CATALOG and p["schema"] == 227
           and p["rules"] == "91a7111f4d2557fb9a7f92c8d194b979c158ba67"
@@ -144,7 +154,8 @@ def inspect_panel(folder, deals):
     if not path.exists():
         path = folder / "games.jsonl.gz"
     stats, games = read_games(path, deals, json.loads((folder / "result.json").read_bytes()))
-    stats.update(panel=str(folder), workers=p["config"]["workers"], schedule=p["schedule"],
+    stats.update(panel=str(folder), release=p["opponent"]["release"],
+                 workers=p["config"]["workers"], schedule=p["schedule"],
                  binary=p["binary"], source_sha256=digest(p["source"]))
     telemetry = folder / "telemetry.json"
     if telemetry.exists():
@@ -165,6 +176,7 @@ def compare(folders, deals):
             reference = games
         else:
             baseline = reports[0]
+            check(stats["release"] == baseline["release"], f"{folder} uses a different Control release")
             check(stats["schedule"] == baseline["schedule"], f"{folder} has a different schedule")
             stats["differences_from_first"] = {
                 name: sum(row[k] != reference[i][k] for i, row in games.items())

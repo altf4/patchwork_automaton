@@ -10,7 +10,7 @@ action=$1 host=$2 name=$3
 [[ $host =~ ^([a-zA-Z0-9_][a-zA-Z0-9._-]*@)?[a-zA-Z0-9][a-zA-Z0-9._-]*$ &&
    $name =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || { echo "Use a hostname or SSH alias and a simple run name" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
-out="${OUT:-$here/../../../../outputs/verda-control-20261218}"
+out="${OUT:-$here/../../../../outputs/verda-control-rl-100k-20261218}"
 archive=control-2500.tar.gz
 dir="control-benchmark-$name"
 local_dir="$out/runs/$name"
