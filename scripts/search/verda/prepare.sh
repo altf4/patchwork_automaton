@@ -4,9 +4,9 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../../.."
 work="$PWD/.local/verda-control-20261218"
-out="${OUT:-$PWD/../outputs/verda-control-20261218}"
+out="${OUT:-$PWD/../outputs/verda-control-rl-100k-20261218}"
 runtime=$(realpath -e "${RUNTIME:-.local/search-20261216/runtime}")
-release=$(realpath -e "${CONTROL:-../replays/numpy/base-models/belief-search-150k-2026-12-17}")
+release=$(realpath -e "${CONTROL:-../replays/numpy/base-models/control}")
 mkdir -p "$work" "$out"
 out=$(realpath "$out")
 export CARGO_TARGET_DIR="$work/target" XDG_CACHE_HOME="$work/cache"
@@ -35,6 +35,9 @@ install -m 644 "$here"/{run,report}.py "$bundle"
     sha256sum --check --quiet SHA256SUMS
     install -m 644 control.json evaluation-protocol.json family-decks.json "$bundle/control"
     install -m 644 assets/{bank,encoder,manifest,semantics,tables}.json assets/weights.f32 "$bundle/control/assets"
+    if [[ -f assets/leaf-identity.f32 ]]; then
+        install -m 644 assets/leaf-identity.f32 "$bundle/control/assets"
+    fi
     install -m 644 outcome-v1/{board,protocol,sampled,visible}.json "$bundle/control/outcome-v1"
 )
 (

@@ -111,13 +111,32 @@ class ReportTest(unittest.TestCase):
             report.compare([self.panel("c")], 1)
 
     def test_pinned_profiles(self):
+        original = self.protocol["opponent"]["release"]
         self.protocol["opponent"]["release"] = "other"
         with self.assertRaisesRegex(ValueError, "opponent release"):
             report.compare([self.panel("a")], 1)
-        self.protocol["opponent"]["release"] = report.RELEASE
+        self.protocol["opponent"]["release"] = original
         self.protocol["player"]["files"]["weights.f32"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "model hashes"):
             report.compare([self.panel("b")], 1)
+
+    def test_rl_mirror_rejects_different_releases_and_missing_leaf_identity(self):
+        old = self.panel("imitation")
+        receipt = ROOT / "models/belief-search-rl-20261218/evaluation-protocol.json"
+        p = json.loads(receipt.read_bytes())
+        self.protocol.update(player=p["player"], values=p["values"])
+        self.protocol["opponent"] = dict(
+            player=p["player"], settings=p["config"]["player"], values=p["values"],
+            release="belief-search-rl-100k-2026-12-18",
+            evaluation_protocol_sha256=hashlib.sha256(receipt.read_bytes()).hexdigest(),
+        )
+        new = self.panel("rl")
+        self.assertEqual(report.compare([new], 1)[0]["release"], self.protocol["opponent"]["release"])
+        with self.assertRaisesRegex(ValueError, "different Control release"):
+            report.compare([old, new], 1)
+        del self.protocol["player"]["files"]["leaf-identity.f32"]
+        with self.assertRaisesRegex(ValueError, "model hashes"):
+            report.compare([self.panel("missing")], 1)
 
     def test_requires_overrides_on_full_panels(self):
         for game in self.games[:-1]:

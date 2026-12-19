@@ -152,7 +152,8 @@ fn draw_panel(svg: &mut String, rows: &[Value], index: usize, p: Panel<'_>) {
     let py = |v: f64| 154. - 88. * (v - lo) / (hi - lo);
     let label = |v: f64| {
         if p.percent {
-            format!("{:.2}%", 100. * v)
+            // Round in basis points before formatting half-point match scores.
+            format!("{:.2}%", (10_000. * v).round() / 100.)
         } else if v.abs() >= 10. {
             format!("{v:.1}")
         } else if v.abs() >= 0.01 {
@@ -486,6 +487,13 @@ mod tests {
         assert!(collection_time(&mut receipt, &earlier).is_err());
         earlier["schedule"] = json!("other");
         assert!(collection_time(&mut receipt, &earlier).is_err());
+    }
+
+    #[test]
+    fn half_points_round_at_the_requested_precision() {
+        let svg = curves(&[json!({"games":100000,"round":125,"control_score":0.70675,
+            "control_low":0.69865,"control_high":0.7151})]);
+        assert!(svg.contains(">70.68%</text>"));
     }
 
     #[test]

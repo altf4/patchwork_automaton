@@ -56,6 +56,11 @@ pub fn digest(path: &Path) -> Result<String> {
 pub fn manifest(dir: &Path) -> Result<Value> {
     let file = dir.join("manifest.json");
     let meta: Value = read(file)?;
+    if meta.get("rl").is_some()
+        && meta["files"]["leaf-identity.f32"] != digest(&dir.join("leaf-identity.f32"))?
+    {
+        return Err("model file mismatch leaf-identity.f32".into());
+    }
     for name in [
         "encoder.json",
         "bank.json",

@@ -7,6 +7,7 @@ use std::{env, path::Path};
 
 const HELP: &str = r#"belief-search
   defaults
+  verify-control RELEASE_DIR
   rl CONTROL HUMAN_PACK LEARNER WORK_DIR WORKERS bench|pilot|start|resume|first
   rl-charts WORK_DIR
   rl-check CONTROL NEW_DIR
@@ -45,6 +46,11 @@ See native/belief-search/README.md for runtime pins and protocols."#;
 pub fn run() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.as_slice() {
+        [cmd, dir] if cmd == "verify-control" => {
+            let control = crate::Control::load(Path::new(dir))?;
+            println!("{}", control.release());
+            Ok(())
+        }
         #[cfg(feature = "fleet")]
         [cmd, tail @ ..] if cmd.starts_with("fleet-") => crate::fleet::command(cmd, tail),
         [cmd, work] if cmd == "rl-charts" => crate::rl_report::chart(Path::new(work)),

@@ -42,6 +42,7 @@ def preflight():
         if json.loads(Path(f"configs/{workers}.json").read_bytes()) != config(workers, report.DEALS):
             raise ValueError("configuration differs from the benchmark")
     subprocess.run([BINARY, "verify-engine"], check=True)
+    subprocess.run([BINARY, "verify-control", "control"], check=True)
     subprocess.run([BINARY, "cases", "control/assets", "control/outcome-v1"], check=True)
 
 
