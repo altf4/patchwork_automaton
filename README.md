@@ -1,5 +1,11 @@
 # Servo
 
+<a href="https://scryfall.com/card/tkld/4/servo">
+  <img align="right" width="136" src="docs/images/servo-token.jpg"
+       alt="A golden Servo drawing a ribbon of light, from Kaladesh token #4"
+       title="Servo · Kaladesh #4 · Art by Igor Kieryluk · © 2016 Wizards of the Coast">
+</a>
+
 Servo is an experimental AI player for *Magic: The Gathering*.
 The same bot plays a wide range of Standard decks, from aggressive decks
 that try to win in a few turns to control decks built for a long game.
