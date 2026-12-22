@@ -11,6 +11,7 @@
     "trace": 3,
     "gate": "tactical",
     "search": {
+      "shortlist_names": true,
       "worlds": 32,
       "max_worlds": 32,
       "verify_worlds": 32,

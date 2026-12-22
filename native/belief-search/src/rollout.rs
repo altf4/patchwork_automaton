@@ -111,7 +111,8 @@ impl Decisions for Flat {
 }
 
 #[derive(Clone)]
-pub struct Line {
+pub struct Line<'a> {
+    pub names: Option<crate::world::LineNames<'a>>,
     #[cfg(feature = "attack-audit")]
     pub(crate) audit: Option<Box<crate::attack_audit::Watch>>,
     #[cfg(feature = "attack-audit")]
@@ -130,7 +131,7 @@ pub struct Line {
     opposing_main: bool,
 }
 
-impl Line {
+impl Line<'_> {
     pub fn start(
         base: &Game,
         view: &Observation,
@@ -149,6 +150,7 @@ impl Line {
             until: None,
             game,
             pilot,
+            names: None,
             hero: view.viewer,
             root_turn: view.turn,
             root_active: view.active,
@@ -254,7 +256,7 @@ impl Line {
                 return Ok(Stop::Reached(None));
             }
             let actor = self.game.actor().ok_or("missing_actor")?;
-            let v = self.game.observe(actor);
+            let mut v = self.game.observe(actor);
             #[cfg(feature = "attack-audit")]
             if let Some(watch) = &mut self.audit {
                 watch.observe(&v);
@@ -291,6 +293,9 @@ impl Line {
                 {
                     self.opposing_main = true;
                 }
+            }
+            if let Some(names) = &mut self.names {
+                names.observe(&mut v);
             }
             match self
                 .pilot

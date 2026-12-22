@@ -44,6 +44,10 @@ pub struct Config {
     pub margin: f64,
     pub uncertainty: f64,
     pub uniform: bool,
+    /// Limit large name menus in live play and simulations. Keep archived
+    /// Control settings and serialized receipts unchanged when disabled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shortlist_names: bool,
     pub tree_rounds: usize,
     pub extra_per_action: usize,
     pub exploration: f64,
@@ -64,6 +68,7 @@ impl Default for Config {
             model: Kind::Sampled,
             time_ms: 0,
             uniform: false,
+            shortlist_names: true,
             margin: 0.,
             uncertainty: 0.,
             tree_rounds: 0,
@@ -398,9 +403,9 @@ impl Session<'_, '_> {
             return Err("search_line_limit".into());
         }
         let t = Instant::now();
-        let base = self
+        let (base, deck) = self
             .worlds
-            .build(stream(seed, 0), self.search.cfg.uniform)?;
+            .build_with_deck(stream(seed, 0), self.search.cfg.uniform)?;
         let view = self.worlds.view();
         self.work.builds += 1;
         self.work.import_us += t.elapsed().as_micros() as u64;
@@ -416,7 +421,9 @@ impl Session<'_, '_> {
             .iter()
             .map(|&i| {
                 let action = &self.menu.actions[self.ids[i]];
-                Line::start(&base, view, self.pilot, action, stream(seed, 1))
+                let mut line = Line::start(&base, view, self.pilot, action, stream(seed, 1))?;
+                line.names = self.worlds.line_names(deck);
+                Ok(line)
             })
             .collect::<Result<Vec<_>>>()?;
         let mut paths = vec![];

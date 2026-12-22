@@ -189,7 +189,8 @@ impl<'a> PlayerSearch<'a> {
         Self {
             stats: Stats::default(),
             cfg,
-            track: Knowledge::new(viewer),
+            track: Knowledge::new(viewer)
+                .with_names(cfg.search.shortlist_names && cfg.mode.plans()),
             nonce: stream(cfg.seed, game_index),
             turn: 0,
             used: 0,

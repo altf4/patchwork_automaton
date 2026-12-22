@@ -80,6 +80,7 @@ impl Seen {
 
 #[derive(Clone)]
 pub struct Knowledge {
+    pub names: Option<crate::naming::History>,
     pub viewer: Player,
     pub events: Vec<Event>,
     pub evidence: Evidence,
@@ -120,6 +121,7 @@ impl Knowledge {
     pub fn new(viewer: Player) -> Self {
         Self {
             viewer,
+            names: None,
             events: Vec::new(),
             evidence: Evidence::default(),
             memory: Memory::default(),
@@ -139,7 +141,16 @@ impl Knowledge {
         }
     }
 
+    pub fn with_names(mut self, enabled: bool) -> Self {
+        self.names = enabled.then(crate::naming::History::default);
+        self
+    }
     pub fn observe(&mut self, v: &Observation, shuffles: [u32; 2], bank: &Bank) {
+        if v.viewer == self.viewer
+            && let Some(names) = &mut self.names
+        {
+            names.observe(v);
+        }
         if self.broken.is_none()
             && let Err(e) = self.record(v, shuffles, bank)
         {
@@ -237,6 +248,52 @@ impl Knowledge {
         }
         Ok(())
     }
+    /// A naming prompt is not a search root. Forecast only the deck, with
+    /// no world import, draw, or access to the other player's tracker.
+    pub fn shortlist(
+        &mut self,
+        v: &mut Observation,
+        main: &[Card],
+        belief: &crate::sample::Belief,
+    ) {
+        if self.names.is_none() || v.viewer != self.viewer || !crate::naming::large(v) {
+            return;
+        }
+        let predictions = if self.broken.is_none()
+            && self.last_revision == v.revision
+            && self.unsupported.is_none()
+        {
+            self.forecast_names(belief)
+        } else {
+            Self::from_prompt(v, belief)
+        };
+        let seen = self.names.as_ref().unwrap().against(self.viewer);
+        crate::naming::filter(v, main, seen, &predictions);
+    }
+
+    fn forecast_names(&mut self, belief: &crate::sample::Belief) -> Vec<rustmage::CardName> {
+        belief
+            .forecast(
+                &mut self.memory,
+                &mut self.cache,
+                &self.events,
+                &self.evidence,
+            )
+            .map(|prediction| crate::naming::predicted(&belief.bank, &prediction.law))
+            .unwrap_or_default()
+    }
+
+    /// A simulated opponent starts without its live counterpart's private
+    /// history. Run the reader on its own current observation. The full
+    /// prefix and cached belief of the searching seat must never be used.
+    pub fn from_prompt(v: &Observation, belief: &crate::sample::Belief) -> Vec<rustmage::CardName> {
+        let mut seat = Self::new(v.viewer);
+        if seat.read_view(v, [0; 2], &belief.bank).is_err() || seat.unsupported.is_some() {
+            return Vec::new();
+        }
+        seat.forecast_names(belief)
+    }
+
     pub fn ready(&self, v: &Observation) -> Result<()> {
         if let Some(e) = self.broken.as_ref().or(self.unsupported.as_ref()) {
             return Err(e.clone());
@@ -274,6 +331,14 @@ impl Knowledge {
         self.last_revision = v.revision;
         self.last_decision = v.decision;
         self.next += 1;
+        self.read_view(v, shuffles, bank)?;
+        if v.step != Step::Pregame && self.evidence.size() != self.initial {
+            self.unsupported = Some("unaccounted_physical_card".into());
+        }
+        Ok(())
+    }
+
+    fn read_view(&mut self, v: &Observation, shuffles: [u32; 2], bank: &Bank) -> Result<()> {
         self.unsupported = None;
         if v.player_control.is_some() {
             return Err("player_control".into());
@@ -476,9 +541,6 @@ impl Knowledge {
         }
         for x in &mut current.slots {
             x.origin = x.origin.min(self.events.len() - 1);
-        }
-        if current.size() != self.initial {
-            self.unsupported = Some("unaccounted_physical_card".into());
         }
         self.evidence = current;
         Ok(())

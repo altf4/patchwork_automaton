@@ -294,7 +294,7 @@ impl Case<'_, '_> {
         for k in 0..cfg.worlds {
             let trial = catch_engine(|| {
                 let seed = stream(self.stream, k as u64);
-                let game = self.worlds.build(stream(seed, 0), false)?;
+                let (game, deck) = self.worlds.build_with_deck(stream(seed, 0), false)?;
                 let mut lines = vec![];
                 for &id in &self.ids[..2] {
                     let mut l = Line::start(
@@ -304,6 +304,7 @@ impl Case<'_, '_> {
                         &self.menu.actions[id],
                         stream(seed, 1),
                     )?;
+                    l.names = self.worlds.line_names(deck);
                     l.until = Some((root.turn, Step::Main2));
                     lines.push(l);
                 }
@@ -393,16 +394,18 @@ impl Case<'_, '_> {
         };
         for k in 0..cfg.worlds {
             let seed = stream(self.stream, k as u64);
-            let game = self.worlds.build(stream(seed, 0), false)?;
+            let (game, deck) = self.worlds.build_with_deck(stream(seed, 0), false)?;
             let mut replay = Vec::new();
             for &id in &self.ids {
-                replay.push(Line::start(
+                let mut line = Line::start(
                     &game,
                     root,
                     self.simulation,
                     &self.menu.actions[id],
                     stream(seed, 1),
-                )?);
+                )?;
+                line.names = self.worlds.line_names(deck);
+                replay.push(line);
             }
             let mut normal = replay.clone();
             let mut controls: Vec<_> = replay.iter().map(|_| Flat).collect();

@@ -204,7 +204,7 @@ impl<'a> Table<'a> {
         if self.game.actor() != Some(expected) || self.game.revision() != revision {
             return Err("stale_decision".into());
         }
-        let real = self.game.observe(expected);
+        let mut real = self.game.observe(expected);
         for a in self.agents.iter_mut().flatten().filter(|a| a.mode.plans()) {
             let track = &mut a.player.track;
             let other;
@@ -217,6 +217,15 @@ impl<'a> Table<'a> {
             track.observe(v, self.game.search_shuffles(), &a.assets.belief.bank);
         }
         let i = expected.index();
+        // Shadow must dispatch the original policy draw for parity. Its
+        // hypothetical lines still use the same name choices as search.
+        if let Some(a) = &mut self.agents[i]
+            && a.mode == Mode::Search
+        {
+            a.player
+                .track
+                .shortlist(&mut real, &a.own, &a.assets.belief);
+        }
         let greedy = self.agents[i].as_ref().is_some_and(|a| a.greedy);
         match self.pilot.next_recorded(
             &mut self.game,

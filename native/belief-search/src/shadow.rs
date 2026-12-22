@@ -57,7 +57,7 @@ pub fn run(dir: &Path, catalog: &Path, models: &Path, out: &Path) -> Result<()> 
         starts += 1;
         let (mut g, mains) = sets.start(d)?;
         let hero = seat(d.block_id % 2);
-        let mut tracker = Knowledge::new(hero);
+        let mut tracker = Knowledge::new(hero).with_names(config.shortlist_names);
         let mut pilot = Pilot::new(d.seed);
         let mut attempts = 0;
         while let Some(actor) = g.actor() {

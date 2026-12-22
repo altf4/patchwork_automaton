@@ -34,6 +34,7 @@ mod knowledge;
 mod leaf;
 mod live;
 mod memory;
+mod naming;
 mod net;
 mod panel;
 mod payment;

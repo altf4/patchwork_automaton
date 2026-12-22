@@ -10,6 +10,7 @@
     "per_turn": 2,
     "gate": "tactical",
     "search": {
+      "shortlist_names": true,
       "width": 4,
       "margin": 0.04,
       "worlds": 8,

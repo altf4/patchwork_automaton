@@ -149,6 +149,12 @@ fn witness(v: &Observation) -> Result<Vec<u8>, String> {
 }
 
 impl Game {
+    /// Exact rules names for a registered card in the library. Split and
+    /// Room cards may have multiple names. Only a double-faced card's front counts.
+    pub fn search_card_names(card: Card) -> Option<&'static [&'static str]> {
+        outside_names::names(card)
+    }
+
     pub fn search_front(card: Card) -> Card {
         card.room_parent()
             .or_else(|| card.split_parent())
