@@ -10,6 +10,7 @@
     "from_turn": 4,
     "trace": 1,
     "search": {
+      "shortlist_names": true,
       "worlds": 8,
       "max_worlds": 8,
       "time_ms": 250,

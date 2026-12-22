@@ -80,6 +80,7 @@ pub struct Worlds<'a> {
     view: Observation,
     root: SearchPosition,
     pub prediction: Prediction,
+    names: std::sync::OnceLock<Vec<rustmage::CardName>>,
     own: Own,
 }
 impl<'a> Worlds<'a> {
@@ -109,13 +110,25 @@ impl<'a> Worlds<'a> {
             view,
             root,
             prediction,
+            names: Default::default(),
             own,
         })
     }
+    pub fn line_names(&self, sampled: usize) -> Option<LineNames<'_>> {
+        self.track.names.as_ref().map(|history| LineNames {
+            worlds: self,
+            sampled,
+            history: history.clone(),
+        })
+    }
+
     pub fn view(&self) -> &Observation {
         &self.view
     }
     pub fn build(&self, seed: u64, uniform: bool) -> Result<Game> {
+        self.build_with_deck(seed, uniform).map(|(game, _)| game)
+    }
+    pub(crate) fn build_with_deck(&self, seed: u64, uniform: bool) -> Result<(Game, usize)> {
         let v = &self.track.evidence;
         let guess = self.belief.draw(
             &self.prediction,
@@ -184,5 +197,41 @@ impl<'a> Worlds<'a> {
                 seed: stream(seed, 4),
             },
         )
+        .map(|game| (game, guess.deck))
+    }
+}
+
+/// Each branch starts with the root's observations and learns independently.
+/// The sampled registration belongs only to the simulated opponent.
+#[derive(Clone)]
+pub struct LineNames<'a> {
+    worlds: &'a Worlds<'a>,
+    sampled: usize,
+    history: crate::naming::History,
+}
+
+impl LineNames<'_> {
+    pub fn observe(&mut self, v: &mut Observation) {
+        self.history.observe(v);
+        if !crate::naming::large(v) {
+            return;
+        }
+        let w = self.worlds;
+        let seen = self.history.against(v.viewer);
+        if v.viewer == w.track.viewer {
+            let predicted = w
+                .names
+                .get_or_init(|| crate::naming::predicted(&w.belief.bank, &w.prediction.law));
+            crate::naming::filter(v, &w.own.main, seen, predicted);
+        } else {
+            let bank = &w.belief.bank;
+            let main: Vec<_> = bank.decks[self.sampled]
+                .items
+                .iter()
+                .filter_map(|&(id, _)| bank.card(id).ok())
+                .collect();
+            let predicted = Knowledge::from_prompt(v, w.belief);
+            crate::naming::filter(v, &main, seen, &predicted);
+        }
     }
 }

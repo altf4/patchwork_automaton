@@ -815,6 +815,10 @@ pub fn run(dir: &Path, models: &Path) -> Result<()> {
             Err(e) => failures.push(format!("{name}: {e}")),
         }
     }
+    match crate::play::catch_engine(|| spyglass(&a)) {
+        Ok(()) => good.push("spyglass_both_decks"),
+        Err(e) => failures.push(format!("spyglass_both_decks: {e}")),
+    }
     match crate::play::catch_engine(|| both_seats(&a)) {
         Ok(()) => good.push("live_both_seats"),
         Err(e) => failures.push(format!("live_both_seats: {e}")),
@@ -1323,6 +1327,70 @@ fn unfinished(_: &Loaded) -> Result<()> {
         return Err("incorrect unfinished-game accounting".into());
     }
     Ok(())
+}
+
+// Spyglass sees the opposing hand through a private entry prompt. Its
+// controller must still be able to name a card from their own hand.
+fn spyglass(a: &std::sync::Arc<Loaded>) -> Result<()> {
+    use crate::{Mode, Seat, Settings, Table, Transition};
+    use rustmage::{CardName, EntryChoiceValue};
+    let spell = "Sorcerous Spyglass";
+    let mut f = Rig::deal(("Plains", &[spell, "Bear Cub"]), ("Island", &["Shock"]))?;
+    f.track[0] = Knowledge::new(P0).with_names(true);
+    let mut v = f.reach(
+        a,
+        |v| v.viewer == P0 && v.decision == "entry_value",
+        |v| main(v, P0).then(|| play(v, spell)).flatten(),
+    )?;
+    if !crate::naming::large(&v) {
+        return Err("expected a full name menu".into());
+    }
+    f.track[0].shortlist(&mut v, &f.decks[0], &a.belief);
+    let named = |name| ChooseEntryValue {
+        value: EntryChoiceValue::CardName(CardName::from_name(name).unwrap()),
+    };
+    if !v.actions.contains(&named("Bear Cub"))
+        || !v.actions.contains(&named("Shock"))
+        || crate::naming::large(&v)
+    {
+        return Err("missing own or privately inspected name".into());
+    }
+    let known = ["Plains", spell, "Bear Cub", "Island", "Shock"].map(named);
+    if !v
+        .actions
+        .iter()
+        .any(|x| *x != Concede && !known.contains(x))
+    {
+        return Err("missing belief names".into());
+    }
+
+    // Starting the live table here also exercises the missing-history
+    // fallback. The dispatched choice must match the filtered policy draw.
+    let mut prompt = f.g.observe(P0);
+    let mut track = Knowledge::new(P0).with_names(true);
+    track.observe(&prompt, f.g.search_shuffles(), &a.belief.bank);
+    track.shortlist(&mut prompt, &f.decks[0], &a.belief);
+    let Event::Choice(m) = Pilot::new(123).next(
+        &mut f.g,
+        &prompt,
+        &a.core.policy,
+        &mut Scratch::default(),
+        false,
+        LIMIT,
+    )?
+    else {
+        return Err("expected a naming choice".into());
+    };
+    let cfg = Settings {
+        mode: Mode::Search,
+        ..Default::default()
+    };
+    let seats = [Seat::configured(a, &cfg), Seat::sampled(&a.core.policy)];
+    let mut table = Table::start(f.g, f.decks, seats, 123, 42)?;
+    match table.step(P0, v.revision, None)? {
+        Transition::Played(x) if x == m.actions[m.base] => Ok(()),
+        _ => Err("live card name disagreed with filtered policy".into()),
+    }
 }
 
 fn both_seats(a: &std::sync::Arc<Loaded>) -> Result<()> {

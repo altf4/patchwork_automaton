@@ -172,6 +172,7 @@ The [example files](configs/) are complete overrides of the fields they name. `d
 | `player.greedy_baseline` | Optional explicit control for search or shadow over a greedy real move. Simulated moves are still sampled. |
 | `player.per_turn`, `max_attempts` | Attempt caps per turn and per game. Zero removes the corresponding cap. Unsupported positions count as attempts. |
 | `player.trace`, `seed` | Number of completed traces retained per game and an independent planner seed. |
+| `player.search.shortlist_names` | [Narrow large card-name choices](src/naming.rs) in play and rollouts. Enabled for new Rust defaults, new self-play learners and the paired, tree, smoke, timed and shadow presets. A saved `search` object without this key keeps the old behavior for Control compatibility. |
 | `player.search.width` | Up to this many distinct typed choices including the sampled action and pass or finish when available. Different physical copies can have different permissions or be publicly known. |
 | `scoring_threads` | Threads per live decision including the caller, 1–16. Use one for multi-game panels. Linux fleet workers can [borrow spare slots for scoring](../search-fleet/dynamic-scoring.md). Only paired scoring and rechecks can run concurrently. Planning visits and floating-point reductions stay in serial order. The panel limits workers × scoring threads to 96. |
 | `worlds`, `max_worlds` | Paired scoring samples. To enable adaptive draws, raise the second limit. All alternatives double together when the top two estimates are within the larger of one point or `adaptive_sigma` paired standard errors. |
@@ -182,6 +183,12 @@ The [example files](configs/) are complete overrides of the fields they name. `d
 | `margin`, `uncertainty` | Override the actor only when the mean paired improvement exceeds the margin plus the specified multiple of its standard error. Units are fractions of a game point. |
 | `tree_rounds`, `extra_per_action`, `exploration` | Zero rounds selects ordinary paired rollouts. Positive rounds build information-set trees from paired planning worlds. Additional simulations select roots by PUCT. Final scoring uses fresh shared worlds with frozen trees. |
 | `verify_worlds`, `uniform` | Repeat scoring independently for a stability estimate. The repeat cannot change the action. The allocation ablation uses uniform physical copies within the same sampled main, subject to knowledge and slot constraints. |
+
+### Card-name choices
+
+With `player.search.shortlist_names` enabled, the policy keeps legal names from the acting seat's registered main, opposing cards it has seen, and up to 32 predicted opponent names. Your own names remain available for every effect, including effects that can benefit you. Each possible opposing list contributes its belief probability once per name, independent of copy count. The engine's original order and name restrictions still apply. The filter runs before menu deduplication and encoding on pure name menus with at least 1,024 actions. Mixed menus and empty intersections retain the original choices.
+
+Live search uses the deciding seat's reader. Shadow uses the shortlist only in simulations so that its real moves still match the sampled or greedy baseline. Policy and greedy seats keep the full menu. In simulations the searcher reuses its initial forecast, adding names seen in that line. The simulated opponent knows its own sampled main and forecasts from its own current observation. Each side retains its own observed names. A failed forecast leaves the known cards available. The smaller menu can change the selected move. New `rl` runs save the setting in the learner protocol. Control opponents continue to use the evaluated release settings. The resume check still rejects a changed protocol.
 
 ## Fast path and checks
 

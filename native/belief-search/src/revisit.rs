@@ -103,7 +103,7 @@ pub fn run(req: Request<'_>) -> Result<()> {
     let sets = Catalog::read(catalog)?;
     let hero = seat(d.learner_seat);
     let (mut live, decks) = sets.start(d)?;
-    let mut history = Knowledge::new(hero);
+    let mut history = Knowledge::new(hero).with_names(cfg.search.shortlist_names);
     let mut pilot = Pilot::new(d.seed);
     let mut scratch = Scratch::default();
     let (root, menu) = loop {
@@ -210,7 +210,7 @@ pub fn run(req: Request<'_>) -> Result<()> {
             let i = job / width;
             let j = ids[job % width];
             let k = stream(check, i as u64);
-            let base = worlds.build(stream(k, 0), cfg.search.uniform)?;
+            let (base, deck) = worlds.build_with_deck(stream(k, 0), cfg.search.uniform)?;
             let mut l = Line::start(
                 &base,
                 worlds.view(),
@@ -218,6 +218,7 @@ pub fn run(req: Request<'_>) -> Result<()> {
                 &menu.actions[j],
                 stream(k, 1),
             )?;
+            l.names = worlds.line_names(deck);
             let mut scratch = Scratch::default();
             let budget = Budget {
                 steps,

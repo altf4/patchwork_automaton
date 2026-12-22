@@ -11,6 +11,7 @@
     "from_turn": 3,
     "per_turn": 1,
     "search": {
+      "shortlist_names": true,
       "margin": 0.04,
       "tree_rounds": 3,
       "extra_per_action": 1

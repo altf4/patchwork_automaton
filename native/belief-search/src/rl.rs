@@ -41,13 +41,17 @@ pub(crate) fn load(root: &Path) -> Result<Arc<Loaded>> {
 pub(crate) fn seed(round: usize, domain: u64) -> u64 {
     stream(stream(42, 0x524c323032360000 + domain), round as u64)
 }
-fn profile(control: &Path) -> Result<Protocol> {
+fn learner_profile(control: &Path) -> Result<Protocol> {
     crate::control::identity(control)?;
-    let cfg: Protocol = read(control.join("control.json"))?;
+    let mut cfg: Protocol = read(control.join("control.json"))?;
     cfg.validate()?;
     if cfg.player.mode != Mode::Search || cfg.player.greedy() {
         return Err("expected sampled Control search".into());
     }
+    // New self-play and learner evaluations inherit the search budget.
+    // The run receipt records this change. Control opponents still load
+    // their original settings through Control::load.
+    cfg.player.search.shortlist_names = true;
     Ok(cfg)
 }
 
@@ -186,7 +190,7 @@ pub(crate) fn game(
     )
 }
 fn check(control: &Path, out: &Path) -> Result<()> {
-    let cfg = profile(control)?;
+    let cfg = learner_profile(control)?;
     let a = load(control)?;
     let c = Catalog::read(&control.join("family-decks.json"))?;
     fs::create_dir(out).map_err(io)?;
@@ -677,7 +681,7 @@ impl Run {
     }
     fn arena(&self, deploy: &Path, r: usize, raw: bool) -> Result<Value> {
         let folder = self.round(r);
-        let mut cfg = profile(&self.control)?;
+        let mut cfg = learner_profile(&self.control)?;
         cfg.schedule_seed = seed(r, if raw { 6 } else { 5 });
         cfg.workers = self.workers;
         let tag = if raw { "actor-only" } else { "control" };
@@ -950,7 +954,7 @@ impl Run {
     }
 
     fn run(&self, mode: &str) -> Result<()> {
-        let cfg = profile(&self.control)?;
+        let cfg = learner_profile(&self.control)?;
         let cat = self.control.join("family-decks.json");
         let c = Catalog::read(&cat)?;
         let initial_reader = digest(&self.initial_reader)?;

@@ -464,7 +464,7 @@ impl Case<'_, '_> {
         };
         for k in 0..cfg.worlds {
             let seed = stream(self.stream, (k + stream_index * cfg.worlds) as u64);
-            let generated = self.worlds.build(stream(seed, 0), false)?;
+            let (generated, deck) = self.worlds.build_with_deck(stream(seed, 0), false)?;
             let opp = hero.other();
             samples.flash_hands.push(
                 generated
@@ -489,6 +489,7 @@ impl Case<'_, '_> {
                     &self.menu.actions[index],
                     stream(seed, 1),
                 )?;
+                line.names = self.worlds.line_names(deck);
                 line.audit = Some(Box::new(Watch::new(
                     hero,
                     view.turn,
@@ -787,7 +788,7 @@ fn replay(
         let i = p.index();
         hash.write_u64(revision);
         hash.write_usize(i);
-        let v = g.observe(p);
+        let mut v = g.observe(p);
         players[i]
             .track
             .observe(&v, g.search_shuffles(), &assets.belief.bank);
@@ -805,6 +806,7 @@ fn replay(
                 }
             }
         }
+        players[i].track.shortlist(&mut v, &main[i], &assets.belief);
         match pilot.next(&mut g, &v, &assets.core.policy, &mut scratch, false, LIMIT)? {
             Event::Paid(span) => {
                 for (_, w) in &mut actual {
