@@ -8,10 +8,10 @@ from unittest.mock import patch
 
 import numpy as np
 
-from patchwork_automaton.rl.hartford_evaluation import (
+from servo.rl.hartford_evaluation import (
     evaluate_checkpoint, outcome_summary, validate_row)
-from patchwork_automaton.neural.inference_processes import weights_digest
-from patchwork_automaton.rl.hartford_schedule import evaluation_schedule
+from servo.neural.inference_processes import weights_digest
+from servo.rl.hartford_schedule import evaluation_schedule
 
 
 DECKS = tuple(f'deck-{i}' for i in range(10))
@@ -81,11 +81,11 @@ class HartfordEvaluationTests(unittest.TestCase):
         self.model = FakeModel(3)
         self.opponent = FakeModel(0)
         self.collector = FakeCollector()
-        self.loader = patch('patchwork_automaton.rl.hartford_evaluation._load_model',
+        self.loader = patch('servo.rl.hartford_evaluation._load_model',
                             side_effect=lambda path: FakeModel(int(Path(path).read_text())))
         self.loader.start()
         self.addCleanup(self.loader.stop)
-        self.pins = patch('patchwork_automaton.rl.hartford_evaluation._runtime_pins', return_value={'source': 'fixed'})
+        self.pins = patch('servo.rl.hartford_evaluation._runtime_pins', return_value={'source': 'fixed'})
         self.pins.start()
         self.addCleanup(self.pins.stop)
 
@@ -164,7 +164,7 @@ class HartfordEvaluationTests(unittest.TestCase):
         self.assertFalse(self.collector.seen)
 
     def test_source_changes_during_evaluation_cannot_publish_completion(self):
-        with patch('patchwork_automaton.rl.hartford_evaluation._runtime_pins',
+        with patch('servo.rl.hartford_evaluation._runtime_pins',
                    side_effect=[{'source': 'fixed'}, {'source': 'changed'}]):
             with self.assertRaisesRegex(RuntimeError, 'source or engine changed'):
                 self.run_evaluation()

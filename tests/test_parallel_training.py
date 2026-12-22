@@ -9,12 +9,12 @@ from test_neural import AVAILABLE, observation
 
 if AVAILABLE:
     import numpy as np
-    from patchwork_automaton.neural.policy import untrained_policy
-    from patchwork_automaton.neural.batching import InferenceBatcher, BatchedPolicy, example_batch
-    from patchwork_automaton.neural.experiment import (TrajectoryWriter, StreamingTrainer,
+    from servo.neural.policy import untrained_policy
+    from servo.neural.batching import InferenceBatcher, BatchedPolicy, example_batch
+    from servo.neural.experiment import (TrajectoryWriter, StreamingTrainer,
         save_checkpoint, load_checkpoint)
-    from patchwork_automaton.neural.training import Sample, TerminalActorCritic
-    from patchwork_automaton.neural.features import Encoder
+    from servo.neural.training import Sample, TerminalActorCritic
+    from servo.neural.features import Encoder
 
 
 @unittest.skipUnless(AVAILABLE,'Install neural dependencies with uv')
@@ -42,7 +42,7 @@ class ParallelTests(unittest.TestCase):
 
     def test_two_actor_states_and_conditional_digits_are_isolated(self):
         async def check():
-            from patchwork_automaton.core import Option
+            from servo.core import Option
             initial=untrained_policy(seed=9,width=16,memory_size=16,blocks=1)
             service=await InferenceBatcher(initial.model,wait_ms=5).start()
             executor=ThreadPoolExecutor(2)
@@ -72,7 +72,7 @@ class ParallelTests(unittest.TestCase):
             batch=example_batch(16);initial.model(batch)
             trainer=StreamingTrainer(initial.model,batch_size=1);trainer.compile()
             initial.save(path/'initial.keras')
-            from patchwork_automaton.neural.policy import NeuralPolicy
+            from servo.neural.policy import NeuralPolicy
             reference=NeuralPolicy.load(path/'initial.keras').model
             sample=Sample(arrays,np.zeros(16,np.float32),True,0,0.)
             writer=TrajectoryWriter(path/'rollout.gz');writer.write(sample);writer.write(sample);writer.close()

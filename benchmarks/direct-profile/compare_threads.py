@@ -18,16 +18,16 @@ os.environ.setdefault('TF_CPP_MIN_LOG_LEVEL', '3')
 os.environ.setdefault('TF_NUM_INTRAOP_THREADS', '2')
 os.environ.setdefault('TF_NUM_INTEROP_THREADS', '2')
 os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
-os.environ.setdefault('PATCHWORK_OBSERVATION_PIPELINE', 'python')
-os.environ.setdefault('PATCHWORK_ROLLOUT_STORAGE', 'pickle')
+os.environ.setdefault('SERVO_OBSERVATION_PIPELINE', 'python')
+os.environ.setdefault('SERVO_ROLLOUT_STORAGE', 'pickle')
 
 
 def initialize(connections, counter, metadata, native):
-    from patchwork_automaton.rl.standard_selfplay_processes import _initialize_worker
+    from servo.rl.standard_selfplay_processes import _initialize_worker
     _initialize_worker(connections, counter, metadata)
-    os.environ['PATCHWORK_STANDARD_PLAYBACK'] = 'direct' if native else 'python'
+    os.environ['SERVO_STANDARD_PLAYBACK'] = 'direct' if native else 'python'
     if native:
-        from patchwork_automaton.neural.direct_standard import library
+        from servo.neural.direct_standard import library
         library()  # load/configure before the single-threaded game fork
 
 
@@ -38,7 +38,7 @@ def threaded_replica(*args):
     inter = int(os.environ['TF_NUM_INTEROP_THREADS'])
     tf.config.threading.set_intra_op_parallelism_threads(intra)
     tf.config.threading.set_inter_op_parallelism_threads(inter)
-    from patchwork_automaton.neural import batching, inference_processes
+    from servo.neural import batching, inference_processes
     original_stats = batching.InferenceBatcher.stats
     def stats(self):
         return dict(original_stats(self), runtime_intra_threads=tf.config.threading.get_intra_op_parallelism_threads(),
@@ -49,7 +49,7 @@ def threaded_replica(*args):
 
 def compare_trajectories(a, b):
     import numpy as np
-    from patchwork_automaton.neural.rollout_records import read_trajectory
+    from servo.neural.rollout_records import read_trajectory
     aa={r['index']:r for r in a}; bb={r['index']:r for r in b}
     records=0; compared_games=0; skipped=[]; feature_mismatch=[]; value_mismatch=[]; max_value_error=0.; max_logp_error=0.; max_memory_error=0.; memory_mismatch=[]
     for i in aa:
@@ -114,11 +114,11 @@ def compare(a,b):
 
 async def run(args):
     from examples.train_standard_ppo import source_hashes
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope
-    from patchwork_automaton.neural.inference_processes import weights_digest
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.rl.standard_ppo import schedule, validate_collection
-    from patchwork_automaton.rl.standard_selfplay_processes import StandardSelfplayCollector
+    from servo.neural.devices import configure_runtime, device_scope
+    from servo.neural.inference_processes import weights_digest
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.rl.standard_ppo import schedule, validate_collection
+    from servo.rl.standard_selfplay_processes import StandardSelfplayCollector
     root=args.output.resolve(); root.mkdir(parents=True,exist_ok=False)
     checkpoint=args.checkpoint.resolve(strict=True); checkpoint_sha=sha(checkpoint)
     sources=source_hashes()
@@ -135,10 +135,10 @@ async def run(args):
     model_digest=weights_digest(model.get_weights())
 
     async def phase(label, mode, jobs, run_number):
-        os.environ['PATCHWORK_OBSERVATION_PIPELINE'] = 'python'
+        os.environ['SERVO_OBSERVATION_PIPELINE'] = 'python'
         os.environ['TF_NUM_INTRAOP_THREADS'] = str(mode)
         os.environ['TF_NUM_INTEROP_THREADS'] = '2'
-        from patchwork_automaton.neural import inference_processes
+        from servo.neural import inference_processes
         inference_processes._replica_main = threaded_replica
         out=root/f'pair-{run_number:02d}'/label; out.mkdir(parents=True)
         (out/'trajectories').mkdir(); (out/'diagnostics').mkdir()

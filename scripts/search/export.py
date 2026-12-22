@@ -11,10 +11,8 @@ from pathlib import Path
 
 import numpy as np
 
-from patchwork_automaton.belief.shared.api import JointSampler
-from patchwork_automaton.belief.schema import SCALE
-from patchwork_automaton.neural.standard_policy import StandardPolicy
-from patchwork_automaton.neural.standard_features import FIELDS
+from servo.belief.shared.api import JointSampler
+from servo.belief.schema import SCALE
 
 ACTORS = {
     '5bcd7f66ae653503da4b3f890c79ebdb4c527d91dee9f6d0c99d1800f449fede': '74ba1b24e9e61ffaea1c13b6792a2e299d6d489284a01499a36e0d7e1cc1b999',
@@ -53,6 +51,8 @@ class Store:
 def convert(actor, belief, out):
     # The pinned actors use the external match-v6 runtime and its live encoder.
     # Import its version-specific tables only when exporting those models.
+    from patchwork_automaton.neural.standard_policy import StandardPolicy
+    from patchwork_automaton.neural.standard_features import FIELDS
     from patchwork_automaton.replay import (
         action_semantics as sem,
         converter_config,

@@ -5,7 +5,7 @@ from itertools import product
 import random
 import unittest
 
-from patchwork_automaton.rl.hartford_schedule import (
+from servo.rl.hartford_schedule import (
     MAX_GAME_SEED, evaluation_game_count, evaluation_schedule, evaluation_seed_bounds,
     previous_checkpoints, training_schedule, training_seed_bounds)
 

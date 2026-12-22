@@ -12,12 +12,12 @@ class CriticWarmupTests(unittest.TestCase):
         import keras
         import numpy as np
         import tensorflow as tf
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.experiment import TrajectoryWriter
-        from patchwork_automaton.neural.model import SeparateActorCritic
-        from patchwork_automaton.neural.rustmage_features import RustMageEncoder
-        from patchwork_automaton.neural.streaming_ppo import StreamingPPOTrainer
-        from patchwork_automaton.neural.training import Sample
+        from servo.neural.batching import example_batch
+        from servo.neural.experiment import TrajectoryWriter
+        from servo.neural.model import SeparateActorCritic
+        from servo.neural.rustmage_features import RustMageEncoder
+        from servo.neural.streaming_ppo import StreamingPPOTrainer
+        from servo.neural.training import Sample
         keras.utils.set_random_seed(19)
         encoder = RustMageEncoder()
         model = SeparateActorCritic(encoder.card_count, encoder.feature_spec,
@@ -105,8 +105,8 @@ class CriticWarmupTests(unittest.TestCase):
 
     def test_rejects_shared_model_invalid_budget_and_restores_after_failure(self):
         from dataclasses import replace
-        from patchwork_automaton.neural.experiment import read_trajectory, TrajectoryWriter
-        from patchwork_automaton.neural.streaming_ppo import StreamingPPOTrainer
+        from servo.neural.experiment import read_trajectory, TrajectoryWriter
+        from servo.neural.streaming_ppo import StreamingPPOTrainer
         with tempfile.TemporaryDirectory() as directory:
             model,trainer,trajectories = self.fixture(directory)
             shared = StreamingPPOTrainer(model.actor,seed=29,batch_size=2,epochs=1)

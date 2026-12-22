@@ -8,10 +8,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from patchwork_automaton.core import Handle, Option
-from patchwork_automaton.neural.rustmage_observation import learning_observation
-from patchwork_automaton.neural.standard_inference import StandardInferencePolicy
-from patchwork_automaton.hartford.hartford_native_features import NativeDecision, NativeEncoder, VERSION, catalog
+from servo.core import Handle, Option
+from servo.neural.rustmage_observation import learning_observation
+from servo.neural.standard_inference import StandardInferencePolicy
+from servo.hartford.hartford_native_features import NativeDecision, NativeEncoder, VERSION, catalog
 
 
 def position(*options):
@@ -113,7 +113,7 @@ def test_root_and_interval_choices_are_recorded_alongside_sampled_digits():
 
 
 def test_large_payment_records_all_nonforced_color_allocations():
-    from patchwork_automaton.backends.rustmage import domain_action
+    from servo.backends.rustmage import domain_action
     samples = []
     actor, batcher = policy(sink=SimpleNamespace(write=samples.append))
     actor.rng = LastChoice()
@@ -148,8 +148,8 @@ def test_failed_later_factor_does_not_publish_an_incomplete_response():
 
 
 def test_native_factor_records_round_trip_without_losing_provenance(tmp_path):
-    from patchwork_automaton.neural.rollout_records import TrajectoryWriter, read_trajectory
-    from patchwork_automaton.hartford.hartford_native_features import pack
+    from servo.neural.rollout_records import TrajectoryWriter, read_trajectory
+    from servo.hartford.hartford_native_features import pack
     writer = TrajectoryWriter(tmp_path / 'choices.pkl.gz')
     actor, _ = policy(sink=writer)
     option = Option('domain:x_choice', 'integer', 'X', dict(intervals=[dict(minimum=0, maximum=999)]))
@@ -169,8 +169,8 @@ def test_greedy_behavior_cannot_be_mislabeled_as_sampled_ppo():
 
 
 def test_selfplay_worker_metadata_preserves_each_models_own_encoder(monkeypatch):
-    from patchwork_automaton.rl import standard_selfplay_processes as processes
-    from patchwork_automaton.neural.compact_identity import IdentityEncoder, VERSION as IDENTITY
+    from servo.rl import standard_selfplay_processes as processes
+    from servo.neural.compact_identity import IdentityEncoder, VERSION as IDENTITY
     metadata = []
     monkeypatch.setattr(processes, 'InferenceProcessGroup', lambda *args, **kwargs: object())
     monkeypatch.setattr(processes, 'ProcessPoolExecutor',

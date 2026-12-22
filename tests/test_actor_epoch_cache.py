@@ -23,8 +23,8 @@ class ActorEpochCacheTests(unittest.TestCase):
         return model, trainer, paths
 
     def batch_bytes(self, paths):
-        from patchwork_automaton.neural.experiment import read_trajectory
-        from patchwork_automaton.neural.features import collate
+        from servo.neural.experiment import read_trajectory
+        from servo.neural.features import collate
         records = list(read_trajectory(paths[0]['path']))[:2]
         inputs = collate([s.arrays for s in records])
         inputs['memory_in'] = np.stack([s.memory for s in records])
@@ -35,7 +35,7 @@ class ActorEpochCacheTests(unittest.TestCase):
         # A fixture-only guard schedule ensures both epochs reuse the same
         # shuffled inputs three times. Both implementations run the identical
         # real forwards, gradients, rollbacks and effective learning rates.
-        import patchwork_automaton.neural.streaming_ppo as streaming
+        import servo.neural.streaming_ppo as streaming
         original = streaming._guard_status
         calls = []
         def guard(*args):
@@ -96,7 +96,7 @@ class ActorEpochCacheTests(unittest.TestCase):
                 self.assertEqual(x['numerical_gathers']-y['numerical_gathers'], 4*expected)
 
     def test_epoch_caches_close_after_prefetch_join_on_failure_and_reject_oom(self):
-        from patchwork_automaton.neural.packed_rollouts import DevicePolicyBatchCache
+        from servo.neural.packed_rollouts import DevicePolicyBatchCache
         import tensorflow as tf
         original_put = DevicePolicyBatchCache.put
         original_close = DevicePolicyBatchCache.close
@@ -136,8 +136,8 @@ class ActorEpochCacheTests(unittest.TestCase):
             self.assertLessEqual(upload.call_count, trainer.prefetch_batches)
 
     def test_validation_and_critic_warmup_never_create_actor_epoch_cache(self):
-        from patchwork_automaton.neural.streaming_ppo import StreamingPPOTrainer
-        from patchwork_automaton.neural.packed_rollouts import DevicePolicyBatchCache
+        from servo.neural.streaming_ppo import StreamingPPOTrainer
+        from servo.neural.packed_rollouts import DevicePolicyBatchCache
         for invalid in (True, -1, .5):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'Actor epoch cache budget'):
                 StreamingPPOTrainer(object(), actor_epoch_cache_bytes=invalid)
@@ -156,7 +156,7 @@ class ActorEpochCacheTests(unittest.TestCase):
             self.assertEqual(result['pipeline']['actor_epoch_cache_uploads'], 0)
 
     def test_rejected_epoch_releases_cache_before_early_stop(self):
-        import patchwork_automaton.neural.streaming_ppo as streaming
+        import servo.neural.streaming_ppo as streaming
         with tempfile.TemporaryDirectory() as directory:
             _, trainer, paths = self.fixture(directory)
             trainer.actor_epoch_cache_device = '/CPU:0'

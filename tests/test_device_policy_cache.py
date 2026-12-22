@@ -31,7 +31,7 @@ class DevicePolicyCacheTests(unittest.TestCase):
             np.testing.assert_array_equal(source, tensor.numpy())
 
     def test_exact_tensor_values_metadata_once_upload_freeze_and_release(self):
-        from patchwork_automaton.neural.packed_rollouts import DevicePolicyBatchCache
+        from servo.neural.packed_rollouts import DevicePolicyBatchCache
         batch = self.batch()
         size = sum(x.nbytes for x in [*batch[0].values(), *batch[1:]])
         cache = DevicePolicyBatchCache(device='/CPU:0', max_bytes=size)
@@ -61,7 +61,7 @@ class DevicePolicyCacheTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'closed'): cache.get((0, 1))
 
     def test_budget_admission_is_prefix_and_fallback_is_counted_once(self):
-        from patchwork_automaton.neural.packed_rollouts import DevicePolicyBatchCache
+        from servo.neural.packed_rollouts import DevicePolicyBatchCache
         batch = self.batch()
         size = sum(x.nbytes for x in [*batch[0].values(), *batch[1:]])
         cache = DevicePolicyBatchCache(device='/CPU:0', max_bytes=size + 1)
@@ -89,7 +89,7 @@ class DevicePolicyCacheTests(unittest.TestCase):
 
     def test_invalid_budget_device_and_soft_placement_rejected_without_replay(self):
         import tensorflow as tf
-        from patchwork_automaton.neural.packed_rollouts import DevicePolicyBatchCache
+        from servo.neural.packed_rollouts import DevicePolicyBatchCache
         for invalid in (True, -1, 1.5):
             with self.subTest(budget=invalid), self.assertRaises(ValueError):
                 DevicePolicyBatchCache(device='/CPU:0', max_bytes=invalid)
@@ -115,8 +115,8 @@ class DevicePolicyCacheTests(unittest.TestCase):
 
     def test_concurrent_update_cpu_tensor_cache_exact_full_and_prefix_fallback(self):
         from test_critic_warmup import CriticWarmupTests
-        from patchwork_automaton.neural.experiment import read_trajectory
-        from patchwork_automaton.neural.features import collate
+        from servo.neural.experiment import read_trajectory
+        from servo.neural.features import collate
         for requested, host_fallback in ((0, True), ('prefix', True), (10**8, True), ('prefix', False)):
             with self.subTest(budget=requested, host_fallback=host_fallback), tempfile.TemporaryDirectory() as directory:
                 fixture = CriticWarmupTests()
@@ -166,7 +166,7 @@ class DevicePolicyCacheTests(unittest.TestCase):
 
     def test_device_references_release_after_measurement_and_optimizer_exceptions(self):
         from test_critic_warmup import CriticWarmupTests
-        from patchwork_automaton.neural.packed_rollouts import DevicePolicyBatchCache
+        from servo.neural.packed_rollouts import DevicePolicyBatchCache
         original = DevicePolicyBatchCache.close
         for method in ('measure_with_drift', 'step'):
             closed = []

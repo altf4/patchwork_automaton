@@ -4,19 +4,19 @@ from dataclasses import replace
 from importlib.resources import files
 import unittest
 
-from patchwork_automaton.burn_semantics import CARD_REGISTRY as CARDS
-from patchwork_automaton.semantics import (
+from servo.burn_semantics import CARD_REGISTRY as CARDS
+from servo.semantics import (
     INITIAL_CARDS, AbilityKind as A, EffectKind as E, CostKind as C,
     Color, Keyword as K, QuantityKind as Q, Recipient as R,
     ObjectFilter as F, Condition as D, RuleTag as G, Coverage,
     UNKNOWN_CARD, encode_card, lookup_visible,
 )
-from patchwork_automaton.core import Handle, ObjectView
+from servo.core import Handle, ObjectView
 
 
 class BurnSemanticsTests(unittest.TestCase):
     def test_whole_deck_has_reviewed_distinct_identities_and_numeric_annotations(self):
-        deck=json.loads(files('patchwork_automaton').joinpath('data/modern-burn-2026-10-04.json').read_text())
+        deck=json.loads(files('servo').joinpath('data/modern-burn-2026-10-04.json').read_text())
         names=[c['name'].replace('Wear/Tear','Wear // Tear') for side in ('mainboard','sideboard') for c in deck[side]]
         self.assertEqual(len(names),26)
         self.assertEqual(len({CARDS[n].id for n in names}),26)
@@ -102,8 +102,8 @@ from test_neural import AVAILABLE, observation
 class BurnTensorTests(unittest.TestCase):
     def test_annotations_reach_model_and_rule_tags_change_tensors(self):
         import numpy as np
-        from patchwork_automaton.neural.features import Encoder, semantic_rows, SEMANTIC_WIDTH, FEATURE_VERSION
-        from patchwork_automaton.neural.policy import untrained_policy
+        from servo.neural.features import Encoder, semantic_rows, SEMANTIC_WIDTH, FEATURE_VERSION
+        from servo.neural.policy import untrained_policy
         obs=observation()
         objects={Handle('xmage','object',name):ObjectView(Handle('xmage','object',name),name,'battlefield',obs.actor)
                  for name in CARDS}

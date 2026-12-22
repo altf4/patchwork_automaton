@@ -4,23 +4,23 @@ from collections import Counter
 import unittest
 import numpy as np
 
-from patchwork_automaton.belief.deck_match import FirstGame
-from patchwork_automaton.belief.sampler import Position, UnsupportedPosition
-from patchwork_automaton.belief.schema import E, S
-from patchwork_automaton.belief.recognition.api import Recognition, make_main, template
-from patchwork_automaton.belief.recognition.bank import Bank
-from patchwork_automaton.belief.shared.calibrate import optimum
-from patchwork_automaton.belief.recognition.conditioning import GRID, GROUPS, choose, law
-from patchwork_automaton.belief.recognition.posterior import (
+from servo.belief.deck_match import FirstGame
+from servo.belief.sampler import Position, UnsupportedPosition
+from servo.belief.schema import E, S
+from servo.belief.recognition.api import Recognition, make_main, template
+from servo.belief.recognition.bank import Bank
+from servo.belief.shared.calibrate import optimum
+from servo.belief.recognition.conditioning import GRID, GROUPS, choose, law
+from servo.belief.recognition.posterior import (
     coherent,
     setting,
     top_names,
     labels_for,
 )
-from patchwork_automaton.belief.recognition.public import QUEUES, encode, queue_id, stream
-from patchwork_automaton.belief.recognition.space import Space, unpack
-from patchwork_automaton.belief.recognition.templates import best, quantiles, refine
-from patchwork_automaton.belief.recognition.worlds import distribution, ranked
+from servo.belief.recognition.public import QUEUES, encode, queue_id, stream
+from servo.belief.recognition.space import Space, unpack
+from servo.belief.recognition.templates import best, quantiles, refine
+from servo.belief.recognition.worlds import distribution, ranked
 
 
 def mini():

@@ -8,12 +8,12 @@ import asyncio,collections,json,sys
 from pathlib import Path
 from types import SimpleNamespace
 import numpy as np
-from patchwork_automaton.neural.rollout_records import read_trajectory
-from patchwork_automaton.neural.standard_policy import StandardPolicy
-from patchwork_automaton.neural.batching import InferenceBatcher
-from patchwork_automaton.neural.direct_standard import library,string
-from patchwork_automaton.neural.standard_features import StandardEncoder
-from patchwork_automaton.rl import standard_direct
+from servo.neural.rollout_records import read_trajectory
+from servo.neural.standard_policy import StandardPolicy
+from servo.neural.batching import InferenceBatcher
+from servo.neural.direct_standard import library,string
+from servo.neural.standard_features import StandardEncoder
+from servo.rl import standard_direct
 from examples.experiment_hartford_identity import with_executor_shutdown
 
 async def main(root,dest):

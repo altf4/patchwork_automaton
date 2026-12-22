@@ -1,7 +1,7 @@
 """Input parity, role ordering, dataset boundaries and sparse training checks."""
 import unittest
 import numpy as np
-from patchwork_automaton.neural.compact_standard import SPEC,KINDS,ROLE,LOCAL,encode,restore,pack
+from servo.neural.compact_standard import SPEC,KINDS,ROLE,LOCAL,encode,restore,pack
 from examples.experiment_compact_standard import schedule
 
 
@@ -57,7 +57,7 @@ class NeuralTests(unittest.TestCase):
     def test_sparse_batching_segmented_loss_and_learning(self):
         import tensorflow as tf
         import keras
-        from patchwork_automaton.neural.compact_standard_model import TensorStore,CompactStandardPolicy,objective
+        from servo.neural.compact_standard_model import TensorStore,CompactStandardPolicy,objective
         keras.utils.set_random_seed(24)
         records=[encode(fixture(2),action=1),encode(fixture(3),action=2)]
         with tf.device('/CPU:0'):

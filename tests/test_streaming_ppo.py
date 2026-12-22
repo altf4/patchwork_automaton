@@ -9,7 +9,7 @@ from test_neural import AVAILABLE
 @unittest.skipUnless(AVAILABLE,'Install neural dependencies with uv')
 class StreamingPPOTests(unittest.TestCase):
     def test_value_diagnostics_distinguish_constant_bias_from_prediction(self):
-        from patchwork_automaton.neural.ppo import value_prediction_diagnostics
+        from servo.neural.ppo import value_prediction_diagnostics
         constant = value_prediction_diagnostics([1,1,1,-1,100], [.5,.5,.5,.5,100], [1,1,1,1,0])
         self.assertEqual(constant['samples'], 4)
         self.assertEqual(constant['mse'], .75)
@@ -24,10 +24,10 @@ class StreamingPPOTests(unittest.TestCase):
 
     def test_global_shuffle_mixes_games_and_preserves_sample_alignment(self):
         import numpy as np
-        from patchwork_automaton.neural.streaming_ppo import StreamingPPOTrainer
-        from patchwork_automaton.neural.experiment import read_trajectory, TrajectoryWriter
-        from patchwork_automaton.neural.training import Sample
-        from patchwork_automaton.neural.ppo import normalized_advantages
+        from servo.neural.streaming_ppo import StreamingPPOTrainer
+        from servo.neural.experiment import read_trajectory, TrajectoryWriter
+        from servo.neural.training import Sample
+        from servo.neural.ppo import normalized_advantages
         with tempfile.TemporaryDirectory() as directory:
             model, originals = self.fixture(directory)
             trajectories = []
@@ -90,8 +90,8 @@ class StreamingPPOTests(unittest.TestCase):
 
     def test_cached_shared_validation_matches_uncached_separate_passes(self):
         import numpy as np
-        from patchwork_automaton.neural.streaming_ppo import StreamingPPOTrainer
-        from patchwork_automaton.neural.experiment import read_trajectory
+        from servo.neural.streaming_ppo import StreamingPPOTrainer
+        from servo.neural.experiment import read_trajectory
         with tempfile.TemporaryDirectory() as directory:
             model, trajectories = self.fixture(Path(directory)/'first')
             other, _ = self.fixture(Path(directory)/'second')
@@ -104,7 +104,7 @@ class StreamingPPOTests(unittest.TestCase):
             # Keep the former two-forward validation as an independent oracle.
             uncached.measure_with_drift = lambda *args: (uncached.measure(*args[:-1]),
                                                         uncached.drift(args[0], args[-1]))
-            with patch('patchwork_automaton.neural.streaming_ppo.read_trajectory', wraps=read_trajectory) as reads:
+            with patch('servo.neural.streaming_ppo.read_trajectory', wraps=read_trajectory) as reads:
                 reference = uncached.update_files(trajectories)
                 uncached_reads = reads.call_count
                 reads.reset_mock()
@@ -124,7 +124,7 @@ class StreamingPPOTests(unittest.TestCase):
 
     def test_rollout_cache_accounts_for_views_and_obeys_small_budget(self):
         import numpy as np
-        from patchwork_automaton.neural.rollout_cache import RolloutCache, retained_bytes
+        from servo.neural.rollout_cache import RolloutCache, retained_bytes
         array = np.ones(1000, np.float32)
         self.assertGreaterEqual(retained_bytes(array[:1]), array.nbytes)
         external = np.frombuffer(bytearray(10000), dtype=np.uint8)
@@ -138,11 +138,11 @@ class StreamingPPOTests(unittest.TestCase):
 
     def fixture(self, directory, *, missing_behavior=False):
         import numpy as np
-        from patchwork_automaton.neural.policy import untrained_policy
-        from patchwork_automaton.neural.scenarios import sample
-        from patchwork_automaton.neural.features import collate
-        from patchwork_automaton.neural.training import Sample
-        from patchwork_automaton.neural.experiment import TrajectoryWriter
+        from servo.neural.policy import untrained_policy
+        from servo.neural.scenarios import sample
+        from servo.neural.features import collate
+        from servo.neural.training import Sample
+        from servo.neural.experiment import TrajectoryWriter
         policy=untrained_policy(seed=19,width=16,memory_size=16,blocks=1,stable_heads=True)
         rng=np.random.default_rng(20);trajectories=[]
         for index,reward in enumerate((1.,-1.)):
@@ -162,8 +162,8 @@ class StreamingPPOTests(unittest.TestCase):
 
     def test_streamed_epochs_are_guarded_and_use_terminal_returns(self):
         import numpy as np
-        from patchwork_automaton.neural.streaming_ppo import StreamingPPOTrainer
-        from patchwork_automaton.neural.experiment import read_trajectory
+        from servo.neural.streaming_ppo import StreamingPPOTrainer
+        from servo.neural.experiment import read_trajectory
         with tempfile.TemporaryDirectory() as directory:
             model,trajectories=self.fixture(directory)
             before=[s.log_probs.copy() for t in trajectories for s in read_trajectory(t['path'])]
@@ -181,7 +181,7 @@ class StreamingPPOTests(unittest.TestCase):
             self.assertTrue(all(np.isfinite(v).all() for v in model.get_weights()))
 
     def test_missing_behavior_or_nonterminal_rewards_cannot_train(self):
-        from patchwork_automaton.neural.streaming_ppo import StreamingPPOTrainer
+        from servo.neural.streaming_ppo import StreamingPPOTrainer
         with tempfile.TemporaryDirectory() as directory:
             model,trajectories=self.fixture(directory,missing_behavior=True)
             trainer=StreamingPPOTrainer(model,batch_size=2,epochs=1)
@@ -190,7 +190,7 @@ class StreamingPPOTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'terminal win/loss/draw'):trainer.update_files(trajectories)
 
     def test_incomplete_trajectory_is_rejected(self):
-        from patchwork_automaton.neural.streaming_ppo import StreamingPPOTrainer
+        from servo.neural.streaming_ppo import StreamingPPOTrainer
         with tempfile.TemporaryDirectory() as directory:
             model,trajectories=self.fixture(directory);trajectories[0]['samples']+=1
             trainer=StreamingPPOTrainer(model,batch_size=2,epochs=1)
@@ -198,8 +198,8 @@ class StreamingPPOTests(unittest.TestCase):
 
     def test_checkpoint_restores_ppo_optimizer_and_sampling_rng(self):
         import numpy as np
-        from patchwork_automaton.neural.streaming_ppo import StreamingPPOTrainer
-        from patchwork_automaton.neural.experiment import save_checkpoint,load_checkpoint
+        from servo.neural.streaming_ppo import StreamingPPOTrainer
+        from servo.neural.experiment import save_checkpoint,load_checkpoint
         with tempfile.TemporaryDirectory() as directory:
             model,trajectories=self.fixture(directory)
             config=dict(algorithm='ppo',learning_rate=.0001,train_batch=2,ppo_epochs=2,

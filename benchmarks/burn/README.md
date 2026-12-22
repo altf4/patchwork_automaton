@@ -122,7 +122,7 @@ learning curves.
 
 ## Reproduce
 
-Run from the `patchwork_automaton` repository root. The existing Python virtual
+Run from the `servo` repository root. The existing Python virtual
 environment and trusted local rollout/checkpoint files are required. Exporting
 and validating create new directories and refuse to overwrite an existing
 archive. The results JSON is portable; the 12 MiB numeric fixture and larger
@@ -141,7 +141,7 @@ CARGO_TARGET_DIR="$PWD/.local/burn-target" \
 .venv/bin/python benchmarks/burn/tensorflow_reference.py validate \
   --fixture .local/burn-repeat/fixture --output .local/burn-repeat/tf-validation
 
-RAYON_NUM_THREADS=1 .local/burn-target/release/patchwork-burn-benchmark \
+RAYON_NUM_THREADS=1 .local/burn-target/release/servo-burn-benchmark \
   validate .local/burn-repeat/fixture .local/burn-repeat/burn-validation
 
 .venv/bin/python benchmarks/burn/compare.py \
@@ -155,10 +155,10 @@ TF_NUM_INTRAOP_THREADS=1 TF_NUM_INTEROP_THREADS=4 \
   --fixture .local/burn-repeat/fixture --output .local/burn-repeat/tensorflow.json \
   --trials 7 --train-steps 20
 
-RAYON_NUM_THREADS=1 .local/burn-target/release/patchwork-burn-benchmark \
+RAYON_NUM_THREADS=1 .local/burn-target/release/servo-burn-benchmark \
   bench .local/burn-repeat/fixture .local/burn-repeat/burn-1.json 7 20
 
-RAYON_NUM_THREADS=4 .local/burn-target/release/patchwork-burn-benchmark \
+RAYON_NUM_THREADS=4 .local/burn-target/release/servo-burn-benchmark \
   bench .local/burn-repeat/fixture .local/burn-repeat/burn-4.json 7 20
 
 .venv/bin/python benchmarks/burn/summarize.py \

@@ -9,8 +9,8 @@ import asyncio
 import json
 from pathlib import Path
 
-from patchwork_automaton.core import CardSpec,DeckSpec,Response
-from patchwork_automaton.rl import XMageSelfPlay,EpisodeEnd
+from servo.core import CardSpec,DeckSpec,Response
+from servo.rl import XMageSelfPlay,EpisodeEnd
 
 
 def smoke_response(obs):

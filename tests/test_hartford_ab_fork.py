@@ -9,8 +9,8 @@ import unittest
 from unittest.mock import patch
 
 from examples import train_hartford_ppo as driver
-from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
-from patchwork_automaton.rl.hartford_ab import training_schedule
+from servo.baselines.standard_decks import HARTFORD_DECKS
+from servo.rl.hartford_ab import training_schedule
 import test_hartford_driver as fixtures
 
 
@@ -115,10 +115,10 @@ class ForkTests(unittest.TestCase):
 
     def test_full_neural_optimizer_and_rng_restore(self):
         import numpy as np
-        from patchwork_automaton.neural.compact_standard_model import CompactActorCritic
-        from patchwork_automaton.neural.compact_identity_model import transfer_v1
-        from patchwork_automaton.neural.experiment import make_trainer, save_checkpoint, load_checkpoint
-        from patchwork_automaton.neural.standard_policy import StandardPolicy
+        from servo.neural.compact_standard_model import CompactActorCritic
+        from servo.neural.compact_identity_model import transfer_v1
+        from servo.neural.experiment import make_trainer, save_checkpoint, load_checkpoint
+        from servo.neural.standard_policy import StandardPolicy
         old = CompactActorCritic()
         old(old.example_inputs())
         model = transfer_v1(old)
@@ -154,7 +154,7 @@ class MixedScriptRecoveryTests(unittest.TestCase):
     def test_mixed_collector_routes_script_without_neural_version(self):
         from concurrent.futures import Future
         from types import SimpleNamespace
-        from patchwork_automaton.rl import standard_selfplay_processes as transport
+        from servo.rl import standard_selfplay_processes as transport
         async def refresh():
             return {}
         collector = object.__new__(transport.StandardSelfplayCollector)

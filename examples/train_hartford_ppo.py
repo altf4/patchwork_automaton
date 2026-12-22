@@ -19,12 +19,12 @@ import shutil
 import tempfile
 import time
 
-from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
-from patchwork_automaton.rl.hartford_preflight import hartford_preflight, require_hartford_ready
-from patchwork_automaton.rl.hartford_schedule import (
+from servo.baselines.standard_decks import HARTFORD_DECKS
+from servo.rl.hartford_preflight import hartford_preflight, require_hartford_ready
+from servo.rl.hartford_schedule import (
     training_schedule, previous_checkpoints, evaluation_game_count,
     training_seed_bounds, evaluation_seed_bounds)
-from patchwork_automaton.rl.standard_ppo import validate_collection, cleanup_rollouts
+from servo.rl.standard_ppo import validate_collection, cleanup_rollouts
 from examples.train_standard_ppo import CHECKPOINT_FILES, Resources, checkpoint_hashes
 
 
@@ -74,7 +74,7 @@ def checkpoint_bundle_sha256(path):
 
 def configure_fork(config, args):
     """Admit the fixed 50-round comparison without resetting training state."""
-    from patchwork_automaton.rl.hartford_ab import EXTERNAL_BASE, PARENT_ROUND
+    from servo.rl.hartford_ab import EXTERNAL_BASE, PARENT_ROUND
     recipe = args.opponent_recipe
     if recipe is None:
         if args.resume:
@@ -182,7 +182,7 @@ def prepare_fork_checkpoint(output, config):
 
 def planned_training(config, number):
     if 'fork' in config:
-        from patchwork_automaton.rl.hartford_ab import training_schedule as fork_schedule
+        from servo.rl.hartford_ab import training_schedule as fork_schedule
         return fork_schedule(tuple(HARTFORD_DECKS), round_id=number, seed=config['seed'],
             recipe=config['opponent_recipe'])
     return training_schedule(tuple(HARTFORD_DECKS), round_id=number, seed=config['seed'])
@@ -191,7 +191,7 @@ def planned_training(config, number):
 def source_manifest(root=None):
     root = Path(root or PROJECT)
     paths = [p for folder in ('src', 'examples') for p in (root / folder).rglob('*.py')]
-    paths.extend((root / 'src/patchwork_automaton/data').glob('*.json'))
+    paths.extend((root / 'src/servo/data').glob('*.json'))
     paths.append(root / 'scripts/build-direct-standard.py')
     return {str(path.relative_to(root)): sha256(path) for path in sorted(paths)}
 
@@ -291,8 +291,8 @@ def adopt_collection_policy(output, previous_source, previous_guard, config, pin
         raise ValueError('Collection amendment permits only mixed opponents and the approved 20-second deadline')
     if source_manifest(previous_source)!=old['pins']['source']:raise ValueError('Original frozen source changed')
     changed={p for p in old['pins']['source'].keys()|pins['source'].keys() if old['pins']['source'].get(p)!=pins['source'].get(p)}
-    permitted={'examples/train_hartford_ppo.py','src/patchwork_automaton/neural/inference_processes.py',
-        'src/patchwork_automaton/rl/standard_selfplay_processes.py','src/patchwork_automaton/rl/hartford_evaluation.py'}
+    permitted={'examples/train_hartford_ppo.py','src/servo/neural/inference_processes.py',
+        'src/servo/rl/standard_selfplay_processes.py','src/servo/rl/hartford_evaluation.py'}
     if changed!=permitted:raise ValueError('Collection amendment changed unrelated source')
     before,after=deepcopy(old['pins']['readiness']),deepcopy(pins['readiness'])
     for value in (before,after):
@@ -427,18 +427,18 @@ def configuration(args):
 def initialize_random(config, *, device='gpu'):
     """Construct the configured model; identity transfer starts fresh optimizers."""
     import keras
-    from patchwork_automaton.neural.batching import model_example_batch
-    from patchwork_automaton.neural.devices import device_scope
-    from patchwork_automaton.neural.experiment import make_trainer
-    from patchwork_automaton.neural.model import SeparateActorCritic
-    from patchwork_automaton.neural.recurrent import configure_gru_backend
-    from patchwork_automaton.neural.standard_features import StandardEncoder
+    from servo.neural.batching import model_example_batch
+    from servo.neural.devices import device_scope
+    from servo.neural.experiment import make_trainer
+    from servo.neural.model import SeparateActorCritic
+    from servo.neural.recurrent import configure_gru_backend
+    from servo.neural.standard_features import StandardEncoder
     keras.utils.set_random_seed(config['weight_seed'])
     encoder = StandardEncoder()
     with device_scope(device):
         if config.get('architecture')=='compact-identity-standard-v2':
-            from patchwork_automaton.neural.standard_policy import StandardPolicy
-            from patchwork_automaton.neural.compact_identity_model import transfer_v1
+            from servo.neural.standard_policy import StandardPolicy
+            from servo.neural.compact_identity_model import transfer_v1
             path=Path(config['initialize_from'])
             if sha256(path)!=config['initialize_from_sha256']:
                 raise ValueError('Initialization checkpoint changed')
@@ -449,7 +449,7 @@ def initialize_random(config, *, device='gpu'):
             if sha256(path)!=config['initialize_from_sha256']:
                 raise ValueError('Initialization checkpoint changed during transfer')
         elif config.get('architecture')=='compact-standard-v1':
-            from patchwork_automaton.neural.compact_standard_model import CompactActorCritic
+            from servo.neural.compact_standard_model import CompactActorCritic
             model=CompactActorCritic(encoder.card_count,encoder.feature_spec,
                 actor_width=config['actor_width'],critic_width=config['critic_width'])
         else:
@@ -464,7 +464,7 @@ def initialize_random(config, *, device='gpu'):
 
 def training_state(model, trainer):
     import numpy as np
-    from patchwork_automaton.neural.inference_processes import weights_digest
+    from servo.neural.inference_processes import weights_digest
     return (weights_digest(model.get_weights()),
         weights_digest([np.asarray(v) for v in trainer.optimizer.variables]),
         weights_digest([np.asarray(v) for v in trainer.critic_optimizer.variables]),
@@ -744,10 +744,10 @@ async def collect_round(*, planned, number, directory, collectors, pin_opponent,
 
 def verify_behavior(model, rows):
     import numpy as np
-    from patchwork_automaton.neural.devices import device_scope
-    from patchwork_automaton.neural.features import collate
-    from patchwork_automaton.neural.batching import record_batch
-    from patchwork_automaton.neural.rollout_records import read_trajectory
+    from servo.neural.devices import device_scope
+    from servo.neural.features import collate
+    from servo.neural.batching import record_batch
+    from servo.neural.rollout_records import read_trajectory
     checked = 0
     for row in rows[::max(1, len(rows) // 24)]:
         for trajectory in row['trajectories']:
@@ -803,8 +803,8 @@ async def run(args):
         print(json.dumps(dict(status=prepared['status'], output=str(args.output),
             checkpoint_zero=prepared['checkpoints']['0']), indent=2), flush=True)
         return prepared
-    os.environ.update(PATCHWORK_STANDARD_PLAYBACK=args.playback, PATCHWORK_ROLLOUT_STORAGE='pickle',
-                      PATCHWORK_OBSERVATION_PIPELINE='python')
+    os.environ.update(SERVO_STANDARD_PLAYBACK=args.playback, SERVO_ROLLOUT_STORAGE='pickle',
+                      SERVO_OBSERVATION_PIPELINE='python')
     if os.environ.get('KERAS_BACKEND', 'tensorflow') != 'tensorflow':
         raise ValueError('Hartford PPO requires the TensorFlow Keras backend')
     for key, value in dict(KERAS_BACKEND='tensorflow', TF_ENABLE_ONEDNN_OPTS='0',
@@ -813,16 +813,16 @@ async def run(args):
         os.environ.setdefault(key, value)
     import keras
     import numpy as np
-    from patchwork_automaton.neural.batching import model_example_batch
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope, assert_model_device
-    from patchwork_automaton.neural.experiment import load_checkpoint, save_checkpoint
-    from patchwork_automaton.neural.host_memory import HostMemoryReclaimer
-    from patchwork_automaton.neural.inference_processes import weights_digest
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.neural.update_pipeline import resolve_update_pipeline, apply_update_pipeline
-    from patchwork_automaton.neural.validation import GameValidator, training_normalization
-    from patchwork_automaton.rl.hartford_evaluation import evaluate_checkpoint
-    from patchwork_automaton.rl.standard_selfplay_processes import StandardSelfplayCollector
+    from servo.neural.batching import model_example_batch
+    from servo.neural.devices import configure_runtime, device_scope, assert_model_device
+    from servo.neural.experiment import load_checkpoint, save_checkpoint
+    from servo.neural.host_memory import HostMemoryReclaimer
+    from servo.neural.inference_processes import weights_digest
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.neural.update_pipeline import resolve_update_pipeline, apply_update_pipeline
+    from servo.neural.validation import GameValidator, training_normalization
+    from servo.rl.hartford_evaluation import evaluate_checkpoint
+    from servo.rl.standard_selfplay_processes import StandardSelfplayCollector
     from examples.train_rustmage import place_trainer
 
     configure_runtime('gpu')
@@ -876,7 +876,7 @@ async def run(args):
         trainer.measurement_workers = 1
         trainer.prefetch_batches = 0
         report['runtime_policy'] = memory_runtime_policy(config)
-        from patchwork_automaton.neural.standard_features import STANDARD_CANDIDATE_LIMIT
+        from servo.neural.standard_features import STANDARD_CANDIDATE_LIMIT
         report['action_candidate_policy'] = dict(limit=STANDARD_CANDIDATE_LIMIT,
             retained='deterministic legal prefix', selection='sampled temperature 1')
         atomic_json(report_path, report)

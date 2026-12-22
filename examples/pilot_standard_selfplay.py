@@ -6,15 +6,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from examples.train_standard_ppo import Resources, checkpoint_hashes, sha, source_hashes
-from patchwork_automaton.rl.standard_ppo import schedule, validate_collection
-from patchwork_automaton.rl.standard_selfplay_processes import StandardSelfplayCollector
+from servo.rl.standard_ppo import schedule, validate_collection
+from servo.rl.standard_selfplay_processes import StandardSelfplayCollector
 
 
 async def run(args):
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope, assert_model_device
-    from patchwork_automaton.neural.experiment import atomic_json
-    from patchwork_automaton.neural.inference_processes import weights_digest
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
+    from servo.neural.devices import configure_runtime, device_scope, assert_model_device
+    from servo.neural.experiment import atomic_json
+    from servo.neural.inference_processes import weights_digest
+    from servo.neural.standard_policy import StandardPolicy
 
     if args.games != 240 or args.round != 201:
         raise ValueError('Collection smoke is fixed at 240 games in fork round 201')

@@ -6,8 +6,8 @@ if AVAILABLE:
     import numpy as np
     import tensorflow as tf
     import keras
-    from patchwork_automaton.neural.ppo import PPOTrainer, clipped_surrogate, normalized_advantages
-    from patchwork_automaton.neural.batching import example_batch
+    from servo.neural.ppo import PPOTrainer, clipped_surrogate, normalized_advantages
+    from servo.neural.batching import example_batch
 
 
 @unittest.skipUnless(AVAILABLE, 'Install neural dependencies with uv')

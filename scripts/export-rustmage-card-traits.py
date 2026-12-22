@@ -23,7 +23,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = Path(__file__).with_name('rustmage-card-traits.rs')
 LEGACY_HELPER = HELPER.with_name('rustmage-card-traits-legacy.rs')
-DEFAULT_OUTPUT = ROOT / 'src/patchwork_automaton/data/rustmage-card-traits.json'
+DEFAULT_OUTPUT = ROOT / 'src/servo/data/rustmage-card-traits.json'
 SCHEMA = 1
 COLORS = ('white', 'blue', 'black', 'red', 'green', 'colorless')
 TYPES = ('creature', 'land', 'sorcery', 'instant', 'artifact', 'enchantment', 'planeswalker', 'kindred', 'battle')

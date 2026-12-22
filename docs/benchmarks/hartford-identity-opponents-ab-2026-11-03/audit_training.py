@@ -54,7 +54,7 @@ def finite_checkpoint(folder):
 
 def audit_arm(launch, name):
     from examples.train_hartford_ppo import planned_training, checkpoint_hashes, source_manifest
-    from patchwork_automaton.rl.standard_ppo import validate_collection
+    from servo.rl.standard_ppo import validate_collection
     root = Path(launch['arms'][name]['output'])
     report = read(root / 'report.json')
     config = report['config']

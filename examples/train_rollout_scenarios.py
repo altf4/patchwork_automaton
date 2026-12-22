@@ -13,11 +13,11 @@ import json
 from pathlib import Path
 import shutil
 import numpy as np
-from patchwork_automaton.neural.policy import NeuralPolicy,untrained_policy
-from patchwork_automaton.neural.batching import BatchedPolicy,InferenceBatcher
-from patchwork_automaton.neural.experiment import TrajectoryWriter,make_trainer,save_checkpoint,atomic_json
-from patchwork_automaton.neural.scenarios import TASKS
-from patchwork_automaton.neural.episodes import ScenarioEpisode,CastBoltEpisode
+from servo.neural.policy import NeuralPolicy,untrained_policy
+from servo.neural.batching import BatchedPolicy,InferenceBatcher
+from servo.neural.experiment import TrajectoryWriter,make_trainer,save_checkpoint,atomic_json
+from servo.neural.scenarios import TASKS
+from servo.neural.episodes import ScenarioEpisode,CastBoltEpisode
 
 EPISODE_TASKS=(*TASKS,'pay_bolt','pay_charm','cast_bolt','pass_unpayable')
 
@@ -98,7 +98,7 @@ async def run(args):
         state['optimizer_steps']=int(trainer.optimizer.iterations)
         state['inference']=batcher.stats()
         state['source_sha256']={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in
-            (Path(__file__),Path('src/patchwork_automaton/neural/episodes.py'))}
+            (Path(__file__),Path('src/servo/neural/episodes.py'))}
         atomic_json(args.directory/'report.json',state)
     finally:
         await asyncio.to_thread(executor.shutdown,wait=True)

@@ -17,9 +17,9 @@ from collections import Counter
 from copy import deepcopy
 import gzip, statistics
 from examples import train_hartford_ppo as driver
-from patchwork_automaton.rl.hartford_schedule import training_schedule
-from patchwork_automaton.rl.standard_ppo import validate_collection
-from patchwork_automaton.rl.hartford_preflight import hartford_preflight
+from servo.rl.hartford_schedule import training_schedule
+from servo.rl.standard_ppo import validate_collection
+from servo.rl.hartford_preflight import hartford_preflight
 
 assert not errors, errors
 g=x['guard'];config=report['config']

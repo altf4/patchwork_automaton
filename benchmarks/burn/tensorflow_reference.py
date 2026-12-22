@@ -10,9 +10,9 @@ import time
 from export_fixture import Archive, named_weights, sha
 import numpy as np
 import tensorflow as tf
-from patchwork_automaton.neural.batching import input_signature
-from patchwork_automaton.neural.ppo import PPOTrainer
-from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
+from servo.neural.batching import input_signature
+from servo.neural.ppo import PPOTrainer
+from servo.neural.rustmage_policy import RustMagePolicy
 
 
 class Fixture:

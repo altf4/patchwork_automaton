@@ -13,15 +13,15 @@ import pytest
 tf = pytest.importorskip('tensorflow')
 import keras
 
-from patchwork_automaton.neural.batching import record_batch
-from patchwork_automaton.neural.experiment import make_trainer, save_checkpoint, load_checkpoint
-from patchwork_automaton.neural.inference_processes import weights_digest
-from patchwork_automaton.neural.rollout_records import Sample, TrajectoryWriter
-from patchwork_automaton.neural.standard_policy import StandardPolicy
+from servo.neural.batching import record_batch
+from servo.neural.experiment import make_trainer, save_checkpoint, load_checkpoint
+from servo.neural.inference_processes import weights_digest
+from servo.neural.rollout_records import Sample, TrajectoryWriter
+from servo.neural.standard_policy import StandardPolicy
 from test_native_ppo_rollouts import position
-from patchwork_automaton.hartford.hartford_native_features import NativeEncoder, catalog, VERSION
-from patchwork_automaton.hartford.hartford_native_model import HartfordNativeActorCritic
-from patchwork_automaton.hartford.hartford_native_ppo import NativePPOTrainer
+from servo.hartford.hartford_native_features import NativeEncoder, catalog, VERSION
+from servo.hartford.hartford_native_model import HartfordNativeActorCritic
+from servo.hartford.hartford_native_ppo import NativePPOTrainer
 
 
 def config(**changes):
@@ -111,7 +111,7 @@ def test_temperature_half_ratios_kl_entropy_and_gradient(model):
 
 
 def test_warmup_is_critic_only_and_validation_is_readonly(tmp_path, model, monkeypatch):
-    monkeypatch.setattr('patchwork_automaton.hartford.hartford_native_ppo.CHUNK_SAMPLES', 2)
+    monkeypatch.setattr('servo.hartford.hartford_native_ppo.CHUNK_SAMPLES', 2)
     trainer = make_trainer(model, config())
     train = trajectories(tmp_path, model, (1., 1.))
     validation = trajectories(tmp_path, model, (1.,), first_id=500)
@@ -137,7 +137,7 @@ def test_chunked_diagnostics_preserve_global_moments(tmp_path, model, monkeypatc
     trainer = make_trainer(model, config())
     rows = trajectories(tmp_path, model, rewards=(1., -1., 0.))
     full = trainer._measure_files(trainer._load_files(rows))
-    monkeypatch.setattr('patchwork_automaton.hartford.hartford_native_ppo.CHUNK_SAMPLES', 2)
+    monkeypatch.setattr('servo.hartford.hartford_native_ppo.CHUNK_SAMPLES', 2)
     chunked = trainer.evaluate_files(rows)
     assert chunked['chunks'] == 3 and chunked['samples'] == full['samples']
     assert chunked['games'] == full['games'] == 3

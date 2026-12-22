@@ -61,13 +61,13 @@ def main():
         cases.append((cache,storage))
     root=Path(__file__).resolve().parents[1]
     output=args.output.resolve();output.mkdir(parents=True,exist_ok=False)
-    sources=list((root/'src/patchwork_automaton/neural').glob('*.py'))
-    sources+=list((root/'src/patchwork_automaton/rl').glob('rustmage*.py'))
-    sources+=[root/'src/patchwork_automaton/backends/rustmage.py',root/'examples/train_rustmage.py',Path(__file__).resolve()]
+    sources=list((root/'src/servo/neural').glob('*.py'))
+    sources+=list((root/'src/servo/rl').glob('rustmage*.py'))
+    sources+=[root/'src/servo/backends/rustmage.py',root/'examples/train_rustmage.py',Path(__file__).resolve()]
     hashes={str(p.relative_to(root)):sha(p) for p in sources}
     library=root/'.local/rustmage/target/release/librustmage.so'
     env=dict(os.environ,CUDA_VISIBLE_DEVICES='-1',KERAS_BACKEND='tensorflow',
-        PATCHWORK_OBSERVATION_PIPELINE='python',TF_NUM_INTRAOP_THREADS='1',TF_NUM_INTEROP_THREADS='4',TF_ENABLE_ONEDNN_OPTS='0',
+        SERVO_OBSERVATION_PIPELINE='python',TF_NUM_INTRAOP_THREADS='1',TF_NUM_INTEROP_THREADS='4',TF_ENABLE_ONEDNN_OPTS='0',
         MPLCONFIGDIR=str(root/'.local/matplotlib'),KERAS_HOME=str(root/'.local/keras'))
     report=dict(status='running',started_utc=datetime.now(timezone.utc).isoformat(),methodology=__doc__,
         config=dict(games=args.games,seed=args.seed,cases=args.cases),platform=platform.platform(),

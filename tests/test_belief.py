@@ -8,10 +8,10 @@ from pathlib import Path
 
 import numpy as np
 import tensorflow as tf
-from patchwork_automaton.belief.network import Belief, load_model
-from patchwork_automaton.belief.observer import RustMageObserver
-from patchwork_automaton.belief.retrieval import Catalog, softmax, subtract
-from patchwork_automaton.belief.sampler import (
+from servo.belief.network import Belief, load_model
+from servo.belief.observer import RustMageObserver
+from servo.belief.retrieval import Catalog, softmax, subtract
+from servo.belief.sampler import (
     BeliefSampler,
     HiddenObject,
     Position,
@@ -20,7 +20,7 @@ from patchwork_automaton.belief.sampler import (
     feasible,
     ordered_library,
 )
-from patchwork_automaton.belief.schema import EXILE, FACE, MAX_UNIQUE, E
+from servo.belief.schema import EXILE, FACE, MAX_UNIQUE, E
 
 
 def fixture():

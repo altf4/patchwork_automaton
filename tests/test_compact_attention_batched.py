@@ -6,7 +6,7 @@ import keras
 import numpy as np
 import tensorflow as tf
 
-from patchwork_automaton.neural.compact_attention_model import IdentityAttentionResidual
+from servo.neural.compact_attention_model import IdentityAttentionResidual
 from test_compact_attention import batch, enable, fixture
 from test_compact_identity import record
 

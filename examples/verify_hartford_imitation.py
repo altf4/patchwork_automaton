@@ -13,6 +13,7 @@ import ctypes as C
 from dataclasses import replace
 import gc
 import hashlib
+import io
 import json
 import multiprocessing as mp
 import os
@@ -26,8 +27,9 @@ import traceback
 from types import SimpleNamespace
 
 import numpy as np
-from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS, standard_deck
-from patchwork_automaton.rl.hartford_evaluation import atomic_json, sha256, outcome_summary
+from servo.baselines.standard_decks import HARTFORD_DECKS, standard_deck
+from servo.neural.serialization import load_record
+from servo.rl.hartford_evaluation import atomic_json, sha256, outcome_summary
 
 DECKS = tuple(HARTFORD_DECKS)
 VERSION = 'hartford-current-identity-imitation-verification-v1'
@@ -89,8 +91,8 @@ def read_frames(path):
             payload = stream.read(length)
             if len(payload) != length:
                 break
-            item = pickle.loads(payload)
-            from patchwork_automaton.neural.compact_identity import IdentityDecision
+            item = load_record(io.BytesIO(payload))
+            from servo.neural.compact_identity import IdentityDecision
             record = item['record']
             if not isinstance(record, IdentityDecision) or len(record.roles) < 2:
                 raise ValueError('Expected a current identity choice record')
@@ -103,13 +105,13 @@ def read_frames(path):
 
 def _teacher_child(connection, row, records_path, progress_path, trace_path):
     import faulthandler
-    from patchwork_automaton.baselines.hartford import HartfordBaseline
-    from patchwork_automaton.backends.rustmage import domain_action, _plain
-    from patchwork_automaton.core import Handle
-    from patchwork_automaton.neural.direct_standard import library, check, string, arrays, Metadata
-    from patchwork_automaton.neural.compact_identity import IdentityEncoder
-    from patchwork_automaton.neural.compact_standard import KINDS
-    from patchwork_automaton.neural.rustmage_observation import learning_observation
+    from servo.baselines.hartford import HartfordBaseline
+    from servo.backends.rustmage import domain_action, _plain
+    from servo.core import Handle
+    from servo.neural.direct_standard import library, check, string, arrays, Metadata
+    from servo.neural.compact_identity import IdentityEncoder
+    from servo.neural.compact_standard import KINDS
+    from servo.neural.rustmage_observation import learning_observation
     lib = library()
     handle = None
     started = time.monotonic()
@@ -204,7 +206,7 @@ def collect_one(task):
         return result
     if records_path.exists():
         raise RuntimeError(f'Uncommitted attempt requires review: {directory}')
-    from patchwork_automaton.neural.direct_standard import library
+    from servo.neural.direct_standard import library
     library()  # Validate the pinned native bridge before the bounded child starts.
     context = mp.get_context('fork')
     parent, child = context.Pipe(duplex=False)
@@ -315,10 +317,10 @@ def metrics(loss, hits, decks, kinds, game_ids):
 def setup_model(args, device):
     if sha256(args.parent) != args.parent_sha256:
         raise ValueError('Parent policy hash changed')
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope
+    from servo.neural.devices import configure_runtime, device_scope
     configure_runtime(device, hide_gpu=device == 'cpu')
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.neural.compact_identity_model import CompactIdentityActorCritic
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.neural.compact_identity_model import CompactIdentityActorCritic
     with device_scope(device):
         policy = StandardPolicy.load(args.parent)
     if type(policy.model) is not CompactIdentityActorCritic or policy.model.use_rules or not policy.model.use_identity:
@@ -332,7 +334,7 @@ def iter_teacher_records(row):
     A timed-out writer may leave a partial final frame. Its recorded bytes stay
     untouched and are excluded only according to the original outcome metadata.
     """
-    from patchwork_automaton.neural.compact_identity import IdentityDecision
+    from servo.neural.compact_identity import IdentityDecision
     path = Path(row['records_path'])
     if sha256(path) != row['records_sha256']:
         raise ValueError('Saved teacher records changed')
@@ -353,7 +355,7 @@ def iter_teacher_records(row):
             payload = stream.read(length)
             if len(payload) != length:
                 raise ValueError('Truncated frame inside the retained prefix')
-            item = pickle.loads(payload)
+            item = load_record(io.BytesIO(payload))
             record = item['record']
             if not isinstance(record, IdentityDecision) or len(record.roles) < 2:
                 raise ValueError('Expected a current identity choice record')
@@ -426,8 +428,8 @@ def _prepare_teacher_arrays(args, *, maximum_bytes=1024 ** 3):
     builder before preparing the other partition or importing TensorFlow. The
     existing combined one-GiB encoded-input admission remains unchanged.
     """
-    from patchwork_automaton.neural.compact_identity import PackedBuilder
-    from patchwork_automaton.neural.host_memory import HostMemoryReclaimer
+    from servo.neural.compact_identity import PackedBuilder
+    from servo.neural.host_memory import HostMemoryReclaimer
     data = json.loads((args.output / 'dataset.json').read_text())
     expected = schedule(args.seed, smoke=args.smoke)
     if len(data['games']) != len(expected):
@@ -516,10 +518,10 @@ def train(args):
     policy = setup_model(args, 'gpu')
     import tensorflow as tf
     import keras
-    from patchwork_automaton.neural.compact_identity_model import TensorStore
-    from patchwork_automaton.neural.compact_standard_model import objective
-    from patchwork_automaton.neural.inference_processes import weights_digest
-    from patchwork_automaton.neural.devices import device_scope, assert_model_device
+    from servo.neural.compact_identity_model import TensorStore
+    from servo.neural.compact_standard_model import objective
+    from servo.neural.inference_processes import weights_digest
+    from servo.neural.devices import device_scope, assert_model_device
     model = policy.model
     critic_before = weights_digest(model.critic.get_weights())
     actor_before = weights_digest(model.actor.get_weights())
@@ -530,7 +532,7 @@ def train(args):
         packed_bytes = store.bytes + held.bytes
         packing_seconds = preparation['packing_seconds']
         del arrays, held_arrays
-        from patchwork_automaton.neural.host_memory import HostMemoryReclaimer
+        from servo.neural.host_memory import HostMemoryReclaimer
         HostMemoryReclaimer().release('imitation_inputs_uploaded')
         optimizer = keras.optimizers.Adam(args.learning_rate)
         optimizer.build(model.actor.trainable_variables)
@@ -624,8 +626,8 @@ def validate_eval_row(row, planned):
 
 
 async def evaluate_stage(args, policy, stage):
-    from patchwork_automaton.baselines.hartford import HartfordBaseline
-    from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
+    from servo.baselines.hartford import HartfordBaseline
+    from servo.rl.rustmage_processes import ProcessGameCollector
     directory = args.output / f'evaluation-{stage}'
     directory.mkdir(exist_ok=True)
     expected = schedule(args.eval_seed, smoke=args.smoke, evaluation=True)
@@ -690,7 +692,7 @@ async def evaluate_stage(args, policy, stage):
 def evaluate(args):
     policy = setup_model(args, 'cpu')
     asyncio.run(evaluate_stage(args, policy, 'initial'))
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
+    from servo.neural.standard_policy import StandardPolicy
     completion = json.loads((args.output / 'training-complete.json').read_text())
     target = args.output / 'imitation-final.keras'
     if sha256(target) != completion['artifacts'][str(target.resolve())]:

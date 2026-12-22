@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 
 from examples.collect_standard_demonstrations import schedule
-from patchwork_automaton.neural.value_demonstrations import outcome_target, select_games, select_next_games
+from servo.neural.value_demonstrations import outcome_target, select_games, select_next_games
 
 
 class ValueDataTests(unittest.TestCase):
@@ -67,18 +67,18 @@ class ValueDataTests(unittest.TestCase):
         self.assertEqual(seeds(previous,'validation'),seeds(third,'validation'))
 
 
-@unittest.skipUnless(os.environ.get('PATCHWORK_GPU_TEST') == '1', 'Explicit GPU verification')
+@unittest.skipUnless(os.environ.get('SERVO_GPU_TEST') == '1', 'Explicit GPU verification')
 class ValueGPUTests(unittest.TestCase):
     def test_critic_updates_actor_stays_frozen_validation_is_read_only(self):
         import keras
-        from patchwork_automaton.neural.devices import configure_runtime, device_scope
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.model import SeparateActorCritic
-        from patchwork_automaton.neural.standard_features import StandardEncoder
-        from patchwork_automaton.neural.demonstrations import Demonstration, DemonstrationWriter
-        from patchwork_automaton.neural.inference_processes import weights_digest
-        from patchwork_automaton.neural.value_imitation import ValueImitationTrainer, value_chunks
-        from patchwork_automaton.neural.recurrent import configure_gru_backend
+        from servo.neural.devices import configure_runtime, device_scope
+        from servo.neural.batching import example_batch
+        from servo.neural.model import SeparateActorCritic
+        from servo.neural.standard_features import StandardEncoder
+        from servo.neural.demonstrations import Demonstration, DemonstrationWriter
+        from servo.neural.inference_processes import weights_digest
+        from servo.neural.value_imitation import ValueImitationTrainer, value_chunks
+        from servo.neural.recurrent import configure_gru_backend
         configure_runtime('gpu')
         keras.utils.set_random_seed(9102)
         with device_scope('gpu'):
@@ -116,8 +116,8 @@ class ValueGPUTests(unittest.TestCase):
             with device_scope('gpu'):
                 state,_=trainer.evaluate_chunk(initial,packed,np.array([0.],np.float32),np.zeros_like(active))
             np.testing.assert_array_equal(state,initial)
-            from patchwork_automaton.neural.experiment import save_checkpoint, load_checkpoint
-            from patchwork_automaton.neural.standard_policy import StandardPolicy
+            from servo.neural.experiment import save_checkpoint, load_checkpoint
+            from servo.neural.standard_policy import StandardPolicy
             config=dict(algorithm='value-imitation',learning_rate=.0003,train_batch=2,
                         unroll=2,seed=30261029,learner_device='gpu')
             checkpoint=Path(directory)/'checkpoints'

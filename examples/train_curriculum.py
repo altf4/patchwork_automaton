@@ -24,14 +24,14 @@ import numpy as np
 import tensorflow as tf
 import keras
 
-from patchwork_automaton.neural.curriculum import TASKS,ALL_TASKS,make_episode
-from patchwork_automaton.neural.policy import NeuralPolicy,untrained_policy
-from patchwork_automaton.neural.features import collate,Encoder
-from patchwork_automaton.neural.batching import BatchedPolicy,InferenceBatcher,example_batch,input_signature
-from patchwork_automaton.neural.experiment import atomic_json,TrajectoryWriter,make_trainer,save_checkpoint
-from patchwork_automaton.backends.xmage_prompts import prompt_metadata
-from patchwork_automaton.core import Response
-from patchwork_automaton.neural.calibration import calibrate_context
+from servo.neural.curriculum import TASKS,ALL_TASKS,make_episode
+from servo.neural.policy import NeuralPolicy,untrained_policy
+from servo.neural.features import collate,Encoder
+from servo.neural.batching import BatchedPolicy,InferenceBatcher,example_batch,input_signature
+from servo.neural.experiment import atomic_json,TrajectoryWriter,make_trainer,save_checkpoint
+from servo.backends.xmage_prompts import prompt_metadata
+from servo.core import Response
+from servo.neural.calibration import calibrate_context
 
 
 class PuzzlePolicy(BatchedPolicy):
@@ -175,10 +175,10 @@ async def run(args):
     rng=np.random.default_rng(args.seed+60000)
     config=vars(args)|dict(directory=str(args.directory),load=str(args.load) if args.load else None)
     modules=('curriculum','episodes','payment_scenarios','scenarios','native_layout','features','model','policy','history','batching','streaming_ppo','calibration')
-    source={name:hashlib.sha256(Path(importlib.import_module('patchwork_automaton.neural.'+name).__file__).read_bytes()).hexdigest() for name in modules}
+    source={name:hashlib.sha256(Path(importlib.import_module('servo.neural.'+name).__file__).read_bytes()).hexdigest() for name in modules}
     for name in ('backends.xmage_choices','backends.xmage_prompts','backends.burn_actions','baselines.burn_mulligan','baselines.modern_burn','burn_semantics'):
-        source[name]=hashlib.sha256(Path(importlib.import_module('patchwork_automaton.'+name).__file__).read_bytes()).hexdigest()
-    source['native_layout_data']=hashlib.sha256(Path('src/patchwork_automaton/data/burn-opening-layout.json').read_bytes()).hexdigest()
+        source[name]=hashlib.sha256(Path(importlib.import_module('servo.'+name).__file__).read_bytes()).hexdigest()
+    source['native_layout_data']=hashlib.sha256(Path('src/servo/data/burn-opening-layout.json').read_bytes()).hexdigest()
     source['runner']=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     state=dict(config=config,source_sha256=source,objective='synthetic terminal puzzle success',
         warmup='supervised teacher imitation; not reinforcement learning',rounds=[],evaluations={})

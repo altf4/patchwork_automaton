@@ -11,7 +11,7 @@ from test_neural import AVAILABLE
 class HostMemoryReleaseNeuralTests(unittest.TestCase):
     def test_continued_update_and_both_adams_rng_remain_exact(self):
         from test_critic_warmup import CriticWarmupTests
-        from patchwork_automaton.neural.host_memory import HostMemoryReclaimer
+        from servo.neural.host_memory import HostMemoryReclaimer
         release = HostMemoryReclaimer()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

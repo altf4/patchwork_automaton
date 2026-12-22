@@ -151,8 +151,8 @@ def configure_cpu(config):
         os.environ[key] = '1'
     os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
     os.environ.setdefault('TF_CPP_MIN_LOG_LEVEL', '2')
-    os.environ['PATCHWORK_OBSERVATION_PIPELINE'] = config.get('observation_pipeline', 'rust')
-    os.environ['PATCHWORK_ROLLOUT_STORAGE'] = config.get('rollout_storage', 'pickle')
+    os.environ['SERVO_OBSERVATION_PIPELINE'] = config.get('observation_pipeline', 'rust')
+    os.environ['SERVO_ROLLOUT_STORAGE'] = config.get('rollout_storage', 'pickle')
     workers, replicas = config.get('workers', 8), config.get('inference_processes', 2)
     if type(workers) is not int or not 1 <= workers <= 8 or type(replicas) is not int or not 1 <= replicas <= min(workers, 2):
         raise ValueError('Laptop producer permits at most eight workers and two CPU replicas')
@@ -201,10 +201,10 @@ def verify_manifest(manifest, lease, config):
 def load_frozen_model(snapshot, manifest, existing=None):
     import numpy as np
     import keras
-    from patchwork_automaton.neural import model as registered_models  # noqa: F401
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope, assert_model_device
-    from patchwork_automaton.neural.inference_processes import weights_digest
-    from patchwork_automaton.neural.rustmage_features import RustMageEncoder
+    from servo.neural import model as registered_models  # noqa: F401
+    from servo.neural.devices import configure_runtime, device_scope, assert_model_device
+    from servo.neural.inference_processes import weights_digest
+    from servo.neural.rustmage_features import RustMageEncoder
     configure_runtime('cpu', hide_gpu=True)
     snapshot = Path(snapshot)
     for name, metadata in manifest['snapshot'].items():
@@ -320,7 +320,7 @@ class LaptopRolloutProducer:
             if self.collector_factory:
                 self.collector = self.collector_factory(self.model)
             else:
-                from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
+                from servo.rl.rustmage_processes import ProcessGameCollector
                 self.collector = ProcessGameCollector(self.model, workers=self.config.get('workers', 8),
                     inference_processes=self.config.get('inference_processes', 2), wait_ms=0, inference_device='cpu')
             await self.collector.start(version=manifest['policy_version'])
@@ -334,7 +334,7 @@ class LaptopRolloutProducer:
                   inference=self.collector.stats())
 
     async def run(self, *, max_chunks=None):
-        from patchwork_automaton.neural.rollout_exchange import build_chunk
+        from servo.neural.rollout_exchange import build_chunk
         lock = (self.spool/'producer.lock').open('a')
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         completed = 0

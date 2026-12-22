@@ -16,7 +16,7 @@ NEURAL = all(importlib.util.find_spec(name) is not None for name in ('numpy', 't
 @unittest.skipUnless(AVAILABLE, 'Requires numpy')
 class DatasetSchemaTests(unittest.TestCase):
     def setUp(self):
-        from patchwork_automaton.neural.rustmage_features import RustMageEncoder
+        from servo.neural.rustmage_features import RustMageEncoder
 
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

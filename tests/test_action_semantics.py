@@ -4,11 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from patchwork_automaton.hartford.action_semantics import (
+from servo.hartford.action_semantics import (
     ability_metadata, manifest, normalize_ability_text,
     runtime_ability_semantics, semantic_keys,
 )
-from patchwork_automaton.hartford.build_activation_semantics import (
+from servo.hartford.build_activation_semantics import (
     activations, simple_contract,
 )
 
@@ -148,8 +148,8 @@ def test_registry_retains_frozen_source_receipts_and_deterministic_vocabulary():
 
 
 def test_text_metadata_preserves_pinned_encoder_identity_only_for_original_content():
-    from patchwork_automaton.hartford._arena_metadata import metadata_fingerprint
-    from patchwork_automaton.hartford.card_vocabulary import metadata
+    from servo.hartford._arena_metadata import metadata_fingerprint
+    from servo.hartford.card_vocabulary import metadata
 
     state, activation = metadata(), ability_metadata()
     assert state['sha256'] == '65de30744eb5ad4922c8c6af6ae5a806d6639ee1b3b6a16afa3ce70b4029ef50'

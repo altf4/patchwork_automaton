@@ -8,8 +8,8 @@ import evaluate
 
 
 def audit(launch):
-    from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS, STANDARD_DECKS
-    from patchwork_automaton.rl.hartford_evaluation import summarize
+    from servo.baselines.standard_decks import HARTFORD_DECKS, STANDARD_DECKS
+    from servo.rl.hartford_evaluation import summarize
     config = evaluate.read(launch['config'])
     if evaluate.sha(launch['config']) != launch['config_sha256']:
         raise ValueError('Pinned configuration changed')

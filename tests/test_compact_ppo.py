@@ -15,7 +15,7 @@ os.environ.setdefault('TF_NUM_INTRAOP_THREADS','2')
 os.environ.setdefault('TF_NUM_INTEROP_THREADS','1')
 
 from examples import train_hartford_ppo as driver
-from patchwork_automaton.neural.compact_standard import VERSION,encode,observation,pack,PackedBuilder
+from servo.neural.compact_standard import VERSION,encode,observation,pack,PackedBuilder
 from test_compact_standard import fixture
 
 
@@ -51,8 +51,8 @@ class CompactPPOTests(unittest.TestCase):
 
     def files(self,root,model):
         import tensorflow as tf
-        from patchwork_automaton.neural.batching import record_batch
-        from patchwork_automaton.neural.rollout_records import Sample,TrajectoryWriter
+        from servo.neural.batching import record_batch
+        from servo.neural.rollout_records import Sample,TrajectoryWriter
         games=[]
         for i,reward in enumerate((1.,-1.,1.)):
             writer=TrajectoryWriter(root/f'game-{i}.pkl.gz')
@@ -70,12 +70,12 @@ class CompactPPOTests(unittest.TestCase):
     def test_ppo_checkpoint_resume_holdout_and_sparse_inference(self):
         import keras
         import tensorflow as tf
-        from patchwork_automaton.neural.batching import InferenceBatcher,model_example_batch,record_batch
-        from patchwork_automaton.neural.experiment import save_checkpoint,load_checkpoint
-        from patchwork_automaton.neural.rollout_records import read_trajectory
-        from patchwork_automaton.neural.standard_policy import StandardPolicy
-        from patchwork_automaton.neural.validation import GameValidator,training_normalization
-        from patchwork_automaton.neural.inference_processes import weights_digest
+        from servo.neural.batching import InferenceBatcher,model_example_batch,record_batch
+        from servo.neural.experiment import save_checkpoint,load_checkpoint
+        from servo.neural.rollout_records import read_trajectory
+        from servo.neural.standard_policy import StandardPolicy
+        from servo.neural.validation import GameValidator,training_normalization
+        from servo.neural.inference_processes import weights_digest
         config=self.config()
         with tf.device('/CPU:0'),tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);model,trainer=driver.initialize_random(config,device='cpu')
@@ -125,7 +125,7 @@ class CompactPPOTests(unittest.TestCase):
 
     def test_rejection_restores_actor_and_adam_and_preserves_shuffle_order(self):
         import tensorflow as tf
-        from patchwork_automaton.neural.inference_processes import weights_digest
+        from servo.neural.inference_processes import weights_digest
         with tf.device('/CPU:0'),tempfile.TemporaryDirectory() as tmp:
             model,trainer=driver.initialize_random(self.config(),device='cpu');trainer.backtracks=1
             games=self.files(Path(tmp),model);trajectories=[t for g in games[:2] for t in g['trajectories']]
@@ -133,7 +133,7 @@ class CompactPPOTests(unittest.TestCase):
             adam=weights_digest([np.asarray(v) for v in trainer.optimizer.variables])
             expected=np.random.default_rng();expected.bit_generator.state=deepcopy(trainer.rng.bit_generator.state)
             for _ in range(trainer.epochs+1):expected.permutation(4)
-            with patch('patchwork_automaton.neural.compact_ppo._guard_status',return_value=(False,True,['forced_test'])):
+            with patch('servo.neural.compact_ppo._guard_status',return_value=(False,True,['forced_test'])):
                 result=trainer.update_files(trajectories)
             self.assertTrue(result['early_stop']);self.assertEqual(result['accepted_steps'],0);self.assertEqual(result['rejected_epochs'],2)
             self.assertEqual(weights_digest(model.actor.get_weights()),weights)
@@ -151,11 +151,11 @@ class CompactPPOTests(unittest.TestCase):
 
     def test_reference_readout_preserves_distinct_relational_context(self):
         import tensorflow as tf
-        from patchwork_automaton.neural.compact_standard_model import TensorStore,CompactActorCritic
+        from servo.neural.compact_standard_model import TensorStore,CompactActorCritic
         data=fixture(2)
         data['entities'][1]=data['entities'][0];data['semantics'][1]=data['semantics'][0]
         role=np.r_[1.,data['semantics'][0,0],data['entities'][0]].astype(np.float32)
-        from patchwork_automaton.neural.compact_standard import KINDS,ROLE
+        from servo.neural.compact_standard import KINDS,ROLE
         data['candidates'][1]=data['candidates'][0]
         data['candidates'][:,KINDS:KINDS+ROLE]=role
         data['relations'][:]=0;data['relations'][0,2,1]=1

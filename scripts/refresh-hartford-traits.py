@@ -29,8 +29,8 @@ def validate_cards(config, names):
 
 
 def refresh(previous, names):
-    from patchwork_automaton.hartford.encoder_config import configuration
-    from patchwork_automaton.hartford.hartford_native_features import NativeEncoder
+    from servo.hartford.encoder_config import configuration
+    from servo.hartford.hartford_native_features import NativeEncoder
 
     old = previous['encoder']
     cards = old['cards']
@@ -66,7 +66,7 @@ def main():
     args = p.parse_args()
     if args.output.resolve() in {p.resolve() for p in (args.encoder, args.traits, args.required_cards)}:
         p.error('Select a new output path to preserve existing input files')
-    os.environ['PATCHWORK_CARD_TRAITS'] = str(args.traits.resolve(strict=True))
+    os.environ['SERVO_CARD_TRAITS'] = str(args.traits.resolve(strict=True))
     with args.required_cards.open(encoding='utf-8-sig', newline='') as stream:
         names = {r['name'] for r in csv.DictReader(stream)}
     if not names or '' in names:

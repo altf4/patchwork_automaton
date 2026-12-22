@@ -4,9 +4,9 @@ import unittest
 
 import numpy as np
 
-from patchwork_automaton.belief.observer import RustMageObserver
-from patchwork_automaton.belief.position import Position, UnsupportedPosition, check_position
-from patchwork_automaton.belief.schema import (
+from servo.belief.observer import RustMageObserver
+from servo.belief.position import Position, UnsupportedPosition, check_position
+from servo.belief.schema import (
     CHANNELS,
     DECISION_EVENTS,
     E,

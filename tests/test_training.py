@@ -7,9 +7,9 @@ if AVAILABLE:
     import numpy as np
     import keras
     from keras import ops
-    from patchwork_automaton.neural.features import Encoder
-    from patchwork_automaton.neural.training import Sample, TerminalActorCritic, terminal_reward, RolloutPolicy
-    from patchwork_automaton.neural.policy import untrained_policy
+    from servo.neural.features import Encoder
+    from servo.neural.training import Sample, TerminalActorCritic, terminal_reward, RolloutPolicy
+    from servo.neural.policy import untrained_policy
 
 
 @unittest.skipUnless(AVAILABLE, 'Install neural dependencies with uv')

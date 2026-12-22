@@ -1,6 +1,6 @@
 # Untrained numerical Keras policy
 
-The optional `patchwork_automaton.neural` package implements a Keras 3 model
+The optional `servo.neural` package implements a Keras 3 model
 using TensorFlow, a numerical observation encoder, and a structured action
 adapter. It can control both seats in local XMage. All gameplay responses are
 sampled from the network, with random initial weights and no optimizer updates.

@@ -7,12 +7,12 @@ from pathlib import Path
 import time
 
 from . import train_rustmage  # Set the CPU/FP32 environment before model imports.
-from patchwork_automaton.neural.devices import configure_runtime, device_scope
-from patchwork_automaton.neural.experiment import atomic_json
-from patchwork_automaton.neural.inference_processes import weights_digest
-from patchwork_automaton.neural.rustmage_evaluation import baseline_evaluation_config, _counts
-from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
-from patchwork_automaton.rl.rustmage_duels import DuelProcessCollector
+from servo.neural.devices import configure_runtime, device_scope
+from servo.neural.experiment import atomic_json
+from servo.neural.inference_processes import weights_digest
+from servo.neural.rustmage_evaluation import baseline_evaluation_config, _counts
+from servo.neural.rustmage_policy import RustMagePolicy
+from servo.rl.rustmage_duels import DuelProcessCollector
 
 
 def config_for(*, games, seed, horizon=60):

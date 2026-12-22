@@ -9,7 +9,7 @@ from test_neural import AVAILABLE
 @unittest.skipUnless(AVAILABLE,'Requires neural dependencies')
 class CompactDeviceCacheTests(unittest.TestCase):
     def test_exact_decoded_bytes_and_encoded_budget(self):
-        from patchwork_automaton.neural.packed_rollouts import DevicePolicyBatchCache
+        from servo.neural.packed_rollouts import DevicePolicyBatchCache
         source=np.zeros((2,4096),np.float32)
         source.view(np.uint32).reshape(-1)[:6]=[0x80000000,0x7fc00001,0x7fc12345,0xff800000,0x7f800000,1]
         batch=({'features':source,'candidate_mask':np.ones((2,2),bool),

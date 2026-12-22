@@ -67,8 +67,8 @@ class UpdatePipelineAdoptionTests(unittest.TestCase):
     def test_old_checkpoint_adopts_host_or_gpu_profile_without_state_changes(self):
         import numpy as np
         from examples import train_rustmage as runner
-        from patchwork_automaton.neural.experiment import save_checkpoint
-        from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
+        from servo.neural.experiment import save_checkpoint
+        from servo.neural.rustmage_policy import RustMagePolicy
         from test_critic_warmup import CriticWarmupTests
 
         class ReachedRuntime(Exception): pass
@@ -124,7 +124,7 @@ class UpdatePipelineAdoptionTests(unittest.TestCase):
                     report = json.loads((args.output/'report.json').read_text())
                     invocation = report['invocations'][-1]
                     self.assertEqual(invocation['update_pipeline']['resolved_profile'], 'host')
-                    self.assertIn('src/patchwork_automaton/neural/update_pipeline.py',
+                    self.assertIn('src/servo/neural/update_pipeline.py',
                                   invocation['source_sha256'])
                     self.assertTrue(runner.RUNTIME_ARGUMENTS.isdisjoint(report['config']))
 

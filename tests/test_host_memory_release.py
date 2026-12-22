@@ -3,7 +3,7 @@ import ctypes
 import unittest
 from unittest.mock import Mock, patch
 
-from patchwork_automaton.neural.host_memory import HostMemoryReclaimer, _Mallinfo2
+from servo.neural.host_memory import HostMemoryReclaimer, _Mallinfo2
 
 
 class HostMemoryReleaseTests(unittest.TestCase):
@@ -13,7 +13,7 @@ class HostMemoryReleaseTests(unittest.TestCase):
         self.assertEqual(policy._trim.argtypes, [ctypes.c_size_t])
         self.assertIs(policy._trim.restype, ctypes.c_int)
         self.assertIs(policy._info.restype, _Mallinfo2)
-        with patch('patchwork_automaton.neural.host_memory.gc.collect', side_effect=AssertionError), \
+        with patch('servo.neural.host_memory.gc.collect', side_effect=AssertionError), \
              patch.object(policy, '_trim', side_effect=AssertionError):
             sample = policy.snapshot()
         self.assertGreater(sample['process_bytes']['VmRSS'], 0)
@@ -24,7 +24,7 @@ class HostMemoryReleaseTests(unittest.TestCase):
         events = []
         samples = [dict(process_bytes=dict(VmRSS=n),glibc_bytes={}) for n in (100,120,25)]
         with patch.object(policy, 'snapshot', side_effect=samples), \
-             patch('patchwork_automaton.neural.host_memory.gc.collect',
+             patch('servo.neural.host_memory.gc.collect',
                    side_effect=lambda: events.append('gc') or 7), \
              patch.object(policy, '_trim', side_effect=lambda pad: events.append(('trim', pad)) or 1):
             result = policy.release('after_update')
@@ -34,7 +34,7 @@ class HostMemoryReleaseTests(unittest.TestCase):
         self.assertEqual(result['after_gc']['process_bytes']['VmRSS'], 120)
 
     def test_unsupported_allocator_fails_before_release(self):
-        with patch('patchwork_automaton.neural.host_memory.ctypes.CDLL', side_effect=OSError), \
+        with patch('servo.neural.host_memory.ctypes.CDLL', side_effect=OSError), \
              self.assertRaisesRegex(RuntimeError, 'Linux/glibc'):
             HostMemoryReclaimer()
 
@@ -42,5 +42,5 @@ class HostMemoryReleaseTests(unittest.TestCase):
         policy = HostMemoryReclaimer()
         for stage in ('', None, 3):
             with self.subTest(stage=stage), self.assertRaises(ValueError), \
-                 patch('patchwork_automaton.neural.host_memory.gc.collect', side_effect=AssertionError):
+                 patch('servo.neural.host_memory.gc.collect', side_effect=AssertionError):
                 policy.release(stage)

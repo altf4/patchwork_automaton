@@ -80,12 +80,12 @@ class GuardDiagnosticTests(unittest.TestCase):
         import numpy as np
         import tensorflow as tf
         from examples.diagnose_rustmage_guard import run
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.experiment import make_trainer,save_checkpoint,TrajectoryWriter
-        from patchwork_automaton.neural.model import SeparateActorCritic
-        from patchwork_automaton.neural.rustmage_features import RustMageEncoder
-        from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
-        from patchwork_automaton.neural.training import Sample
+        from servo.neural.batching import example_batch
+        from servo.neural.experiment import make_trainer,save_checkpoint,TrajectoryWriter
+        from servo.neural.model import SeparateActorCritic
+        from servo.neural.rustmage_features import RustMageEncoder
+        from servo.neural.rustmage_policy import RustMagePolicy
+        from servo.neural.training import Sample
         keras.utils.set_random_seed(19)
         encoder=RustMageEncoder()
         model=SeparateActorCritic(encoder.card_count,encoder.feature_spec,

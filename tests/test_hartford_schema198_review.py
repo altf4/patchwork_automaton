@@ -5,12 +5,12 @@ import unittest
 
 import numpy as np
 
-from patchwork_automaton.backends.rustmage import OBSERVATION_SCHEMA
-from patchwork_automaton.core import Handle, Response
-from patchwork_automaton.neural.rustmage_observation import (
+from servo.backends.rustmage import OBSERVATION_SCHEMA
+from servo.core import Handle, Response
+from servo.neural.rustmage_observation import (
     PLAYERS, _Object, _Observation, _Player,
 )
-from patchwork_automaton.neural.standard_features import StandardEncoder
+from servo.neural.standard_features import StandardEncoder
 
 
 def card(identifier, name, *, zone='Battlefield', **fields):

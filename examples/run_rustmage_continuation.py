@@ -845,7 +845,7 @@ def run(manifest):
         confirmation = {name:evaluate(manifest, path, output/f'confirmation-{name}.json',
                         manifest['confirmation_seed'], manifest['confirmation_games'])
                         for name,path in policies.items()}
-        from patchwork_automaton.neural.rustmage_evaluation import paired_match_improvement
+        from servo.neural.rustmage_evaluation import paired_match_improvement
         comparison = paired_match_improvement(confirmation['round-40']['games'], confirmation['round-100']['games'])
         head_to_head = {}
         for name in HEAD_TO_HEAD_NAMES:

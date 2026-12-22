@@ -7,14 +7,14 @@ from dataclasses import replace
 import struct
 import unittest
 
-from patchwork_automaton import (CardSelection, ChoiceCatalog, DamageChoice,
+from servo import (CardSelection, ChoiceCatalog, DamageChoice,
     ManaChoice, MTGOClient, OrderingChoice, PromptChoice, PromptCode,
     SelectorChoice, SelectionSource, StaleDecision, UnsupportedInteraction)
-from patchwork_automaton.actions import selected_groups
-from patchwork_automaton.interactions import mode_spec, target_groups
-from patchwork_automaton.properties import PROPERTY_IDS, property_id
-from patchwork_automaton.protocol import Cursor, ProtocolError, array
-from patchwork_automaton.state import checksum, interaction
+from servo.actions import selected_groups
+from servo.interactions import mode_spec, target_groups
+from servo.properties import PROPERTY_IDS, property_id
+from servo.protocol import Cursor, ProtocolError, array
+from servo.state import checksum, interaction
 from test_client import Backend
 
 

@@ -15,11 +15,11 @@ class RustMageTrainingSetupTests(unittest.TestCase):
     def test_warm_start_preserves_weights_and_source_but_resets_adam(self):
         import numpy as np
         from examples.train_rustmage import initialize_model, place_trainer
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.experiment import make_trainer
-        from patchwork_automaton.neural.model import SeparateActorCritic
-        from patchwork_automaton.neural.rustmage_features import RustMageEncoder
-        from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
+        from servo.neural.batching import example_batch
+        from servo.neural.experiment import make_trainer
+        from servo.neural.model import SeparateActorCritic
+        from servo.neural.rustmage_features import RustMageEncoder
+        from servo.neural.rustmage_policy import RustMagePolicy
         encoder = RustMageEncoder()
         model = SeparateActorCritic(encoder.card_count, encoder.feature_spec,
             actor_width=16, actor_memory=8, actor_blocks=0, critic_width=16, critic_memory=8)

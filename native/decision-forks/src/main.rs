@@ -1,13 +1,13 @@
 //! Trusted audit. Search receives the actor projection and an independent prior.
 //! The live match follows an identical deterministic baseline regardless of score.
 
-use patchwork_decision_forks::{Sampler, search};
 use rustmage::{
     Action, Card, Config, DecisionKind, DeckRules, Error, Game, OBSERVATION_SCHEMA, Player,
     SEARCH_POSITION_VERSION, SearchGame, policy,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use servo_decision_forks::{Sampler, search};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize)]

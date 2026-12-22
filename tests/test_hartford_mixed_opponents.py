@@ -65,7 +65,7 @@ class MixedCollectionTests(unittest.TestCase):
         driver.atomic_json(fixture.output/'manifest.json',manifest);driver.atomic_json(fixture.output/'report.json',report)
         driver.atomic_json(fixture.guard,dict(status='stopped',reason='signal',guard_exit_code=143,child_pid=2147483647))
         pins=deepcopy(fixture.pins)
-        for path in ('src/patchwork_automaton/neural/inference_processes.py','src/patchwork_automaton/rl/standard_selfplay_processes.py','src/patchwork_automaton/rl/hartford_evaluation.py'):
+        for path in ('src/servo/neural/inference_processes.py','src/servo/rl/standard_selfplay_processes.py','src/servo/rl/hartford_evaluation.py'):
             pins['source'][path]='new source'
         before={str(p):driver.sha256(p) for p in fixture.directory.rglob('*') if p.is_file()}
         with patch('examples.train_hartford_ppo.os.kill',side_effect=ProcessLookupError):
@@ -79,12 +79,12 @@ class MixedCollectionTests(unittest.TestCase):
 
 class FrozenBankTests(unittest.TestCase):
     def test_four_versions_route_concurrently_and_reject_unknown_or_mutation(self):
-        from patchwork_automaton.neural.batching import record_batch
-        from patchwork_automaton.neural.compact_standard import observation
-        from patchwork_automaton.neural.compact_standard_model import CompactActorCritic
-        from patchwork_automaton.neural.inference_processes import InferenceProcessGroup,weights_digest
-        from patchwork_automaton.neural.rollout_records import Sample
-        from patchwork_automaton.rl.rustmage_processes import _RemoteInference
+        from servo.neural.batching import record_batch
+        from servo.neural.compact_standard import observation
+        from servo.neural.compact_standard_model import CompactActorCritic
+        from servo.neural.inference_processes import InferenceProcessGroup,weights_digest
+        from servo.neural.rollout_records import Sample
+        from servo.rl.rustmage_processes import _RemoteInference
         from test_compact_standard import fixture
         import tensorflow as tf
         async def run():
@@ -124,7 +124,7 @@ class FrozenBankTests(unittest.TestCase):
                 for _,client in pairs:client.close()
                 active=False
             self.assertTrue(all(not process.is_alive() for _,process in group.handles))
-        with patch.dict(os.environ,{'PATCHWORK_ARENA_POLL_INFERENCE':'1'}):asyncio.run(run())
+        with patch.dict(os.environ,{'SERVO_ARENA_POLL_INFERENCE':'1'}):asyncio.run(run())
 
 
 class MixedEvaluationTests(unittest.TestCase):
@@ -137,7 +137,7 @@ class MixedEvaluationTests(unittest.TestCase):
             def __init__(self,model,opponent_model,**options):
                 super().__init__();self.model=model
             async def start(self,*,version,opponent_weights):
-                from patchwork_automaton.neural.inference_processes import weights_digest
+                from servo.neural.inference_processes import weights_digest
                 self.policy_digest=weights_digest(self.model.get_weights())
                 self.replicas=[None,SimpleNamespace(version_digests={n:weights_digest(w) for n,w in opponent_weights.items()})]
             async def run_schedule(self,jobs,*,progress,**options):
@@ -145,7 +145,7 @@ class MixedEvaluationTests(unittest.TestCase):
                 for job in jobs:
                     if fail[0] and len(seen)==7:raise RuntimeError('mixed interruption')
                     seen.append(job['index']);progress(fixtures.successful_row(job['game']))
-        with patch('patchwork_automaton.rl.standard_selfplay_processes.StandardSelfplayCollector',Collector):
+        with patch('servo.rl.standard_selfplay_processes.StandardSelfplayCollector',Collector):
             with self.assertRaisesRegex(RuntimeError,'mixed interruption'):
                 fixture.run_evaluation(collectors=None,mixed_opponents=True,game_timeout=20)
             fail[0]=False;result=fixture.run_evaluation(collectors=None,mixed_opponents=True,game_timeout=20)

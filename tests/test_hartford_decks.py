@@ -3,8 +3,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from patchwork_automaton.baselines.standard_decks import DECK_CATALOGS, HARTFORD_DECKS, STANDARD_DECKS, standard_deck
-from patchwork_automaton.rl import standard_imitation
+from servo.baselines.standard_decks import DECK_CATALOGS, HARTFORD_DECKS, STANDARD_DECKS, standard_deck
+from servo.rl import standard_imitation
 
 
 class HartfordDeckTests(unittest.TestCase):

@@ -10,8 +10,8 @@ from test_neural import AVAILABLE
 @unittest.skipUnless(AVAILABLE,'Requires neural dependencies')
 class PackedRolloutTests(unittest.TestCase):
     def samples(self):
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.training import Sample
+        from servo.neural.batching import example_batch
+        from servo.neural.training import Sample
         rng=np.random.default_rng(891)
         for n,a,s,h in [(2,3,0,0),(4,1,2,3),(1,2,1,1),(3,4,3,2)]:
             values={k:v[0] for k,v in example_batch(5).items() if k not in ('memory_in','advance_memory')}
@@ -32,8 +32,8 @@ class PackedRolloutTests(unittest.TestCase):
             np.testing.assert_array_equal(a[key],b[key],err_msg=key)
 
     def test_ragged_vector_gather_matches_original_padding_empty_axes_and_repeats(self):
-        from patchwork_automaton.neural.packed_rollouts import NumericRollout
-        from patchwork_automaton.neural.features import collate
+        from servo.neural.packed_rollouts import NumericRollout
+        from servo.neural.features import collate
         records=list(self.samples());store=NumericRollout()
         try:
             for sample in records:store.append(sample)
@@ -53,7 +53,7 @@ class PackedRolloutTests(unittest.TestCase):
         with self.assertRaises(ValueError):store.gather([0])
 
     def test_policy_cache_read_only_exact_and_closes_without_views(self):
-        from patchwork_automaton.neural.packed_rollouts import PolicyBatchCache
+        from servo.neural.packed_rollouts import PolicyBatchCache
         cache=PolicyBatchCache();batch=({'a':np.arange(6,dtype=np.float32).reshape(2,3),'empty':np.empty((2,0),bool)},np.array([1,0],np.int32),np.ones(2,np.float32))
         self.assertIsNone(cache.get((0,1)))
         cache.put((0,1),batch);cache.finish();actual=cache.get((0,1))
@@ -87,7 +87,7 @@ class PackedRolloutTests(unittest.TestCase):
 
     def test_resources_close_when_optimizer_raises(self):
         from test_critic_warmup import CriticWarmupTests
-        from patchwork_automaton.neural.packed_rollouts import NumericRollout,PolicyBatchCache
+        from servo.neural.packed_rollouts import NumericRollout,PolicyBatchCache
         closed=[];nclose=NumericRollout.close;pclose=PolicyBatchCache.close
         def nc(x):closed.append('numeric');nclose(x)
         def pc(x):closed.append('policy');pclose(x)
@@ -100,7 +100,7 @@ class PackedRolloutTests(unittest.TestCase):
 
     def test_update_budget_closes_readers_and_preserves_saved_rollouts(self):
         from test_critic_warmup import CriticWarmupTests
-        from patchwork_automaton.neural.packed_rollouts import NumericRollout,PolicyBatchCache
+        from servo.neural.packed_rollouts import NumericRollout,PolicyBatchCache
         closed=[];nclose=NumericRollout.close;pclose=PolicyBatchCache.close
         def nc(x):closed.append('numeric');nclose(x)
         def pc(x):closed.append('policy');pclose(x)
@@ -112,7 +112,7 @@ class PackedRolloutTests(unittest.TestCase):
             events=[]
             # Advance the budget only after initial measurement, when the
             # reader and prefetch resources have already been exercised.
-            with patch('patchwork_automaton.neural.update_progress.time.monotonic') as clock:
+            with patch('servo.neural.update_progress.time.monotonic') as clock:
                 clock.return_value=0
                 def progress(event):
                     events.append(event)

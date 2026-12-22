@@ -8,7 +8,7 @@ import unittest
 
 from examples.evaluate_standard_arena import (arena_cells, prepare_output,
     read_rows, scheduled_games, validate_row)
-from patchwork_automaton.rl.standard_arena_report import summarize_arena
+from servo.rl.standard_arena_report import summarize_arena
 
 
 LEARNER = 'mono-green-landfall'

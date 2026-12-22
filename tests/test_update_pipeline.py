@@ -87,7 +87,7 @@ class UpdatePipelineTests(unittest.TestCase):
                 self.assert_joined()
 
     def test_invalid_pipeline_limits_rejected(self):
-        from patchwork_automaton.neural.streaming_ppo import StreamingPPOTrainer
+        from servo.neural.streaming_ppo import StreamingPPOTrainer
         for options in ({'prefetch_batches':-1},{'prefetch_batches':True},{'measurement_workers':0}):
             with self.assertRaisesRegex(ValueError,'prefetch depth or measurement'):
                 StreamingPPOTrainer(None,**options)

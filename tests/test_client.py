@@ -5,13 +5,13 @@ import struct
 import unittest
 import uuid
 
-from patchwork_automaton import (AuthenticationError, CardChoice, CollectionItem, DeckItem,
+from servo import (AuthenticationError, CardChoice, CollectionItem, DeckItem,
     Disconnected, EventOverflow, Match, MTGOClient, Observation, PromptChoice,
     RequestRejected, StaleDecision, UnsupportedInteraction)
-from patchwork_automaton.actions import REVERSE, card_payload
-from patchwork_automaton.client import Game
-from patchwork_automaton.protocol import Catalog, Cursor, ProtocolError, array, string
-from patchwork_automaton.state import checksum
+from servo.actions import REVERSE, card_payload
+from servo.client import Game
+from servo.protocol import Catalog, Cursor, ProtocolError, array, string
+from servo.state import checksum
 
 
 def login_packet(code=1, flags=0):

@@ -13,7 +13,7 @@ class AdvantageBaselineTests(unittest.TestCase):
         return CriticWarmupTests().fixture(directory,cache_bytes=0)
 
     def trajectories_with_values(self, trajectories, directory, values):
-        from patchwork_automaton.neural.experiment import read_trajectory, TrajectoryWriter
+        from servo.neural.experiment import read_trajectory, TrajectoryWriter
         result = []; offset = 0
         for i,trajectory in enumerate(trajectories):
             path = Path(directory)/f'{i}.pkl.gz'
@@ -30,9 +30,9 @@ class AdvantageBaselineTests(unittest.TestCase):
 
     def make_trainer(self, source, source_trainer, kind, baseline=None):
         import numpy as np
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.ppo import PPOTrainer
-        from patchwork_automaton.neural.streaming_ppo import StreamingPPOTrainer
+        from servo.neural.batching import example_batch
+        from servo.neural.ppo import PPOTrainer
+        from servo.neural.streaming_ppo import StreamingPPOTrainer
         model = type(source).from_config(source.get_config())
         model(example_batch(model.memory_size,model.feature_spec))
         # Keras get_weights excludes recurrent seed-generator state. Copy all
@@ -55,8 +55,8 @@ class AdvantageBaselineTests(unittest.TestCase):
 
     def update(self, trainer, kind, trajectories):
         import numpy as np
-        from patchwork_automaton.neural.experiment import read_trajectory
-        from patchwork_automaton.neural.features import collate
+        from servo.neural.experiment import read_trajectory
+        from servo.neural.features import collate
         if kind == 'streamed':
             return trainer.update_files(trajectories),trainer.rng.bit_generator.state
         samples = [s for t in trajectories for s in read_trajectory(t['path'])]
@@ -83,8 +83,8 @@ class AdvantageBaselineTests(unittest.TestCase):
 
     def test_known_formula_in_memory_and_streamed_keeps_behavior_probabilities(self):
         import numpy as np
-        from patchwork_automaton.neural.ppo import normalized_advantages, PPOTrainer
-        from patchwork_automaton.neural.experiment import read_trajectory
+        from servo.neural.ppo import normalized_advantages, PPOTrainer
+        from servo.neural.experiment import read_trajectory
         with tempfile.TemporaryDirectory() as directory:
             model,original,paths = self.fixture(Path(directory)/'source')
             values = np.array([2.,-1.,.5,-.25,-2.,1.,-.5,.25],np.float32)

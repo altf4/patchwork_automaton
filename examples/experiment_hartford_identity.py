@@ -22,10 +22,10 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS','1')
 os.environ.setdefault('MPLCONFIGDIR','/tmp/compact-ppo-mpl')
 
 import numpy as np
-from patchwork_automaton.core import Handle,Response
-from patchwork_automaton.backends.rustmage import OBSERVATION_SCHEMA
-from patchwork_automaton.neural.rustmage_observation import _Object,_Player,PLAYERS
-from patchwork_automaton.neural.compact_identity import IdentityEncoder,pack
+from servo.core import Handle,Response
+from servo.backends.rustmage import OBSERVATION_SCHEMA
+from servo.neural.rustmage_observation import _Object,_Player,PLAYERS
+from servo.neural.compact_identity import IdentityEncoder,pack
 
 
 def write(path,value):
@@ -71,9 +71,9 @@ def land_probe(fast,shock,lands,life,reverse,permutation):
 def probe(source,output,steps):
     import keras
     import tensorflow as tf
-    from patchwork_automaton.neural.compact_identity_model import transfer_v1,TensorStore
-    from patchwork_automaton.neural.compact_standard import pack as old_pack
-    from patchwork_automaton.neural.compact_standard_model import TensorStore as OldStore
+    from servo.neural.compact_identity_model import transfer_v1,TensorStore
+    from servo.neural.compact_standard import pack as old_pack
+    from servo.neural.compact_standard_model import TensorStore as OldStore
     pairs=[('Blooming Marsh','Overgrown Tomb'),('Concealed Courtyard','Godless Shrine')]
     def dataset(held):
         return [land_probe(a,b,n,life,reverse,100+i if held else i)
@@ -121,13 +121,13 @@ def probe(source,output,steps):
 async def acceptance(source,output):
     import tensorflow as tf
     from examples import train_hartford_ppo as driver
-    from patchwork_automaton.baselines.standard_decks import STANDARD_DECKS
-    from patchwork_automaton.neural.compact_identity_model import transfer_v1
-    from patchwork_automaton.neural.batching import InferenceBatcher
-    from patchwork_automaton.neural.experiment import make_trainer,save_checkpoint,load_checkpoint
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.neural.validation import GameValidator,training_normalization
-    from patchwork_automaton.rl.standard_direct import play
+    from servo.baselines.standard_decks import STANDARD_DECKS
+    from servo.neural.compact_identity_model import transfer_v1
+    from servo.neural.batching import InferenceBatcher
+    from servo.neural.experiment import make_trainer,save_checkpoint,load_checkpoint
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.neural.validation import GameValidator,training_normalization
+    from servo.rl.standard_direct import play
     decks=tuple(STANDARD_DECKS);model=transfer_v1(source)
     config=driver.configuration(driver.parser().parse_args([]))
     config.update(architecture='compact-identity-standard-v2',concurrent_updates=False,
@@ -192,7 +192,7 @@ def main():
     args=p.parse_args()
     if args.steps<1:raise ValueError('Positive steps required')
     args.output.mkdir(parents=True,exist_ok=False)
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
+    from servo.neural.standard_policy import StandardPolicy
     digest=sha(args.source);source=StandardPolicy.load(args.source).model
     write(args.output/'provenance.json',dict(source=str(args.source.resolve()),source_sha256=digest,mode=args.mode,
         default_rules_enabled=False,production_run_modified=False))

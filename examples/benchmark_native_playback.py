@@ -12,14 +12,14 @@ from types import SimpleNamespace
 async def run(args):
     import numpy as np
     from examples.train_native_ppo import collect,pin_opponents
-    from patchwork_automaton.neural.devices import configure_runtime,device_scope
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.rl.hartford_ab import training_schedule
-    from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
-    from patchwork_automaton.hartford.native_ppo_experiment import planned,verify_historical,hashes
-    from patchwork_automaton.rl.hartford_evaluation import atomic_json,sha256
-    from patchwork_automaton.hartford.native_playback import library_path
-    from patchwork_automaton.hartford.historical_identity_runtime import VERSION as HISTORICAL_RUNTIME
+    from servo.neural.devices import configure_runtime,device_scope
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.rl.hartford_ab import training_schedule
+    from servo.baselines.standard_decks import HARTFORD_DECKS
+    from servo.hartford.native_ppo_experiment import planned,verify_historical,hashes
+    from servo.rl.hartford_evaluation import atomic_json,sha256
+    from servo.hartford.native_playback import library_path
+    from servo.hartford.historical_identity_runtime import VERSION as HISTORICAL_RUNTIME
     configure_runtime('cpu',hide_gpu=True)
     args.output.mkdir(parents=True,exist_ok=False)
     with device_scope('cpu'):
@@ -73,8 +73,8 @@ def main():
     args=p.parse_args()
     if not 1 <= args.inference_processes <= args.workers:
         p.error('Inference processes must be between one and the worker count')
-    os.environ['PATCHWORK_NATIVE_ENCODER']=args.backend
-    os.environ.setdefault('PATCHWORK_STANDARD_PLAYBACK','python')
+    os.environ['SERVO_NATIVE_ENCODER']=args.backend
+    os.environ.setdefault('SERVO_STANDARD_PLAYBACK','python')
     asyncio.run(run(args))
 
 

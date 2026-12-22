@@ -221,7 +221,7 @@ fn main() {
     let args: Vec<_> = std::env::args().collect();
     assert!(
         args.len() >= 4,
-        "usage: patchwork-burn-benchmark validate|bench FIXTURE OUTPUT [TRIALS] [TRAIN_STEPS]"
+        "usage: servo-burn-benchmark validate|bench FIXTURE OUTPUT [TRIALS] [TRAIN_STEPS]"
     );
     let archive = Archive::load(&PathBuf::from(&args[2]));
     match args[1].as_str() {

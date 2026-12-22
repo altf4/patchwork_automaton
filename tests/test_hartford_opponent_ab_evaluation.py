@@ -6,8 +6,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
-from patchwork_automaton.rl.hartford_evaluation import summarize
+from servo.baselines.standard_decks import HARTFORD_DECKS
+from servo.rl.hartford_evaluation import summarize
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'docs/benchmarks/hartford-identity-opponents-ab-2026-11-03/evaluate.py'

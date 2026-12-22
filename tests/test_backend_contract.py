@@ -1,9 +1,9 @@
 """Common API integration against the existing synthetic MTGO framed backend."""
 import unittest
 
-from patchwork_automaton.backends.mtgo import MTGOBackend
-from patchwork_automaton.core import Response, Handle, GameHandle
-from patchwork_automaton.errors import StaleDecision
+from servo.backends.mtgo import MTGOBackend
+from servo.core import Response, Handle, GameHandle
+from servo.errors import StaleDecision
 import test_interactions as fixtures
 
 

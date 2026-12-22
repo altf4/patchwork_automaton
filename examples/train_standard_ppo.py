@@ -15,10 +15,10 @@ import tempfile
 import threading
 import time
 
-from patchwork_automaton.baselines.standard_decks import STANDARD_DECKS
-from patchwork_automaton.rl.standard_ppo import (schedule, normalization,
+from servo.baselines.standard_decks import STANDARD_DECKS
+from servo.rl.standard_ppo import (schedule, normalization,
     validate_collection, compact_games, cleanup_rollouts)
-from patchwork_automaton.rl.standard_selfplay_schedule import (
+from servo.rl.standard_selfplay_schedule import (
     assign_opponents, snapshot_round_for_round)
 
 
@@ -28,11 +28,11 @@ def sha(path):
 
 def source_hashes():
     files = [p for folder in ('src','examples') for p in Path(folder).rglob('*.py')]
-    files += list(Path('src/patchwork_automaton/data').glob('*.json'))
+    files += list(Path('src/servo/data').glob('*.json'))
     files += [Path('.local/rustmage/target/release/librustmage.so'),
               Path('.local/rustmage/python/rustmage.py'),Path('.local/rustmage/data/observation-schema.txt')]
-    if os.environ.get('PATCHWORK_STANDARD_PLAYBACK', 'direct') == 'direct':
-        from patchwork_automaton.neural.direct_standard import library_path
+    if os.environ.get('SERVO_STANDARD_PLAYBACK', 'direct') == 'direct':
+        from servo.neural.direct_standard import library_path
         files.append(library_path())
     return {str(p):sha(p) for p in sorted(files)}
 
@@ -134,21 +134,21 @@ class Resources:
 
 
 async def run(args):
-    os.environ.update(PATCHWORK_ROLLOUT_STORAGE='pickle',PATCHWORK_OBSERVATION_PIPELINE='python')
+    os.environ.update(SERVO_ROLLOUT_STORAGE='pickle',SERVO_OBSERVATION_PIPELINE='python')
     import numpy as np
     import keras
-    from patchwork_automaton.neural.devices import configure_runtime,device_scope,assert_model_device
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.neural.batching import example_batch
-    from patchwork_automaton.neural.experiment import atomic_json,make_trainer,load_checkpoint,save_checkpoint
-    from patchwork_automaton.neural.inference_processes import weights_digest
-    from patchwork_automaton.neural.recurrent import configure_gru_backend
-    from patchwork_automaton.neural.update_pipeline import resolve_update_pipeline,apply_update_pipeline
-    from patchwork_automaton.neural.host_memory import HostMemoryReclaimer
-    from patchwork_automaton.neural.validation import GameValidator
-    from patchwork_automaton.neural.rollout_records import read_trajectory
-    from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
-    from patchwork_automaton.rl.standard_selfplay_processes import StandardSelfplayCollector
+    from servo.neural.devices import configure_runtime,device_scope,assert_model_device
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.neural.batching import example_batch
+    from servo.neural.experiment import atomic_json,make_trainer,load_checkpoint,save_checkpoint
+    from servo.neural.inference_processes import weights_digest
+    from servo.neural.recurrent import configure_gru_backend
+    from servo.neural.update_pipeline import resolve_update_pipeline,apply_update_pipeline
+    from servo.neural.host_memory import HostMemoryReclaimer
+    from servo.neural.validation import GameValidator
+    from servo.neural.rollout_records import read_trajectory
+    from servo.rl.rustmage_processes import ProcessGameCollector
+    from servo.rl.standard_selfplay_processes import StandardSelfplayCollector
     from examples.train_rustmage import place_trainer
     from examples.train_standard_imitation import evaluation_summary
 
@@ -442,7 +442,7 @@ async def run(args):
                 for _ in range(2):
                     sample=next(stream,None)
                     if sample is None:break
-                    from patchwork_automaton.neural.features import collate
+                    from servo.neural.features import collate
                     inputs=collate([sample.arrays]);inputs.update(memory_in=sample.memory[None,:],advance_memory=np.ones((1,1),np.float32))
                     with device_scope('gpu'):out=model(inputs,training=False)
                     logits=np.asarray(out['logits'])[0].astype(np.float64)

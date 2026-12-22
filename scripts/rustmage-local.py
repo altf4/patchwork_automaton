@@ -10,7 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from patchwork_automaton.backends.rustmage import RUSTMAGE_REVISION, OBSERVATION_SCHEMA
+from servo.backends.rustmage import RUSTMAGE_REVISION, OBSERVATION_SCHEMA
 
 URL = 'https://github.com/altf4/rustmage.git'
 
@@ -29,7 +29,7 @@ def main():
     lib = root / 'target/release' / {'linux': 'librustmage.so', 'darwin': 'librustmage.dylib', 'win32': 'rustmage.dll'}[sys.platform]
     record = dict(repository=URL, revision=RUSTMAGE_REVISION, observation_schema=OBSERVATION_SCHEMA,
                   library=str(lib), sha256=hashlib.sha256(lib.read_bytes()).hexdigest())
-    (root / 'target/patchwork-build.json').write_text(json.dumps(record, indent=2)+'\n')
+    (root / 'target/servo-build.json').write_text(json.dumps(record, indent=2)+'\n')
     print(json.dumps(record, indent=2))
 
 

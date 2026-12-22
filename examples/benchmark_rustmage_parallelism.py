@@ -44,11 +44,11 @@ def metadata(args):
                        if line.startswith('model name')),
         available_cpus=sorted(os.sched_getaffinity(0)), tensorflow=tf.__version__,
         runtime={k: os.environ.get(k) for k in ('TF_NUM_INTRAOP_THREADS', 'TF_NUM_INTEROP_THREADS',
-                                              'PATCHWORK_CPU_INFERENCE_INTRA_THREADS',
+                                              'SERVO_CPU_INFERENCE_INTRA_THREADS',
                                               'TF_ENABLE_ONEDNN_OPTS', 'CUDA_VISIBLE_DEVICES')},
         source_sha256={str(p): digest(p) for p in [Path(__file__),
-            *Path('src/patchwork_automaton/neural').glob('*.py'),
-            *Path('src/patchwork_automaton/rl').glob('rustmage*.py')]})
+            *Path('src/servo/neural').glob('*.py'),
+            *Path('src/servo/rl').glob('rustmage*.py')]})
 
 
 def weights_hash(model):
@@ -57,9 +57,9 @@ def weights_hash(model):
 
 
 async def collect(args, report):
-    from patchwork_automaton.neural.batching import InferenceBatcher
-    from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
-    from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
+    from servo.neural.batching import InferenceBatcher
+    from servo.neural.rustmage_policy import RustMagePolicy
+    from servo.rl.rustmage_processes import ProcessGameCollector
     services = []
     collector = None
     timer = None
@@ -148,9 +148,9 @@ async def collect(args, report):
 
 def update(args, report):
     import numpy as np
-    from patchwork_automaton.neural.batching import example_batch
-    from patchwork_automaton.neural.experiment import make_trainer
-    from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
+    from servo.neural.batching import example_batch
+    from servo.neural.experiment import make_trainer
+    from servo.neural.rustmage_policy import RustMagePolicy
     checkpoint_files = [p for p in args.checkpoint.parent.iterdir() if p.is_file()]
     report['input_checkpoint_sha256'] = {str(p): digest(p) for p in checkpoint_files}
     model = RustMagePolicy.load(args.checkpoint).model
@@ -277,10 +277,10 @@ def main():
             parser.error('For replicated inference set max-batch to workers; each replica batches its assigned engines')
     os.environ.update(KERAS_BACKEND='tensorflow', CUDA_VISIBLE_DEVICES='-1',
         TF_NUM_INTRAOP_THREADS=str(args.intra), TF_NUM_INTEROP_THREADS=str(args.inter),
-        PATCHWORK_CPU_INFERENCE_INTRA_THREADS=str(args.intra),
+        SERVO_CPU_INFERENCE_INTRA_THREADS=str(args.intra),
         TF_ENABLE_ONEDNN_OPTS='0', TF_CPP_MIN_LOG_LEVEL='2')
     args.output.mkdir(parents=True, exist_ok=False)
-    from patchwork_automaton.neural.experiment import atomic_json
+    from servo.neural.experiment import atomic_json
     report = metadata(args)
     try:
         if args.mode == 'collect': asyncio.run(collect(args, report))

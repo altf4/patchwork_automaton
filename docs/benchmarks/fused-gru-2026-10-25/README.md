@@ -52,7 +52,7 @@ These isolated timings use the same frozen activations and weights, five warmups
 
 ## Implementation and reproduction
 
-`src/patchwork_automaton/neural/recurrent.py` provides `configure_gru_backend(model, 'cudnn-memory')`, called before tracing the learner. Existing model/checkpoint constructors continue to default to the original backend. A masked-row adapter gives empty sequences a disposable first timestep, then restores exact zero outputs and zero derivative contribution; existing history logic preserves incoming memory. Other masks remain unchanged and cuDNN rejects unsupported padding.
+`src/servo/neural/recurrent.py` provides `configure_gru_backend(model, 'cudnn-memory')`, called before tracing the learner. Existing model/checkpoint constructors continue to default to the original backend. A masked-row adapter gives empty sequences a disposable first timestep, then restores exact zero outputs and zero derivative contribution; existing history logic preserves incoming memory. Other masks remain unchanged and cuDNN rejects unsupported padding.
 
 On Raytracer's recorded GPU environment, with this checkout on PYTHONPATH, run the equivalence gate before each isolated replay:
 

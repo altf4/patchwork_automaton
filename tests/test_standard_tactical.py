@@ -2,10 +2,10 @@
 
 import unittest
 
-from patchwork_automaton.backends.rustmage import action_options
-from patchwork_automaton.baselines.standard import StandardAggro
-from patchwork_automaton.baselines.standard_tactical import StandardTactical
-from patchwork_automaton.core import Decision, DecisionToken, Handle, ObjectView, Observation, PlayerView
+from servo.backends.rustmage import action_options
+from servo.baselines.standard import StandardAggro
+from servo.baselines.standard_tactical import StandardTactical
+from servo.core import Decision, DecisionToken, Handle, ObjectView, Observation, PlayerView
 
 
 ME = Handle('rustmage', 'player', 'P0')

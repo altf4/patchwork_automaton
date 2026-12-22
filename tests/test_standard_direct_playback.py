@@ -7,9 +7,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import numpy as np
 
-from patchwork_automaton.neural.standard_features import StandardEncoder
-from patchwork_automaton.neural.direct_standard import library_path
-from patchwork_automaton.rl import standard_imitation
+from servo.neural.standard_features import StandardEncoder
+from servo.neural.direct_standard import library_path
+from servo.rl import standard_imitation
 
 LIBRARY = library_path()
 
@@ -17,26 +17,26 @@ LIBRARY = library_path()
 class DispatchTests(unittest.TestCase):
     def test_direct_is_default_and_reference_mode_is_explicit(self):
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop('PATCHWORK_STANDARD_PLAYBACK', None)
-            with patch('patchwork_automaton.rl.standard_direct.play', return_value={'status': 'win'}) as direct:
+            os.environ.pop('SERVO_STANDARD_PLAYBACK', None)
+            with patch('servo.rl.standard_direct.play', return_value={'status': 'win'}) as direct:
                 self.assertEqual(standard_imitation.play_standard_game({})['playback_pipeline'], 'direct')
                 direct.assert_called_once()
-            os.environ['PATCHWORK_STANDARD_PLAYBACK'] = 'python'
+            os.environ['SERVO_STANDARD_PLAYBACK'] = 'python'
             with patch.object(standard_imitation, '_play_standard_game_python', return_value={'status': 'win'}) as reference:
                 self.assertEqual(standard_imitation.play_standard_game({})['playback_pipeline'], 'python')
                 reference.assert_called_once()
-            os.environ['PATCHWORK_STANDARD_PLAYBACK'] = 'unrecognized'
+            os.environ['SERVO_STANDARD_PLAYBACK'] = 'unrecognized'
             with self.assertRaisesRegex(ValueError, 'must be direct or python'):
                 standard_imitation.playback_mode()
 
     def test_rejects_mismatched_model_schema(self):
-        from patchwork_automaton.neural.direct_standard import validate_model
+        from servo.neural.direct_standard import validate_model
         with self.assertRaisesRegex(ValueError, 'feature schema'):
             validate_model(SimpleNamespace(feature_spec={'entities': 154}))
         validate_model(SimpleNamespace(feature_spec=StandardEncoder.feature_spec))
 
     def test_missing_library_fails_instead_of_falling_back(self):
-        from patchwork_automaton.neural.direct_standard import library
+        from servo.neural.direct_standard import library
         try:
             library.cache_clear()
             with patch.dict(os.environ, {'DIRECT_STANDARD_LIBRARY': '/missing/direct-standard.so'}):
@@ -59,8 +59,8 @@ class MatchedPlaybackTests(unittest.TestCase):
     def test_scripted_actions_reject_nonactor_foreign_and_stale_views(self):
         import ctypes as C
         import json
-        from patchwork_automaton.baselines.standard_decks import standard_deck
-        from patchwork_automaton.neural.direct_standard import library, string
+        from servo.baselines.standard_decks import standard_deck
+        from servo.neural.direct_standard import library, string
         lib = library()
         deck = standard_deck('mono-green-landfall')
         cards = [c.name for c in deck.cards for _ in range(c.quantity)]
@@ -82,10 +82,10 @@ class MatchedPlaybackTests(unittest.TestCase):
 
     def assert_samples_match(self, left, right, ppo):
         if ppo:
-            from patchwork_automaton.neural.rollout_records import read_trajectory
+            from servo.neural.rollout_records import read_trajectory
             reader = read_trajectory
         else:
-            from patchwork_automaton.neural.demonstrations import read_demonstration
+            from servo.neural.demonstrations import read_demonstration
             reader = read_demonstration
         a = list(reader(left['path'] if ppo else left))
         b = list(reader(right['path'] if ppo else right))
@@ -114,7 +114,7 @@ class MatchedPlaybackTests(unittest.TestCase):
             rows = []
             for mode in ('python', 'direct'):
                 out = Path(tmp) / mode; out.mkdir()
-                with patch.dict(os.environ, {'PATCHWORK_STANDARD_PLAYBACK': mode}):
+                with patch.dict(os.environ, {'SERVO_STANDARD_PLAYBACK': mode}):
                     rows.append(standard_imitation.play_standard_game(game, output=out, **options))
             for row in rows:
                 self.assertIn(row['status'], ('win', 'loss', 'draw'), row.get('error'))
@@ -143,12 +143,12 @@ class MatchedPlaybackTests(unittest.TestCase):
             decks=['bw-lifegain', 'izzet-prowess'], starting_player='P0'), neural=True, two_neural=True)
 
     def test_neural_self_play_does_not_export_json_views(self):
-        from patchwork_automaton.neural.direct_standard import library
+        from servo.neural.direct_standard import library
         model = SimpleNamespace(feature_spec=StandardEncoder.feature_spec, memory_size=4)
         game = dict(index=12, seed=1622610310012, decks=['bw-lifegain', 'izzet-prowess'],
                     starting_player='P0', opponent_kind='frozen_neural',
                     opponent_version=7, opponent_checkpoint_sha256='a' * 64)
-        with patch.dict(os.environ, {'PATCHWORK_STANDARD_PLAYBACK': 'direct'}), \
+        with patch.dict(os.environ, {'SERVO_STANDARD_PLAYBACK': 'direct'}), \
                 patch.object(library(), 'ds_debug_json', side_effect=AssertionError('JSON view exported')):
             row = standard_imitation.play_standard_game(game, model=model, batcher=FixedInference(),
                 learner_seat=0, opponent_model=model, opponent_batcher=FixedInference(),

@@ -3,7 +3,7 @@ import asyncio
 from types import SimpleNamespace
 import unittest
 
-from patchwork_automaton.rl.standard_selfplay_processes import StandardSelfplayCollector
+from servo.rl.standard_selfplay_processes import StandardSelfplayCollector
 
 
 class SelfplayCleanupTests(unittest.TestCase):

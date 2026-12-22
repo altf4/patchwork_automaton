@@ -11,12 +11,12 @@ from pathlib import Path
 import random
 import time
 
-os.environ['PATCHWORK_OBSERVATION_PIPELINE'] = 'python'
+os.environ['SERVO_OBSERVATION_PIPELINE'] = 'python'
 os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 
-from patchwork_automaton.baselines.standard_decks import STANDARD_DECKS
-from patchwork_automaton.neural.standard_features import StandardEncoder
-from patchwork_automaton.rl.standard_imitation import timed_standard_game
+from servo.baselines.standard_decks import STANDARD_DECKS
+from servo.neural.standard_features import StandardEncoder
+from servo.rl.standard_imitation import timed_standard_game
 
 
 def atomic_json(path, value):

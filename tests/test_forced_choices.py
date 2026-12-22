@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from patchwork_automaton.neural.direct_standard import ForcedBatch, library, library_path
-from patchwork_automaton.neural.standard_features import StandardEncoder
-from patchwork_automaton.rl.standard_direct import play
+from servo.neural.direct_standard import ForcedBatch, library, library_path
+from servo.neural.standard_features import StandardEncoder
+from servo.rl.standard_direct import play
 import test_standard_direct_playback as reference_tests
 
 
@@ -56,7 +56,7 @@ class ForcedChoicesTests(unittest.TestCase):
         self.compare(neural=True, game_timeout=float('inf'))
 
     def test_custom_policy_callbacks_are_preserved(self):
-        from patchwork_automaton.baselines.standard import StandardAggro
+        from servo.baselines.standard import StandardAggro
         calls = []
         class Observer(StandardAggro):
             def observe(self, obs):
@@ -70,8 +70,8 @@ class ForcedChoicesTests(unittest.TestCase):
 
     def test_invalid_native_limits_reject_before_mutation(self):
         import json
-        from patchwork_automaton.baselines.standard_decks import standard_deck
-        from patchwork_automaton.neural.direct_standard import Metadata
+        from servo.baselines.standard_decks import standard_deck
+        from servo.neural.direct_standard import Metadata
         lib = library()
         cards = [card.name for card in standard_deck('mono-green-landfall').cards for _ in range(card.quantity)]
         session = lib.ds_new(json.dumps(dict(decks=[cards, cards], seed=22,

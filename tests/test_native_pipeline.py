@@ -8,17 +8,17 @@ from unittest.mock import patch
 
 import numpy as np
 
-from patchwork_automaton.backends.rustmage import RustMageMatch, action_options, domain_action, _plain
-from patchwork_automaton.baselines.foundations import foundations_deck, FoundationsAggro
-from patchwork_automaton.core import Decision
-from patchwork_automaton.errors import EventOverflow, UnsupportedInteraction
-from patchwork_automaton.neural.features import python_collate
-from patchwork_automaton.neural.history import History
-from patchwork_automaton.neural.native_pipeline import NativeObservation, NativeHistory, collate
-from patchwork_automaton.neural.rustmage_features import RustMageEncoder, expand_options
-from patchwork_automaton.neural.rustmage_observation import learning_observation
+from servo.backends.rustmage import RustMageMatch, action_options, domain_action, _plain
+from servo.baselines.foundations import foundations_deck, FoundationsAggro
+from servo.core import Decision
+from servo.errors import EventOverflow, UnsupportedInteraction
+from servo.neural.features import python_collate
+from servo.neural.history import History
+from servo.neural.native_pipeline import NativeObservation, NativeHistory, collate
+from servo.neural.rustmage_features import RustMageEncoder, expand_options
+from servo.neural.rustmage_observation import learning_observation
 
-AVAILABLE = (Path('.local/observation-target/release/libpatchwork_observation_pipeline.so').is_file()
+AVAILABLE = (Path('.local/observation-target/release/libservo_observation_pipeline.so').is_file()
              and Path('.local/rustmage/target/release/librustmage.so').is_file())
 
 
@@ -31,10 +31,10 @@ class NativePipelineTests(unittest.TestCase):
             np.testing.assert_array_equal(left[key], right[key], err_msg=key)
 
     def test_complete_games_match_reference_features_actions_history_and_hashes(self):
-        from patchwork_automaton.rl.rustmage_experiment import visible_state_fingerprint
+        from servo.rl.rustmage_experiment import visible_state_fingerprint
         encoder = RustMageEncoder()
         observed, decisions, samples = set(), 0, []
-        with patch.dict(os.environ, PATCHWORK_OBSERVATION_PIPELINE='rust'):
+        with patch.dict(os.environ, SERVO_OBSERVATION_PIPELINE='rust'):
             for seed in (19, 31, 721, 722):
                 history, reference = NativeHistory(), History(encoder.registry)
                 with RustMageMatch(foundations_deck('red'), seed=seed) as match:
@@ -115,7 +115,7 @@ class NativePipelineTests(unittest.TestCase):
         encoder, rng = RustMageEncoder(), np.random.default_rng(753)
         native, reference = NativeHistory(), History(encoder.registry)
         choices_seen = set()
-        with patch.dict(os.environ, PATCHWORK_OBSERVATION_PIPELINE='rust'):
+        with patch.dict(os.environ, SERVO_OBSERVATION_PIPELINE='rust'):
             with RustMageMatch(foundations_deck('red'), seed=753) as match:
                 for _ in range(1000):
                     pairs = []
@@ -142,7 +142,7 @@ class NativePipelineTests(unittest.TestCase):
         self.assertTrue({'Block', 'AssignDamage', 'AnnounceCast', 'ChooseTarget'} <= choices_seen, choices_seen)
 
     def test_errors_and_live_buffer_lifetime(self):
-        with patch.dict(os.environ, PATCHWORK_OBSERVATION_PIPELINE='rust'):
+        with patch.dict(os.environ, SERVO_OBSERVATION_PIPELINE='rust'):
             with RustMageMatch(foundations_deck('red'), seed=39) as match:
                 obs = learning_observation(match, 'P0')
                 with self.assertRaises(EventOverflow): NativeHistory(limit=1).observe(obs)
@@ -166,8 +166,8 @@ class NativePipelineTests(unittest.TestCase):
         self.equal_arrays(batch, python_collate([expected]))
 
     def test_cache_charges_rust_buffers_even_when_only_a_small_slice_survives(self):
-        from patchwork_automaton.neural.rollout_cache import retained_bytes, RolloutCache
-        with patch.dict(os.environ, PATCHWORK_OBSERVATION_PIPELINE='rust'):
+        from servo.neural.rollout_cache import retained_bytes, RolloutCache
+        with patch.dict(os.environ, SERVO_OBSERVATION_PIPELINE='rust'):
             with RustMageMatch(foundations_deck('red')) as match:
                 sample = RustMageEncoder().encode(learning_observation(match, 'P0')).arrays
         base = sample['entity_mask']

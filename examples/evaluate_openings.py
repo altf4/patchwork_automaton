@@ -9,8 +9,8 @@ import argparse
 import json
 from pathlib import Path
 import numpy as np
-from patchwork_automaton.neural.policy import NeuralPolicy
-from patchwork_automaton.neural.scenarios import sample,advance_bottom
+from servo.neural.policy import NeuralPolicy
+from servo.neural.scenarios import sample,advance_bottom
 
 
 class GreedySampler:

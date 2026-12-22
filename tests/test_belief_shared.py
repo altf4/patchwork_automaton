@@ -9,16 +9,16 @@ import unittest
 import numpy as np
 import tensorflow as tf
 
-from patchwork_automaton.belief.recognition.bank import Bank
-from patchwork_automaton.belief.recognition.conditioning import GROUPS
-from patchwork_automaton.belief.recognition.posterior import MODES
-from patchwork_automaton.belief.recognition.public import QUEUES, encode
-from patchwork_automaton.belief.recognition.space import Space
-from patchwork_automaton.belief.sampler import HiddenObject, Position, UnsupportedPosition
-from patchwork_automaton.belief.schema import E, EXILE, FACE, S, save_json
-from patchwork_automaton.belief.shared.api import JointSampler
-from patchwork_automaton.belief.shared.model import JointBelief, load
-from patchwork_automaton.belief.shared.predict import JointPredictor, single_inputs
+from servo.belief.recognition.bank import Bank
+from servo.belief.recognition.conditioning import GROUPS
+from servo.belief.recognition.posterior import MODES
+from servo.belief.recognition.public import QUEUES, encode
+from servo.belief.recognition.space import Space
+from servo.belief.sampler import HiddenObject, Position, UnsupportedPosition
+from servo.belief.schema import E, EXILE, FACE, S, save_json
+from servo.belief.shared.api import JointSampler
+from servo.belief.shared.model import JointBelief, load
+from servo.belief.shared.predict import JointPredictor, single_inputs
 
 
 def example():

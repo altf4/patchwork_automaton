@@ -5,9 +5,9 @@ import json
 from pathlib import Path
 import numpy as np
 import tensorflow as tf
-from patchwork_automaton.neural.ppo import normalized_advantages
-from patchwork_automaton.neural.scenarios import TASKS, sample
-from patchwork_automaton.neural.policy import NeuralPolicy, untrained_policy
+from servo.neural.ppo import normalized_advantages
+from servo.neural.scenarios import TASKS, sample
+from servo.neural.policy import NeuralPolicy, untrained_policy
 
 
 def diagnose(policy):

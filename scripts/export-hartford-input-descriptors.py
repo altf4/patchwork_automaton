@@ -15,7 +15,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--source',type=Path,required=True)
     p.add_argument('--revision',required=True)
-    p.add_argument('--output',type=Path,default=ROOT/'src/patchwork_automaton/data/hartford-input-descriptors.json')
+    p.add_argument('--output',type=Path,default=ROOT/'src/servo/data/hartford-input-descriptors.json')
     p.add_argument('--prepare-only',action='store_true')
     a=p.parse_args()
     spec=importlib.util.spec_from_file_location('traits_export',ROOT/'scripts/export-rustmage-card-traits.py')
@@ -34,7 +34,7 @@ def main():
     raw=subprocess.check_output([str(folder/'target/debug/export_card_traits')],cwd=folder)
     (folder/'hartford-input-descriptors-raw.json').write_bytes(raw)
     data=json.loads(raw)
-    old=json.loads((ROOT/'src/patchwork_automaton/data/rustmage-card-traits.json').read_text())
+    old=json.loads((ROOT/'src/servo/data/rustmage-card-traits.json').read_text())
     rows={c['index']:c for c in data['cards']}
     if set(rows)!={c['index'] for c in old['cards']}:raise ValueError('Catalogue identities differ from the saved feature catalogue')
     cards={}

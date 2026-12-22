@@ -5,7 +5,7 @@ import unittest
 from test_neural import AVAILABLE
 if AVAILABLE:
     import numpy as np
-    from patchwork_automaton.neural.validation import split_games, training_normalization, GameValidator
+    from servo.neural.validation import split_games, training_normalization, GameValidator
 
 
 @unittest.skipUnless(AVAILABLE,'Requires neural dependencies')
@@ -42,9 +42,9 @@ class SplitTests(unittest.TestCase):
 class MetricTests(unittest.TestCase):
     def test_replay_resets_each_seat_and_respects_nonadvancing_substeps(self):
         import tensorflow as tf
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.experiment import TrajectoryWriter
-        from patchwork_automaton.neural.training import Sample
+        from servo.neural.batching import example_batch
+        from servo.neural.experiment import TrajectoryWriter
+        from servo.neural.training import Sample
         class MemoryToy:
             memory_size=1
             feature_spec=dict(entities=1,semantics=1,context=1,candidates=1,history=1)
@@ -82,9 +82,9 @@ class MetricTests(unittest.TestCase):
 
     def test_proxy_value_metrics_and_read_only_inference(self):
         import tensorflow as tf
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.experiment import TrajectoryWriter
-        from patchwork_automaton.neural.training import Sample
+        from servo.neural.batching import example_batch
+        from servo.neural.experiment import TrajectoryWriter
+        from servo.neural.training import Sample
         class Toy:
             memory_size=1
             feature_spec=dict(entities=1,semantics=1,context=1,candidates=1,history=1)

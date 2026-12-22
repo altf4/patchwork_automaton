@@ -166,7 +166,7 @@ class EvaluationRecoveryTests(unittest.TestCase):
             original=dict(m['source_artifacts_sha256'])
             try:
                 with patch.object(study,'evaluate',side_effect=self.mock_evaluation(events)),\
-                     patch('patchwork_automaton.neural.rustmage_evaluation.paired_match_improvement',return_value={'gain':0}):
+                     patch('servo.neural.rustmage_evaluation.paired_match_improvement',return_value={'gain':0}):
                     study.run(m)
             finally:os.chdir(before)
             self.assertEqual(len(events),10);self.assertEqual(sum(row[2]for row in events),57000)

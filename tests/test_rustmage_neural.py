@@ -8,22 +8,22 @@ import tempfile
 import unittest
 
 from test_neural import AVAILABLE
-from patchwork_automaton.core import Decision, Option
-from patchwork_automaton.errors import UnsupportedInteraction
+from servo.core import Decision, Option
+from servo.errors import UnsupportedInteraction
 
 if AVAILABLE:
     import keras
     import numpy as np
-    from patchwork_automaton.backends.rustmage import RustMageMatch, action_options, _plain
-    from patchwork_automaton.baselines.foundations import foundations_deck, FoundationsAggro
-    from patchwork_automaton.neural.batching import example_batch, InferenceBatcher
-    from patchwork_automaton.neural.features import collate
-    from patchwork_automaton.neural.model import PolicyNetwork
-    from patchwork_automaton.neural.rustmage_features import RustMageEncoder, expand_options, ACTIONS
-    from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
-    from patchwork_automaton.neural.experiment import save_checkpoint, load_checkpoint, make_trainer
-    from patchwork_automaton.rl.rustmage_experiment import play_game, run_games, goldfish_summary, paired_improvement, learning_view
-    from patchwork_automaton.neural.history import History
+    from servo.backends.rustmage import RustMageMatch, action_options, _plain
+    from servo.baselines.foundations import foundations_deck, FoundationsAggro
+    from servo.neural.batching import example_batch, InferenceBatcher
+    from servo.neural.features import collate
+    from servo.neural.model import PolicyNetwork
+    from servo.neural.rustmage_features import RustMageEncoder, expand_options, ACTIONS
+    from servo.neural.rustmage_policy import RustMagePolicy
+    from servo.neural.experiment import save_checkpoint, load_checkpoint, make_trainer
+    from servo.rl.rustmage_experiment import play_game, run_games, goldfish_summary, paired_improvement, learning_view
+    from servo.neural.history import History
 
 NATIVE = (Path(os.environ.get('RUSTMAGE_ROOT','.local/rustmage'))/'target/release/librustmage.so').is_file()
 
@@ -32,7 +32,7 @@ NATIVE = (Path(os.environ.get('RUSTMAGE_ROOT','.local/rustmage'))/'target/releas
 class RustDomainMetricTests(unittest.TestCase):
     def test_repeat_guard_ignores_only_revision_and_mapping_order(self):
         from copy import deepcopy
-        from patchwork_automaton.rl.rustmage_experiment import visible_state_fingerprint
+        from servo.rl.rustmage_experiment import visible_state_fingerprint
         raw = dict(revision=1, viewer='P0', hand=[dict(id=2**64-1, name='Éowyn', tapped=False)],
                    actions=[dict(kind='Pass')], phase=None)
         equivalent = dict(reversed(list(raw.items())))
@@ -45,7 +45,7 @@ class RustDomainMetricTests(unittest.TestCase):
             self.assertNotEqual(visible_state_fingerprint(raw), visible_state_fingerprint(changed))
 
     def test_unbatched_and_legacy_inference_requests_pack_identically(self):
-        from patchwork_automaton.neural.batching import Request, pack_requests
+        from servo.neural.batching import Request, pack_requests
         first = example_batch(8)
         second = {k: v.copy() for k, v in first.items()}
         for key in ('candidates', 'candidate_refs', 'candidate_mask'):
@@ -128,7 +128,7 @@ class RustNeuralTests(unittest.TestCase):
         arrays=RustMageEncoder().encode(fake).arrays
         self.assertFalse(np.array_equal(arrays['candidates'][0],arrays['candidates'][1]))
         # Direction changes source/other role rows even with the same pooled refs.
-        from patchwork_automaton.neural.rustmage_features import static_traits
+        from servo.neural.rustmage_features import static_traits
         if static_traits(obs.objects[cards[0]].properties) != static_traits(obs.objects[cards[1]].properties):
             self.assertFalse(np.array_equal(arrays['candidates'][-1],arrays['candidates'][-2]))
         self.assertFalse(arrays['card_ids'].any())

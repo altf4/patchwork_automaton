@@ -12,9 +12,9 @@ import numpy as np
 import tensorflow as tf
 
 from test_compact_identity import record
-from patchwork_automaton.neural.compact_identity import pack
-from patchwork_automaton.neural.compact_identity_model import CompactIdentityActorCritic,TensorStore
-from patchwork_automaton.neural.compact_attention_model import (IdentityAttentionResidual,
+from servo.neural.compact_identity import pack
+from servo.neural.compact_identity_model import CompactIdentityActorCritic,TensorStore
+from servo.neural.compact_attention_model import (IdentityAttentionResidual,
     CompactAttentionActorCritic,transfer_identity,inherited_variable_pairs,novel_variables,
     assert_identity_transfer)
 
@@ -63,7 +63,7 @@ class AttentionTests(unittest.TestCase):
         # Audit both the forward graph and its differentiated loop bodies. The
         # former map_fn used RaggedTensorToVariant, which has only a CPU kernel.
         from tensorflow.python.framework import kernels
-        from patchwork_automaton.neural.batching import input_signature
+        from servo.neural.batching import input_signature
         @tf.function(input_signature=[input_signature(b)],autograph=False)
         def forward_and_gradient(inputs):
             with tf.GradientTape() as tape:
@@ -213,13 +213,13 @@ class AttentionTests(unittest.TestCase):
         _,model=fixture();enable(model)
         b=batch([record(),record(lands=7)], [1,0,1])
         expected=model(b)
-        from patchwork_automaton.neural.standard_policy import StandardPolicy
+        from servo.neural.standard_policy import StandardPolicy
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/'attention.keras';StandardPolicy(model).save(path)
             loaded=StandardPolicy.load(path).model
             self.assertIs(type(loaded),CompactAttentionActorCritic)
             for key in ('logits','value'):np.testing.assert_array_equal(loaded(b)[key],expected[key])
-            from patchwork_automaton.neural.batching import input_signature
+            from servo.neural.batching import input_signature
             compiled=tf.function(loaded.call,input_signature=[input_signature(b)],autograph=False)
             for current in (b,batch([record(lands=0)]),batch([record(lands=1),record(lands=2)])):
                 for key in ('logits','value'):np.testing.assert_allclose(compiled(current)[key],loaded(current)[key],rtol=1e-5,atol=2e-6)
@@ -228,8 +228,8 @@ class AttentionTests(unittest.TestCase):
 class ReplicaTests(unittest.TestCase):
     def test_attention_payload_through_fresh_compiled_cpu_process(self):
         from examples.experiment_hartford_identity import with_executor_shutdown
-        from patchwork_automaton.neural.inference_processes import InferenceProcessGroup
-        from patchwork_automaton.rl.rustmage_processes import _RemoteInference
+        from servo.neural.inference_processes import InferenceProcessGroup
+        from servo.rl.rustmage_processes import _RemoteInference
         async def run():
             _,model=fixture();enable(model);r=record();expected=model(batch([r]))
             server,client=mp.get_context('spawn').Pipe()
@@ -243,7 +243,7 @@ class ReplicaTests(unittest.TestCase):
                 for key in ('logits','value'):np.testing.assert_allclose(prediction[key],expected[key],rtol=1e-5,atol=2e-6)
                 self.assertEqual((await group.refresh_stats())['requests'],1)
             finally:await group.close();client.close()
-        with patch.dict(os.environ,{'PATCHWORK_ARENA_POLL_INFERENCE':'1'}):
+        with patch.dict(os.environ,{'SERVO_ARENA_POLL_INFERENCE':'1'}):
             asyncio.run(with_executor_shutdown(run()))
 
 

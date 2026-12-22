@@ -8,12 +8,12 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from patchwork_automaton.backends.rustmage import (
+from servo.backends.rustmage import (
     RustMageMatch, action_options, domain_action, _plain)
-from patchwork_automaton.baselines.foundations import DATA, FACTS, FoundationsAggro, foundations_deck
-from patchwork_automaton.core import CardSpec, DeckSpec, GameHandle, Response
-from patchwork_automaton.errors import Disconnected, StaleDecision, UnsupportedInteraction
-from patchwork_automaton.rl import EpisodeEnd, RustMageSelfPlay
+from servo.baselines.foundations import DATA, FACTS, FoundationsAggro, foundations_deck
+from servo.core import CardSpec, DeckSpec, GameHandle, Response
+from servo.errors import Disconnected, StaleDecision, UnsupportedInteraction
+from servo.rl import EpisodeEnd, RustMageSelfPlay
 
 ROOT = Path(os.environ.get('RUSTMAGE_ROOT', '.local/rustmage'))
 NATIVE = (ROOT/'target/release/librustmage.so').is_file()
@@ -223,7 +223,7 @@ class NativeTests(unittest.IsolatedAsyncioTestCase):
     async def test_unseeded_factory_uses_fresh_entropy_and_records_seed(self):
         f = RustMageSelfPlay(foundations_deck('red'), checkout=ROOT)
         try:
-            with patch('patchwork_automaton.rl.rustmage.secrets.randbits', side_effect=[123, 456]) as entropy:
+            with patch('servo.rl.rustmage.secrets.randbits', side_effect=[123, 456]) as entropy:
                 await f.reset(); self.assertEqual(f.seed, 123)
                 await f.reset(); self.assertEqual(f.seed, 456)
                 await f.reset(seed=789); self.assertEqual(f.seed, 789)

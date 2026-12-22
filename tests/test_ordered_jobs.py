@@ -1,7 +1,7 @@
 """Bounded concurrency, canonical result order and cleanup on all exit paths."""
 import threading
 import unittest
-from patchwork_automaton.neural.ordered_jobs import ordered_jobs
+from servo.neural.ordered_jobs import ordered_jobs
 
 
 class OrderedJobsTests(unittest.TestCase):

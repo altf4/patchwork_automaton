@@ -53,7 +53,7 @@ engine_files={p:old_files[p] for p in (old['engine']['library'],old['engine']['b
 for p,h in engine_files.items():assert sha(p)==h,p
 assert engine_files[old['engine']['library']]==old['engine']['library_sha256']
 env=dict(old['environment']);env.update(PYTHONPATH=f'{project}/src:{project}/tests:{project}',
- PYTHONDONTWRITEBYTECODE='1',MPLCONFIGDIR='/tmp/compact-ppo-mpl',PATCHWORK_ARENA_POLL_INFERENCE='1')
+ PYTHONDONTWRITEBYTECODE='1',MPLCONFIGDIR='/tmp/compact-ppo-mpl',SERVO_ARENA_POLL_INFERENCE='1')
 python=old['remote']['venv_python'];runenv=dict(os.environ,**env);ops=project/'scripts/hartford-ab'
 source_hashes={str(p.relative_to(project)):sha(p) for p in project.rglob('*') if p.is_file() and '.local' not in p.relative_to(project).parts}
 parent=inputs/'checkpoints/round-0100';bundle={p.name:sha(p) for p in parent.iterdir()}
@@ -112,7 +112,7 @@ def main():
         for item in archive.getmembers():files[item.name] = archive.extractfile(item).read()
     # Keep the exact recovered native/runtime inputs; overlay current Python
     # support and tests, whose hashes are recorded before anything can run.
-    for folder in ('src/patchwork_automaton', 'examples'):
+    for folder in ('src/servo', 'examples'):
         for path in (ROOT / folder).rglob('*.py'):
             files[str(path.relative_to(ROOT))] = path.read_bytes()
     for path in (ROOT / 'tests').glob('test_*.py'):

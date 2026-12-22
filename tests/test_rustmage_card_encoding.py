@@ -10,11 +10,11 @@ from unittest.mock import patch
 
 import numpy as np
 
-from patchwork_automaton.backends.rustmage import RustMageMatch, action_options, _plain
-from patchwork_automaton.baselines.foundations import foundations_deck
-from patchwork_automaton.core import CardSpec, DeckSpec
-from patchwork_automaton.neural import card_traits
-from patchwork_automaton.neural.rustmage_features import (
+from servo.backends.rustmage import RustMageMatch, action_options, _plain
+from servo.baselines.foundations import foundations_deck
+from servo.core import CardSpec, DeckSpec
+from servo.neural import card_traits
+from servo.neural.rustmage_features import (
     RustMageEncoder, static_traits, SEMANTIC_WIDTH, ACTIONS)
 
 NATIVE = Path('.local/rustmage/target/release/librustmage.so').is_file()
@@ -25,7 +25,7 @@ class GeneralCardEncodingTests(unittest.TestCase):
     def setUp(self):
         # Mutation fixtures below exercise Python fields; native parity has its
         # own raw-observation fixture so neither fast path hides a mutation.
-        environment = patch.dict(os.environ, PATCHWORK_OBSERVATION_PIPELINE='python')
+        environment = patch.dict(os.environ, SERVO_OBSERVATION_PIPELINE='python')
         environment.start()
         self.addCleanup(environment.stop)
 
@@ -89,11 +89,11 @@ class GeneralCardEncodingTests(unittest.TestCase):
                                       np.asarray(card_traits.traits_for('Amalia Benavides Aguirre'), np.float32))
         self.assertFalse(encoded['card_ids'].any())
 
-    @unittest.skipUnless(Path('.local/observation-target/release/libpatchwork_observation_pipeline.so').is_file(),
+    @unittest.skipUnless(Path('.local/observation-target/release/libservo_observation_pipeline.so').is_file(),
                          'Build native observation pipeline first')
     def test_native_matches_traits_for_new_unknown_hidden_and_copied_cards(self):
-        from patchwork_automaton.neural.native_pipeline import NativeObservation
-        from patchwork_automaton.neural.rustmage_observation import learning_observation
+        from servo.neural.native_pipeline import NativeObservation
+        from servo.neural.rustmage_observation import learning_observation
         obs = self.initial()
         base = _plain(obs.native)
         encoder = RustMageEncoder()

@@ -49,9 +49,9 @@ def test_selection_reaches_collector_and_pins_resume(tmp_path, temperature, gree
             pass
 
     model = SimpleNamespace(get_weights=lambda: [])
-    with patch('patchwork_automaton.neural.standard_policy.StandardPolicy.load',
+    with patch('servo.neural.standard_policy.StandardPolicy.load',
                return_value=SimpleNamespace(model=model)), \
-         patch('patchwork_automaton.rl.rustmage_processes.ProcessGameCollector', Collector), \
+         patch('servo.rl.rustmage_processes.ProcessGameCollector', Collector), \
          patch.object(evaluation, 'runtime_pins', return_value={'revision': 'test'}), \
          patch.object(evaluation, 'evaluation_schedule', return_value=planned):
         asyncio.run(evaluation.evaluate(args))

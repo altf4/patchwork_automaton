@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from patchwork_automaton.rl.hartford_guard import (
+from servo.rl.hartford_guard import (
     POWERSHELL_KEEP_AWAKE, WindowsAwakeKeeper, load_command, parser, supervise)
 
 
@@ -58,7 +58,7 @@ class HartfordGuardTests(unittest.TestCase):
             'time.sleep(30)')
         unrelated = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
         try:
-            with patch('patchwork_automaton.rl.hartford_guard.available_memory_bytes',
+            with patch('servo.rl.hartford_guard.available_memory_bytes',
                        side_effect=lambda: 0 if marker.exists() else 10*1024**3):
                 result = supervise(self.args)
             self.assertEqual(result['reason'], 'low_memory')
@@ -76,7 +76,7 @@ class HartfordGuardTests(unittest.TestCase):
     def test_brief_low_memory_spike_resets_grace(self):
         self.child('import time; time.sleep(.2)')
         samples = iter([10*1024**3, 0, 0, 10*1024**3])
-        with patch('patchwork_automaton.rl.hartford_guard.available_memory_bytes',
+        with patch('servo.rl.hartford_guard.available_memory_bytes',
                    side_effect=lambda: next(samples, 10*1024**3)):
             result = supervise(self.args)
         self.assertEqual(result['guard_exit_code'], 0)
@@ -87,7 +87,7 @@ class HartfordGuardTests(unittest.TestCase):
         keeper = self.fake_keeper('import pathlib,sys; print("READY",flush=True); '
             f'sys.stdin.read(); pathlib.Path({str(marker)!r}).write_text("released")')
         self.args.keep_windows_awake = True
-        with patch('patchwork_automaton.rl.hartford_guard.WindowsAwakeKeeper', return_value=keeper):
+        with patch('servo.rl.hartford_guard.WindowsAwakeKeeper', return_value=keeper):
             result = supervise(self.args)
         self.assertEqual(result['guard_exit_code'], 0)
         self.assertTrue(result['windows_awake']['ready'])
@@ -99,7 +99,7 @@ class HartfordGuardTests(unittest.TestCase):
         self.child(f'import pathlib; pathlib.Path({str(marker)!r}).write_text("bad")')
         keeper = self.fake_keeper('raise SystemExit(9)')
         self.args.keep_windows_awake = True
-        with patch('patchwork_automaton.rl.hartford_guard.WindowsAwakeKeeper', return_value=keeper):
+        with patch('servo.rl.hartford_guard.WindowsAwakeKeeper', return_value=keeper):
             result = supervise(self.args)
         self.assertEqual(result['guard_exit_code'], 70)
         self.assertEqual(result['attempts'], 0)
@@ -111,7 +111,7 @@ class HartfordGuardTests(unittest.TestCase):
         keeper = self.fake_keeper('import sys; sys.stdin.read()')
         self.args.keep_windows_awake = True
         started = time.monotonic()
-        with patch('patchwork_automaton.rl.hartford_guard.WindowsAwakeKeeper', return_value=keeper):
+        with patch('servo.rl.hartford_guard.WindowsAwakeKeeper', return_value=keeper):
             result = supervise(self.args)
         self.assertLess(time.monotonic()-started, 2.)
         self.assertEqual(result['attempts'], 0)
@@ -121,7 +121,7 @@ class HartfordGuardTests(unittest.TestCase):
         keeper = self.fake_keeper('import time; print("READY",flush=True); time.sleep(.12)')
         self.child('import time; time.sleep(30)')
         self.args.keep_windows_awake = True
-        with patch('patchwork_automaton.rl.hartford_guard.WindowsAwakeKeeper', return_value=keeper):
+        with patch('servo.rl.hartford_guard.WindowsAwakeKeeper', return_value=keeper):
             result = supervise(self.args)
         self.assertEqual(result['guard_exit_code'], 70)
         self.assertEqual(result['attempts'], 1)
@@ -143,8 +143,8 @@ class HartfordGuardTests(unittest.TestCase):
         keeper = self.fake_keeper('import sys; print("READY",flush=True); sys.stdin.read()')
         self.child('import time; time.sleep(30)')
         self.args.keep_windows_awake = True
-        with patch('patchwork_automaton.rl.hartford_guard.WindowsAwakeKeeper', return_value=keeper), \
-             patch('patchwork_automaton.rl.hartford_guard.group_memory', side_effect=RuntimeError('diagnostic failed')):
+        with patch('servo.rl.hartford_guard.WindowsAwakeKeeper', return_value=keeper), \
+             patch('servo.rl.hartford_guard.group_memory', side_effect=RuntimeError('diagnostic failed')):
             result = supervise(self.args)
         self.assertEqual(result['guard_exit_code'], 70)
         self.assertIn('diagnostic failed', result['error'])
@@ -153,7 +153,7 @@ class HartfordGuardTests(unittest.TestCase):
 
     def test_keyboard_interrupt_stops_owned_child(self):
         self.child('import time; time.sleep(30)')
-        with patch('patchwork_automaton.rl.hartford_guard.group_memory', side_effect=KeyboardInterrupt):
+        with patch('servo.rl.hartford_guard.group_memory', side_effect=KeyboardInterrupt):
             result = supervise(self.args)
         self.assertEqual(result['guard_exit_code'], 130)
         self.assertEqual(result['reason'], 'signal')

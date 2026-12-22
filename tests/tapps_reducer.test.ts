@@ -3,11 +3,11 @@ import { expect, test } from 'vitest';
 import { buildTimeline, stateAt } from './reducer';
 import type { ReplayStream } from './types';
 test('replay reflects each observed state', () => {
-  const source = JSON.parse(readFileSync(process.env.PATCHWORK_TEST_SOURCE!, 'utf8'));
-  const stream = JSON.parse(readFileSync(process.env.PATCHWORK_TEST_REPLAY!, 'utf8')) as ReplayStream & {patchwork_frame_ends: number[]};
+  const source = JSON.parse(readFileSync(process.env.SERVO_TEST_SOURCE!, 'utf8'));
+  const stream = JSON.parse(readFileSync(process.env.SERVO_TEST_REPLAY!, 'utf8')) as ReplayStream & {servo_frame_ends: number[]};
   const timeline = buildTimeline(stream);
   for (const [i, frame] of source.frames.entries()) {
-    const board = stateAt(timeline, stream.patchwork_frame_ends[i]);
+    const board = stateAt(timeline, stream.servo_frame_ends[i]);
     const expectedStack = frame.state.objects.filter((o: {zone:string}) => o.zone === 'Stack').map((o:{id:string}) => String(o.id)).sort();
     expect(board.stack.map(item => item.obj).filter(Boolean).sort(), `frame ${i}, stack`).toEqual(expectedStack);
     for (let seat=1;seat<=2;seat++) {

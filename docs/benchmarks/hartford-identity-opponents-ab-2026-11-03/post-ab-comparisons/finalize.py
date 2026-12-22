@@ -25,7 +25,7 @@ def plot(results, outcomes, output):
     import matplotlib.pyplot as plt
     import numpy as np
     from matplotlib.ticker import PercentFormatter
-    from patchwork_automaton.rl.hartford_evaluation import outcome_summary
+    from servo.rl.hartford_evaluation import outcome_summary
     scripts = ('mono-green-landfall', 'izzet-prowess', 'bw-lifegain')
     labels = ('Overall', 'Mono-green', 'Izzet prowess', 'BW lifegain')
     fig, axes = plt.subplots(1, 2, figsize=(13, 6), gridspec_kw={'width_ratios': [2, 1]})

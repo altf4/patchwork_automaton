@@ -1,9 +1,9 @@
 """Intent/legality checks for the separate ten-deck imitation teachers."""
 import unittest
 
-from patchwork_automaton.baselines.hartford import HartfordBaseline, PROFILES
-from patchwork_automaton.baselines.standard import StandardAggro
-from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
+from servo.baselines.hartford import HartfordBaseline, PROFILES
+from servo.baselines.standard import StandardAggro
+from servo.baselines.standard_decks import HARTFORD_DECKS
 from test_standard_baselines import card, observation, chosen_action, ME, OTHER
 
 

@@ -1,6 +1,6 @@
 import unittest
-from patchwork_automaton.backends.xmage_choices import object_views
-from patchwork_automaton.backends.xmage_combat import combat_objects
+from servo.backends.xmage_choices import object_views
+from servo.backends.xmage_combat import combat_objects
 
 
 class CombatTests(unittest.TestCase):

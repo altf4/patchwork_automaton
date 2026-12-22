@@ -20,10 +20,10 @@ import keras
 import numpy as np
 import tensorflow as tf
 
-from patchwork_automaton.neural.batching import example_batch, input_signature
-from patchwork_automaton.neural.experiment import atomic_json, make_trainer, read_trajectory
-from patchwork_automaton.neural.features import collate
-from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
+from servo.neural.batching import example_batch, input_signature
+from servo.neural.experiment import atomic_json, make_trainer, read_trajectory
+from servo.neural.features import collate
+from servo.neural.rustmage_policy import RustMagePolicy
 
 
 def digest(path):

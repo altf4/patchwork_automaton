@@ -13,12 +13,12 @@ import gzip
 import hashlib
 import json
 
-from patchwork_automaton.baselines.modern_burn import BurnBaseline,modern_burn_deck
-from patchwork_automaton.baselines.passive import PassivePolicy,passive_deck
-from patchwork_automaton.backends.xmage_prompts import prompt_metadata
-from patchwork_automaton.core import Response
-from patchwork_automaton.rl import XMageSelfPlay,EpisodeEnd
-from patchwork_automaton.rl.goldfish import OwnTurnCounter,RepeatGuard,decision_state_key,summarize
+from servo.baselines.modern_burn import BurnBaseline,modern_burn_deck
+from servo.baselines.passive import PassivePolicy,passive_deck
+from servo.backends.xmage_prompts import prompt_metadata
+from servo.core import Response
+from servo.rl import XMageSelfPlay,EpisodeEnd
+from servo.rl.goldfish import OwnTurnCounter,RepeatGuard,decision_state_key,summarize
 
 
 async def play(index,seed,args,model,batcher,executor):

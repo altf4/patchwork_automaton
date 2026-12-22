@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
-from patchwork_automaton.protocol import Catalog, ProtocolError, array, login_response, read_frame, string
-from patchwork_automaton.client import MTGOClient
+from servo.protocol import Catalog, ProtocolError, array, login_response, read_frame, string
+from servo.client import MTGOClient
 from research.session import credentials
 
 ROOT = Path(__file__).resolve().parents[1]

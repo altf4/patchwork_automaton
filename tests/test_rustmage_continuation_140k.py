@@ -14,7 +14,7 @@ import zipfile
 import numpy as np
 
 from examples import run_rustmage_continuation_140k as study
-from patchwork_automaton.neural.rustmage_evaluation import baseline_evaluation_config,match_summary
+from servo.neural.rustmage_evaluation import baseline_evaluation_config,match_summary
 
 
 class Continuation140kTests(unittest.TestCase):
@@ -278,7 +278,7 @@ class Continuation140kTests(unittest.TestCase):
                 with patch.object(study,'run_child',side_effect=child),patch.object(study,'preflight',side_effect=smoke),\
                      patch.object(study,'validate_training',side_effect=lambda _,n:{'games':n*1000}),\
                      patch.object(study,'evaluate',side_effect=frozen),\
-                     patch('patchwork_automaton.neural.rustmage_evaluation.paired_match_improvement',return_value={'gain':0}):
+                     patch('servo.neural.rustmage_evaluation.paired_match_improvement',return_value={'gain':0}):
                     study.run(m)
             finally:os.chdir(before)
             self.assertEqual(events[0],('smoke',540261026,8))

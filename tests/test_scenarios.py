@@ -7,9 +7,9 @@ from test_neural import AVAILABLE
 class ScenarioTests(unittest.TestCase):
     def test_rewards_agree_with_mana_requirement_and_combat_continuation(self):
         import numpy as np
-        from patchwork_automaton.neural.scenarios import TACTICAL_TASKS,sample
-        from patchwork_automaton.burn_semantics import CARD_REGISTRY
-        from patchwork_automaton.semantics import Color
+        from servo.neural.scenarios import TACTICAL_TASKS,sample
+        from servo.burn_semantics import CARD_REGISTRY
+        from servo.semantics import Color
         for distribution in ('legacy','diverse'):
             for heldout in (False,True):
                 rng=np.random.default_rng(13)
@@ -40,8 +40,8 @@ class ScenarioTests(unittest.TestCase):
 
     def test_oracle_not_encoded_and_candidate_order_is_not_the_answer(self):
         import numpy as np
-        from patchwork_automaton.neural.scenarios import TASKS,sample
-        from patchwork_automaton.neural.features import Encoder
+        from servo.neural.scenarios import TASKS,sample
+        from servo.neural.features import Encoder
         encoder=Encoder();rng=np.random.default_rng(14)
         for task in TASKS:
             winning_positions=set()
@@ -55,8 +55,8 @@ class ScenarioTests(unittest.TestCase):
 
     def test_mana_counterfactual_changes_numeric_state_but_not_candidate_identity(self):
         import numpy as np
-        from patchwork_automaton.neural.scenarios import sample
-        from patchwork_automaton.neural.features import Encoder
+        from servo.neural.scenarios import sample
+        from servo.neural.features import Encoder
         s=sample('mana',np.random.default_rng(22));obs=s.observation
         before=Encoder().encode(obs).arrays
         me=next(p for p in obs.players if p.id==obs.actor)
@@ -72,8 +72,8 @@ class ScenarioTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         import numpy as np
-        from patchwork_automaton.neural.scenarios import sample
-        from patchwork_automaton.neural.policy import NeuralPolicy,untrained_policy
+        from servo.neural.scenarios import sample
+        from servo.neural.policy import NeuralPolicy,untrained_policy
         from examples.train_scenarios import batch_for
         policy=untrained_policy(seed=9,width=16,memory_size=16,blocks=1,
                                 candidate_interactions=True,player_readout=True,stable_heads=True,standardize_inputs=True,isolate_value=True,fact_readout=True)
@@ -98,7 +98,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_noisy_terminal_outcomes_preserve_expected_action_preference(self):
         import numpy as np
-        from patchwork_automaton.neural.scenarios import sample,sample_rewards
+        from servo.neural.scenarios import sample,sample_rewards
         scenario=sample('mana',np.random.default_rng(7))
         options=scenario.observation.decision.options
         correct=next(i for i,o in enumerate(options) if o.id in scenario.winning_options)
@@ -112,7 +112,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_diverse_training_retains_identical_heldout_states(self):
         import numpy as np
-        from patchwork_automaton.neural.scenarios import sample,TACTICAL_TASKS
+        from servo.neural.scenarios import sample,TACTICAL_TASKS
         left=np.random.default_rng(123);right=np.random.default_rng(123)
         for task in TACTICAL_TASKS:
             for _ in range(30):
@@ -137,9 +137,9 @@ class ScenarioTests(unittest.TestCase):
 
     def test_identity_mask_preserves_semantics_and_source_consistency(self):
         import numpy as np
-        from patchwork_automaton.neural.scenarios import sample,TASKS
-        from patchwork_automaton.neural.features import Encoder,ABILITY_ID_SLICE
-        from patchwork_automaton.neural.augmentation import mask_identities
+        from servo.neural.scenarios import sample,TASKS
+        from servo.neural.features import Encoder,ABILITY_ID_SLICE
+        from servo.neural.augmentation import mask_identities
         from examples.train_scenarios import batch_for
         rng=np.random.default_rng(30)
         inputs=batch_for([sample(task,rng) for task in TASKS],Encoder(),16)
@@ -159,8 +159,8 @@ class ScenarioTests(unittest.TestCase):
     def test_isolated_value_loss_does_not_update_policy_features(self):
         import numpy as np
         import tensorflow as tf
-        from patchwork_automaton.neural.scenarios import sample
-        from patchwork_automaton.neural.policy import untrained_policy
+        from servo.neural.scenarios import sample
+        from servo.neural.policy import untrained_policy
         from examples.train_scenarios import batch_for
         policy=untrained_policy(seed=8,width=16,memory_size=16,blocks=1,stable_heads=True,isolate_value=True)
         inputs=batch_for([sample('mana',np.random.default_rng(8))],policy.encoder,16)

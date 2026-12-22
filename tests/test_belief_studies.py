@@ -5,18 +5,18 @@ from types import SimpleNamespace
 
 import numpy as np
 import tensorflow as tf
-from patchwork_automaton.belief.hands import Draw
-from patchwork_automaton.belief.network import Belief, norm
-from patchwork_automaton.belief.retrieval import Catalog
-from patchwork_automaton.belief.schema import S, E, MAX_SLOTS, MAX_UNIQUE
-from patchwork_automaton.belief.studies.core import ROLE_NAMES
-from patchwork_automaton.belief.studies.forecast import Generator
-from patchwork_automaton.belief.studies.opponent import Behavior
-from patchwork_automaton.belief.studies.particle import previous, resample, systematic
-from patchwork_automaton.belief.studies.rank import ClosedRank, Shared
-from patchwork_automaton.belief.studies.ranked_hands import RankedHands
-from patchwork_automaton.belief.sampler import BeliefSampler, Position, UnsupportedPosition
-from patchwork_automaton.belief.studies.transitions import (
+from servo.belief.hands import Draw
+from servo.belief.network import Belief, norm
+from servo.belief.retrieval import Catalog
+from servo.belief.schema import S, E, MAX_SLOTS, MAX_UNIQUE
+from servo.belief.studies.core import ROLE_NAMES
+from servo.belief.studies.forecast import Generator
+from servo.belief.studies.opponent import Behavior
+from servo.belief.studies.particle import previous, resample, systematic
+from servo.belief.studies.rank import ClosedRank, Shared
+from servo.belief.studies.ranked_hands import RankedHands
+from servo.belief.sampler import BeliefSampler, Position, UnsupportedPosition
+from servo.belief.studies.transitions import (
     difference,
     observable_links,
     chains,

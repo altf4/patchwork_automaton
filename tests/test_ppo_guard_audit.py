@@ -42,8 +42,8 @@ class PPOGuardAuditTests(unittest.TestCase):
 
     def test_quantiles_worst_record_and_immediate_rejection_before_rollback(self):
         import numpy as np
-        from patchwork_automaton.neural.experiment import read_trajectory
-        from patchwork_automaton.neural.ppo import normalized_advantages
+        from servo.neural.experiment import read_trajectory
+        from servo.neural.ppo import normalized_advantages
         with tempfile.TemporaryDirectory() as directory:
             model,trainer,trajectories = self.fixture(directory)
             trainer.guard_audit = True
@@ -93,7 +93,7 @@ class PPOGuardAuditTests(unittest.TestCase):
 
     def test_reasons_distinguish_mean_max_multiple_and_nonfinite(self):
         import numpy as np
-        from patchwork_automaton.neural.streaming_ppo import _guard_status, _json_number
+        from servo.neural.streaming_ppo import _guard_status, _json_number
         cases = [([0.],[.01,.05],True,True,[]),
                  ([0.],[.03,.05],False,True,['mean_kl']),
                  ([0.],[.01,.2],False,True,['max_state_kl']),
@@ -111,7 +111,7 @@ class PPOGuardAuditTests(unittest.TestCase):
         import threading
         from types import SimpleNamespace
         from unittest.mock import patch
-        from patchwork_automaton.neural import streaming_ppo
+        from servo.neural import streaming_ppo
         from test_critic_warmup import CriticWarmupTests
         with tempfile.TemporaryDirectory() as directory:
             _,trainer,trajectories = CriticWarmupTests().fixture(directory,cache_bytes=0)

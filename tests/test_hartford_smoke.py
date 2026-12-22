@@ -17,8 +17,8 @@ import numpy as np
 from examples.smoke_hartford_selfplay import (
     configuration, parser, production_config, run, schedule, summarize, verify_behavior)
 from examples.train_hartford_ppo import configuration as train_config, parser as train_parser
-from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
-from patchwork_automaton.neural.rollout_records import Sample, TrajectoryWriter
+from servo.baselines.standard_decks import HARTFORD_DECKS
+from servo.neural.rollout_records import Sample, TrajectoryWriter
 
 
 class HartfordSmokeTests(unittest.TestCase):
@@ -116,8 +116,8 @@ class HartfordSmokeTests(unittest.TestCase):
         def model(inputs, training):
             self.assertFalse(training)
             return dict(logits=np.array([[0., 0.]]), value=np.array([[.25]]))
-        with patch('patchwork_automaton.neural.batching.record_batch', return_value={}), \
-             patch('patchwork_automaton.neural.devices.device_scope', side_effect=lambda device: nullcontext()):
+        with patch('servo.neural.batching.record_batch', return_value={}), \
+             patch('servo.neural.devices.device_scope', side_effect=lambda device: nullcontext()):
             result = verify_behavior(model, rows, device='cpu')
             self.assertEqual((result['samples'], result['games']), (2, 1))
             with self.assertRaises(AssertionError):

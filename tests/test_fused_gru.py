@@ -39,9 +39,9 @@ class FusedGRUTests(unittest.TestCase):
         import hashlib
         import numpy as np
         from test_critic_warmup import CriticWarmupTests
-        from patchwork_automaton.neural import experiment
-        from patchwork_automaton.neural.recurrent import gru_backend_summary
-        from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
+        from servo.neural import experiment
+        from servo.neural.recurrent import gru_backend_summary
+        from servo.neural.rustmage_policy import RustMagePolicy
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             model, trainer, _ = CriticWarmupTests().fixture(root/'data', cache_bytes=16*1024**2, value_max_steps=2)
@@ -74,7 +74,7 @@ class FusedGRUTests(unittest.TestCase):
         import keras
         import numpy as np
         import tensorflow as tf
-        from patchwork_automaton.neural.recurrent import masked_gru
+        from servo.neural.recurrent import masked_gru
         keras.utils.set_random_seed(208)
         # 'auto' exercises the empty-row adapter on CPU, with exactly the same
         # underlying cell equations. The separate GPU benchmark requires True.
@@ -105,10 +105,10 @@ class FusedGRUTests(unittest.TestCase):
     def test_checkpoint_weights_and_default_cpu_backend_survive_roundtrip(self):
         import keras
         import numpy as np
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.model import SeparateActorCritic
-        from patchwork_automaton.neural.recurrent import configure_gru_backend
-        from patchwork_automaton.neural.rustmage_features import RustMageEncoder
+        from servo.neural.batching import example_batch
+        from servo.neural.model import SeparateActorCritic
+        from servo.neural.recurrent import configure_gru_backend
+        from servo.neural.rustmage_features import RustMageEncoder
         encoder = RustMageEncoder()
         model = SeparateActorCritic(encoder.card_count, encoder.feature_spec,
             actor_width=8, actor_memory=4, actor_blocks=0, critic_width=8, critic_memory=4)

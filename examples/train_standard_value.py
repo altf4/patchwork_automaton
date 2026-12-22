@@ -6,17 +6,17 @@ import json
 from pathlib import Path
 import tempfile
 
-from patchwork_automaton.neural.value_demonstrations import select_games, select_next_games
+from servo.neural.value_demonstrations import select_games, select_next_games
 
 
 def main(args):
     import numpy as np
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope, assert_model_device
-    from patchwork_automaton.neural.experiment import atomic_json, save_checkpoint, make_trainer, load_checkpoint
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.neural.standard_features import StandardEncoder
-    from patchwork_automaton.neural.inference_processes import weights_digest
-    from patchwork_automaton.neural.recurrent import configure_gru_backend
+    from servo.neural.devices import configure_runtime, device_scope, assert_model_device
+    from servo.neural.experiment import atomic_json, save_checkpoint, make_trainer, load_checkpoint
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.neural.standard_features import StandardEncoder
+    from servo.neural.inference_processes import weights_digest
+    from servo.neural.recurrent import configure_gru_backend
 
     if args.epochs not in (1, 2):
         raise ValueError('This bootstrap is bounded to one or two epochs')

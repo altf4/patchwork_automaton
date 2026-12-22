@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 import unittest
 import numpy as np
-from patchwork_automaton.neural.advantages import terminal_gae
+from servo.neural.advantages import terminal_gae
 
 
 class AdvantageTests(unittest.TestCase):
@@ -38,8 +38,8 @@ class IntegrationTests(unittest.TestCase):
     def test_gae_lambda_one_reproduces_mc_update_and_rng_exactly(self):
         from test_compact_ppo import CompactPPOTests
         from examples import train_hartford_ppo as driver
-        from patchwork_automaton.neural.experiment import make_trainer,save_checkpoint,load_checkpoint
-        from patchwork_automaton.neural.standard_policy import StandardPolicy
+        from servo.neural.experiment import make_trainer,save_checkpoint,load_checkpoint
+        from servo.neural.standard_policy import StandardPolicy
         config=CompactPPOTests().config()
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)

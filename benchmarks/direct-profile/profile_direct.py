@@ -22,8 +22,8 @@ os.environ.setdefault('TF_CPP_MIN_LOG_LEVEL', '3')
 os.environ.setdefault('TF_NUM_INTRAOP_THREADS', '2')
 os.environ.setdefault('TF_NUM_INTEROP_THREADS', '2')
 os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
-os.environ.setdefault('PATCHWORK_OBSERVATION_PIPELINE', 'python')
-os.environ.setdefault('PATCHWORK_ROLLOUT_STORAGE', 'pickle')
+os.environ.setdefault('SERVO_OBSERVATION_PIPELINE', 'python')
+os.environ.setdefault('SERVO_ROLLOUT_STORAGE', 'pickle')
 
 class Timer:
     def __init__(self):
@@ -57,10 +57,10 @@ class Timer:
 TIMER = Timer()
 
 def instrument_worker():
-    from patchwork_automaton.rl import standard_imitation as game
-    from patchwork_automaton.rl import standard_direct as direct
-    from patchwork_automaton.neural.rollout_records import TrajectoryWriter
-    from patchwork_automaton.rl.rustmage_processes import _RemoteInference
+    from servo.rl import standard_imitation as game
+    from servo.rl import standard_direct as direct
+    from servo.neural.rollout_records import TrajectoryWriter
+    from servo.rl.rustmage_processes import _RemoteInference
     lib = direct.library()  # initialize once before the game fork
     native_names = ('ds_new', 'ds_free', 'ds_observe', 'ds_view_free', 'ds_metadata',
                     'ds_history_observe', 'ds_history_take', 'ds_prepare', 'ds_encode',
@@ -86,7 +86,7 @@ def instrument_worker():
 
 
 def initialize(connections, counter, metadata, profile):
-    from patchwork_automaton.rl.standard_selfplay_processes import _initialize_worker
+    from servo.rl.standard_selfplay_processes import _initialize_worker
     _initialize_worker(connections, counter, metadata)
     if profile: instrument_worker()
 
@@ -94,7 +94,7 @@ def initialize(connections, counter, metadata, profile):
 def profiled_replica(*args):
     # Installed inside each spawned replica, before it creates its batcher.
     from contextlib import nullcontext
-    from patchwork_automaton.neural import batching
+    from servo.neural import batching
     import numpy as np
     stages = defaultdict(lambda: [0, 0.])
     @contextmanager
@@ -120,7 +120,7 @@ def profiled_replica(*args):
         return dict(old_stats(self), profile_service_stages={k:dict(calls=v[0],wall_seconds=v[1]) for k,v in stages.items()})
     batching.InferenceBatcher._infer = infer
     batching.InferenceBatcher.stats = stats
-    from patchwork_automaton.neural.inference_processes import _replica_main
+    from servo.neural.inference_processes import _replica_main
     _replica_main(*args)
 
 
@@ -145,11 +145,11 @@ def comparison(a, b):
 
 
 async def run(args):
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.rl.standard_ppo import schedule, validate_collection
-    from patchwork_automaton.rl.standard_selfplay_processes import StandardSelfplayCollector
-    from patchwork_automaton.neural.inference_processes import weights_digest
+    from servo.neural.devices import configure_runtime, device_scope
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.rl.standard_ppo import schedule, validate_collection
+    from servo.rl.standard_selfplay_processes import StandardSelfplayCollector
+    from servo.neural.inference_processes import weights_digest
     from examples.train_standard_ppo import source_hashes
     root = args.output.resolve(); root.mkdir(parents=True, exist_ok=False)
     checkpoint = args.checkpoint.resolve(strict=True); checkpoint_sha = digest(checkpoint)
@@ -170,7 +170,7 @@ async def run(args):
               inference_processes=args.learner_replicas//args.runners,
               opponent_inference_processes=args.opponent_replicas//args.runners) for _ in range(args.runners)]
         if profile:
-            from patchwork_automaton.neural import inference_processes
+            from servo.neural import inference_processes
             inference_processes._replica_main = profiled_replica
         for c in cs:
             c.pool._initializer = initialize

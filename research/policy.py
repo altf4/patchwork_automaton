@@ -1,5 +1,5 @@
 """Small solitaire policy: lands, untargeted spells, payment, priority."""
-from patchwork_automaton.state import PROPERTY_NAMES
+from servo.state import PROPERTY_NAMES
 import struct
 
 REVERSE = {name:int(key) for key,name in PROPERTY_NAMES.items()}

@@ -16,8 +16,8 @@ from pathlib import Path
 import sys
 import time
 
-from patchwork_automaton.backends.rustmage import OBSERVATION_SCHEMA, RUSTMAGE_REVISION, RustMageMatch
-from patchwork_automaton.baselines.standard_decks import STANDARD_DECKS, standard_deck
+from servo.backends.rustmage import OBSERVATION_SCHEMA, RUSTMAGE_REVISION, RustMageMatch
+from servo.baselines.standard_decks import STANDARD_DECKS, standard_deck
 
 
 def schedule(deck_ids, games, seed):
@@ -38,7 +38,7 @@ def summary(rows):
 
 
 async def play_game(game, args):
-    from patchwork_automaton.baselines.standard import StandardAggro
+    from servo.baselines.standard import StandardAggro
 
     started = time.monotonic()
     row = dict(game, status='error', decisions=0)
@@ -100,7 +100,7 @@ async def play_game(game, args):
 async def run(args):
     if args.output is not None and args.output.exists():
         raise FileExistsError(args.output)
-    deck_bytes = files('patchwork_automaton').joinpath('data/standard-baselines.json').read_bytes()
+    deck_bytes = files('servo').joinpath('data/standard-baselines.json').read_bytes()
     report = dict(schema=1, rustmage_revision=RUSTMAGE_REVISION, observation_schema=OBSERVATION_SCHEMA,
                   deck_data_sha256=hashlib.sha256(deck_bytes).hexdigest(),
                   config={key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()},

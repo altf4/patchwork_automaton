@@ -19,11 +19,11 @@ from examples.train_hartford_ppo import (
     Resources, assert_runtime_unchanged, atomic_json, checkpoint_hashes,
     configuration as training_configuration, initialize_random,
     parser as training_parser, settle_all, sha256, source_manifest, training_state)
-from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
-from patchwork_automaton.rl.hartford_preflight import hartford_preflight, require_hartford_ready
-from patchwork_automaton.rl.hartford_schedule import (
+from servo.baselines.standard_decks import HARTFORD_DECKS
+from servo.rl.hartford_preflight import hartford_preflight, require_hartford_ready
+from servo.rl.hartford_schedule import (
     MAX_GAME_SEED, evaluation_seed_bounds, training_seed_bounds)
-from patchwork_automaton.rl.standard_ppo import validate_collection
+from servo.rl.standard_ppo import validate_collection
 
 
 def production_config(args):
@@ -125,10 +125,10 @@ def summarize(rows):
 def verify_behavior(model, rows, *, device):
     """Reproduce two recorded choices per game under the frozen random model."""
     import numpy as np
-    from patchwork_automaton.neural.devices import device_scope
-    from patchwork_automaton.neural.features import collate
-    from patchwork_automaton.neural.batching import record_batch
-    from patchwork_automaton.neural.rollout_records import read_trajectory
+    from servo.neural.devices import device_scope
+    from servo.neural.features import collate
+    from servo.neural.batching import record_batch
+    from servo.neural.rollout_records import read_trajectory
     checked = 0
     games_checked = 0
     maximum_log_probability_error = maximum_value_error = 0.
@@ -182,8 +182,8 @@ async def run(args):
         raise FileExistsError('Smoke output already exists; failed attempts are never replaced')
 
     import os
-    os.environ.update(PATCHWORK_STANDARD_PLAYBACK=args.playback, PATCHWORK_ROLLOUT_STORAGE='pickle',
-                      PATCHWORK_OBSERVATION_PIPELINE='python')
+    os.environ.update(SERVO_STANDARD_PLAYBACK=args.playback, SERVO_ROLLOUT_STORAGE='pickle',
+                      SERVO_OBSERVATION_PIPELINE='python')
     if os.environ.get('KERAS_BACKEND', 'tensorflow') != 'tensorflow':
         raise ValueError('Hartford smoke requires the TensorFlow Keras backend')
     for key, value in dict(KERAS_BACKEND='tensorflow', TF_ENABLE_ONEDNN_OPTS='0',
@@ -191,12 +191,12 @@ async def run(args):
                           OPENBLAS_NUM_THREADS='1', TF_CPP_MIN_LOG_LEVEL='3').items():
         os.environ.setdefault(key, value)
     import keras
-    from patchwork_automaton.neural.batching import model_example_batch
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope, assert_model_device
-    from patchwork_automaton.neural.experiment import save_checkpoint
-    from patchwork_automaton.neural.inference_processes import weights_digest
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.rl.standard_selfplay_processes import StandardSelfplayCollector
+    from servo.neural.batching import model_example_batch
+    from servo.neural.devices import configure_runtime, device_scope, assert_model_device
+    from servo.neural.experiment import save_checkpoint
+    from servo.neural.inference_processes import weights_digest
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.rl.standard_selfplay_processes import StandardSelfplayCollector
 
     configure_runtime(args.model_device)
     args.output = args.output.resolve()

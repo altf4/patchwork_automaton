@@ -10,11 +10,11 @@ from audit_training import read, sha, verify_static
 
 async def run(launch):
     from examples import train_hartford_ppo as driver
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope, assert_model_device
-    from patchwork_automaton.neural.experiment import load_checkpoint
-    from patchwork_automaton.neural.inference_processes import weights_digest
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.rl.standard_selfplay_processes import StandardSelfplayCollector
+    from servo.neural.devices import configure_runtime, device_scope, assert_model_device
+    from servo.neural.experiment import load_checkpoint
+    from servo.neural.inference_processes import weights_digest
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.rl.standard_selfplay_processes import StandardSelfplayCollector
     configure_runtime('gpu')
     loop=asyncio.get_running_loop()
     def tick():

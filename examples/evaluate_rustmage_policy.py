@@ -10,11 +10,11 @@ import time
 os.environ.update(KERAS_BACKEND='tensorflow', CUDA_VISIBLE_DEVICES='-1',
     TF_NUM_INTRAOP_THREADS='1', TF_NUM_INTEROP_THREADS='4', TF_ENABLE_ONEDNN_OPTS='0')
 
-from patchwork_automaton.neural.devices import configure_runtime
-from patchwork_automaton.neural.experiment import atomic_json
-from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
-from patchwork_automaton.neural.rustmage_evaluation import baseline_evaluation_config, match_summary
-from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
+from servo.neural.devices import configure_runtime
+from servo.neural.experiment import atomic_json
+from servo.neural.rustmage_policy import RustMagePolicy
+from servo.neural.rustmage_evaluation import baseline_evaluation_config, match_summary
+from servo.rl.rustmage_processes import ProcessGameCollector
 
 
 async def run(args):

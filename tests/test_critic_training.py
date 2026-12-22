@@ -14,8 +14,8 @@ class CriticTrainingTests(unittest.TestCase):
 
     def clone(self, model, source, **options):
         import numpy as np
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.streaming_ppo import StreamingPPOTrainer
+        from servo.neural.batching import example_batch
+        from servo.neural.streaming_ppo import StreamingPPOTrainer
         other = type(model).from_config(model.get_config())
         other(example_batch(other.memory_size,other.feature_spec))
         for target,value in zip(other.variables,model.variables):target.assign(np.asarray(value))
@@ -85,7 +85,7 @@ class CriticTrainingTests(unittest.TestCase):
         import keras
         import numpy as np
         import tensorflow as tf
-        from patchwork_automaton.neural.sequence_critic import sequence_step
+        from servo.neural.sequence_critic import sequence_step
         class TemporalCritic(keras.Model):
             memory_size = 1
             def __init__(self):
@@ -120,8 +120,8 @@ class CriticTrainingTests(unittest.TestCase):
 
     def test_sequence_scheduler_orders_records_resets_and_carries_bounded_memory(self):
         import numpy as np
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.sequence_critic import fit_sequence_critic
+        from servo.neural.batching import example_batch
+        from servo.neural.sequence_critic import fit_sequence_critic
         template = {k:v[0].copy() for k,v in example_batch(1).items()
                     if k not in ('memory_in','advance_memory')}
         trajectories = [dict(samples=n,reward=r) for n,r in ((10,1.),(5,-1.),(9,0.))]

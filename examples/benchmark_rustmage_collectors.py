@@ -16,12 +16,12 @@ os.environ.setdefault('TF_CPP_MIN_LOG_LEVEL','2')
 
 import keras
 import numpy as np
-from patchwork_automaton.neural.model import SeparateActorCritic
-from patchwork_automaton.neural.rustmage_features import RustMageEncoder
-from patchwork_automaton.neural.batching import InferenceBatcher
-from patchwork_automaton.neural.experiment import atomic_json
-from patchwork_automaton.rl.rustmage_experiment import run_games
-from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
+from servo.neural.model import SeparateActorCritic
+from servo.neural.rustmage_features import RustMageEncoder
+from servo.neural.batching import InferenceBatcher
+from servo.neural.experiment import atomic_json
+from servo.rl.rustmage_experiment import run_games
+from servo.rl.rustmage_processes import ProcessGameCollector
 
 
 async def run(args):

@@ -15,7 +15,7 @@ Targets can be cards, players, stack objects, payment selections, or effects;
 use the advertised object IDs, not catalog IDs.
 
 ```python
-from patchwork_automaton import CardSelection
+from servo import CardSelection
 
 action = observation.actions[0]  # The caller chooses the action.
 groups = action.target_groups_for()  # For modal actions, supply modes=(...).
@@ -98,7 +98,7 @@ examined client: prompt button, mana button, number spinner, player buttons,
 list selector, choose color, card selector, and wish selector.
 
 ```python
-from patchwork_automaton import SelectorChoice
+from servo import SelectorChoice
 
 selector = observation.selectors[0]
 print(selector.kind, selector.minimum, selector.maximum, selector.options)
@@ -137,7 +137,7 @@ python3 scripts/extract-choice-catalog.py \
 ```
 
 ```python
-from patchwork_automaton import ChoiceCatalog, MTGOClient
+from servo import ChoiceCatalog, MTGOClient
 
 catalog = ChoiceCatalog.from_json('.local/choice-catalog.json')
 client = MTGOClient(choice_catalog=catalog, strings=string_table)
@@ -155,7 +155,7 @@ still need representative edge-case validation.
 color, normalized color flag, and properties such as snow/source restrictions.
 
 ```python
-from patchwork_automaton import ManaChoice, PromptCode
+from servo import ManaChoice, PromptCode
 
 await game.submit(observation.decision_id, ManaChoice(PromptCode.RED, mana_id))
 ```
@@ -185,7 +185,7 @@ they are not optimistically mutated.
 `observation.ordering` supplies source IDs and the objects to order:
 
 ```python
-from patchwork_automaton import OrderingChoice
+from servo import OrderingChoice
 
 await game.submit(observation.decision_id,
                   OrderingChoice(source_id, (first_id, second_id)))
@@ -194,7 +194,7 @@ await game.submit(observation.decision_id,
 `observation.damage` supplies source IDs, exact totals, and recipient bounds:
 
 ```python
-from patchwork_automaton import DamageChoice
+from servo import DamageChoice
 
 await game.submit(observation.decision_id,
                   DamageChoice(source_id, ((recipient_a, 2), (recipient_b, 1))))
@@ -243,7 +243,7 @@ object-specific preference action followed by a prompt response where required.
 ## Game controls and extra state
 
 ```python
-from patchwork_automaton import PlayerStops, Step, YieldControl, YieldPreference
+from servo import PlayerStops, Step, YieldControl, YieldPreference
 
 await game.undo(expected_revision=observation.revision)
 await game.yield_control(YieldControl.DISABLE_ALL)

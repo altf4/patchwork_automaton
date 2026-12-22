@@ -6,12 +6,12 @@ import unittest
 
 import numpy as np
 
-from patchwork_automaton.backends.rustmage import RustMageMatch, OBSERVATION_SCHEMA
-from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS, standard_deck
-from patchwork_automaton.core import Response
-from patchwork_automaton.neural.direct_standard import library, library_path, arrays, check, string
-from patchwork_automaton.neural.rustmage_observation import learning_observation
-from patchwork_automaton.neural.standard_features import StandardEncoder, FIELDS, CATEGORIES
+from servo.backends.rustmage import RustMageMatch, OBSERVATION_SCHEMA
+from servo.baselines.standard_decks import HARTFORD_DECKS, standard_deck
+from servo.core import Response
+from servo.neural.direct_standard import library, library_path, arrays, check, string
+from servo.neural.rustmage_observation import learning_observation
+from servo.neural.standard_features import StandardEncoder, FIELDS, CATEGORIES
 
 
 def action_cases():
@@ -83,9 +83,9 @@ class HartfordSchemaTests(unittest.TestCase):
 @unittest.skipUnless(library_path().is_file(), 'Requires the guarded schema-198 direct build')
 class HartfordNativeParityTests(unittest.TestCase):
     def test_nonzero_named_counters_and_speed_match_reference_tensors(self):
-        from patchwork_automaton.core import CardSpec, DeckSpec
-        from patchwork_automaton.backends.rustmage import _plain, domain_action
-        from patchwork_automaton.baselines.standard import StandardAggro
+        from servo.core import CardSpec, DeckSpec
+        from servo.backends.rustmage import _plain, domain_action
+        from servo.baselines.standard import StandardAggro
         lib = library()
         encoder = StandardEncoder()
         for land, card, field in (('Island', 'Braided Net // Braided Quipu', 'counters'),
@@ -193,7 +193,7 @@ class HartfordNativeParityTests(unittest.TestCase):
                                     err_msg=f'{deck} step={step} {key}')
                             selected = int(rng.integers(len(choices)))
                             action = choices[selected][1]
-                            from patchwork_automaton.backends.rustmage import _plain
+                            from servo.backends.rustmage import _plain
                             self.assertEqual(json.loads(string(lib, lib.ds_choice_debug_json(view, selected))), _plain(action))
                             check(lib, lib.ds_apply_choice(handle, view, selected))
                             raw = reference._raw(obs.actor.value)

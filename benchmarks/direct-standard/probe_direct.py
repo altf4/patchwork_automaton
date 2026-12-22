@@ -8,10 +8,10 @@ import ctypes as C
 import json
 from pathlib import Path
 
-from patchwork_automaton.backends.rustmage import RustMageMatch
-from patchwork_automaton.baselines.standard import StandardAggro
-from patchwork_automaton.baselines.standard_decks import STANDARD_DECKS, standard_deck
-from patchwork_automaton.neural.rustmage_observation import learning_observation
+from servo.backends.rustmage import RustMageMatch
+from servo.baselines.standard import StandardAggro
+from servo.baselines.standard_decks import STANDARD_DECKS, standard_deck
+from servo.neural.rustmage_observation import learning_observation
 
 class Metadata(C.Structure):
     _fields_=[('revision',C.c_uint64),('turn',C.c_uint32),('viewer',C.c_uint32),('actor',C.c_int32),('active',C.c_uint32),('outcome',C.c_int32),('actions',C.c_size_t),('objects',C.c_size_t),('life0',C.c_int64),('life1',C.c_int64)]

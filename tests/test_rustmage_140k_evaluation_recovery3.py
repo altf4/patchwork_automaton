@@ -21,7 +21,7 @@ def load(name,path):
 previous=load('examples.run_rustmage_140k_evaluation_recovery',BASE/'examples/run_rustmage_140k_evaluation_recovery.py')
 old_tests=load('epoch2_fixture_tests',BASE/'tests/test_rustmage_140k_evaluation_recovery.py')
 study=load('epoch3_fixture_module',BASE/'examples/run_rustmage_140k_evaluation_recovery3.py')
-from patchwork_automaton.neural.rustmage_evaluation import baseline_evaluation_config,match_summary
+from servo.neural.rustmage_evaluation import baseline_evaluation_config,match_summary
 
 
 def result(checkpoint,seed,games,opponent=None):
@@ -144,7 +144,7 @@ class Epoch3Tests(unittest.TestCase):
                 study.publish(Path(log).with_suffix('.cleanup.json'),dict(owner=owner,remaining=[],child_exit=0,verified_utc='now'))
             try:
                 with patch.object(study.phase,'run_child',side_effect=child),\
-                     patch('patchwork_automaton.neural.rustmage_evaluation.paired_match_improvement',
+                     patch('servo.neural.rustmage_evaluation.paired_match_improvement',
                          return_value={'attempted_pairs':10000,'fixture':'existing pure statistics covered separately'}):
                     study.run(m)
             finally:os.chdir(before)

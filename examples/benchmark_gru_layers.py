@@ -18,10 +18,10 @@ def run(args):
     import keras
     import numpy as np
     import tensorflow as tf
-    from patchwork_automaton.neural.devices import configure_runtime,device_scope
-    from patchwork_automaton.neural.experiment import load_checkpoint,read_trajectory
-    from patchwork_automaton.neural.features import collate
-    from patchwork_automaton.neural.recurrent import masked_gru
+    from servo.neural.devices import configure_runtime,device_scope
+    from servo.neural.experiment import load_checkpoint,read_trajectory
+    from servo.neural.features import collate
+    from servo.neural.recurrent import masked_gru
     from examples.profile_ppo_update import checkpoint_view,select_training,write,sha
     from examples.train_rustmage import array_digest
     configure_runtime('gpu');args.output.mkdir(exist_ok=False,parents=True)

@@ -26,11 +26,11 @@ from . import train_rustmage  # CPU settings before TensorFlow imports
 import numpy as np
 import tensorflow as tf
 
-from patchwork_automaton.backends import rustmage as backend
-from patchwork_automaton.neural import batching, rustmage_features, rustmage_policy
-from patchwork_automaton.neural.experiment import TrajectoryWriter, atomic_json
-from patchwork_automaton.neural.history import History
-from patchwork_automaton.rl import rustmage_experiment as experiment
+from servo.backends import rustmage as backend
+from servo.neural import batching, rustmage_features, rustmage_policy
+from servo.neural.experiment import TrajectoryWriter, atomic_json
+from servo.neural.history import History
+from servo.rl import rustmage_experiment as experiment
 
 
 class StageTimer:

@@ -16,11 +16,11 @@ from unittest.mock import patch
 
 import numpy as np
 
-from patchwork_automaton.neural.rollout_exchange import (
+from servo.neural.rollout_exchange import (
     RolloutExchange, ExchangeError, ExchangeLimits, build_chunk, canonical_json,
     file_sha256, json_sha256,
 )
-import patchwork_automaton.neural.rollout_exchange as exchange_module
+import servo.neural.rollout_exchange as exchange_module
 
 
 class RolloutExchangeTests(unittest.TestCase):
@@ -45,8 +45,29 @@ class RolloutExchangeTests(unittest.TestCase):
     def claim(self):
         return self.exchange.claim(1, identity=self.manifest['identity'])
 
+    def test_pre_rename_samples_load_locally_and_through_the_exchange(self):
+        from servo.neural.rollout_records import Sample, read_trajectory
+
+        sample = Sample({}, np.zeros(3, np.float32), True, 1, .15)
+        # Protocol 3 encodes the module in a newline-delimited GLOBAL opcode.
+        current = pickle.dumps(sample, protocol=3)
+        for module in (b'patchwork_automaton.neural.training',
+                       b'patchwork_automaton.neural.rollout_records'):
+            with self.subTest(module=module):
+                legacy = current.replace(b'servo.neural.rollout_records\n', module + b'\n')
+                self.assertNotEqual(current, legacy)
+                path = self.root / 'old.pkl.gz'
+                path.write_bytes(gzip.compress(legacy))
+                local, = read_trajectory(path)
+                self.assertIsInstance(local, Sample)
+                remote = exchange_module._NumericUnpickler(io.BytesIO(legacy)).load()
+                self.assertIsInstance(remote, exchange_module._Sample)
+                for record in (local, remote):
+                    np.testing.assert_array_equal(record.memory, sample.memory)
+                    self.assertEqual(record.action, sample.action)
+
     def sample(self):
-        module = types.ModuleType('patchwork_automaton.neural.training')
+        module = types.ModuleType('servo.neural.training')
         Sample = type('Sample', (), {'__module__':module.__name__})
         module.Sample = Sample
         sample = Sample()
@@ -97,9 +118,9 @@ class RolloutExchangeTests(unittest.TestCase):
     def test_import_is_tensorflow_free_and_small_numeric_records_are_accepted(self):
         environment = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]/'src'))
         result = subprocess.run([sys.executable, '-c',
-            'import sys; import patchwork_automaton.neural.rollout_exchange; '
+            'import sys; import servo.neural.rollout_exchange; '
             'assert "tensorflow" not in sys.modules; assert "keras" not in sys.modules; '
-            'assert "patchwork_automaton.neural.training" not in sys.modules'],
+            'assert "servo.neural.training" not in sys.modules'],
             env=environment, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         lease = self.claim()
@@ -301,7 +322,7 @@ class RolloutExchangeTests(unittest.TestCase):
         self.assertFalse(marker.exists())
 
     def test_indexed_numeric_format_uses_actual_records_without_training_import(self):
-        from patchwork_automaton.neural.indexed_rollouts import IndexedTrajectoryWriter
+        from servo.neural.indexed_rollouts import IndexedTrajectoryWriter
         lease = self.claim()
         rows = self.rows(lease['games'])
         for row in rows:

@@ -14,7 +14,7 @@ from test_neural import AVAILABLE
 
 if AVAILABLE:
     import numpy as np
-    from patchwork_automaton.neural import experiment
+    from servo.neural import experiment
 
 
 class StoredPolicy:

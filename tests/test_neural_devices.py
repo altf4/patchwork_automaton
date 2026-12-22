@@ -11,7 +11,7 @@ from test_neural import AVAILABLE
 class DeviceRoutingTests(unittest.TestCase):
     def test_gpu_requires_a_real_device_and_enables_growth_before_use(self):
         import tensorflow as tf
-        from patchwork_automaton.neural.devices import configure_runtime
+        from servo.neural.devices import configure_runtime
         with patch.object(tf.config, 'list_physical_devices', return_value=[]):
             with self.assertRaisesRegex(RuntimeError, 'no GPU; CPU fallback'):
                 configure_runtime('gpu')
@@ -27,7 +27,7 @@ class DeviceRoutingTests(unittest.TestCase):
 
     def test_cpu_replica_masks_cuda_even_after_tensorflow_was_imported(self):
         import tensorflow as tf
-        from patchwork_automaton.neural.devices import configure_runtime
+        from servo.neural.devices import configure_runtime
         with (patch.dict(os.environ, CUDA_VISIBLE_DEVICES='0'),
               patch.object(tf.config, 'set_visible_devices') as visibility,
               patch.object(tf.config, 'set_soft_device_placement'),
@@ -41,7 +41,7 @@ class DeviceRoutingTests(unittest.TestCase):
                 configure_runtime('cpu', hide_gpu=True)
 
     def test_runtime_checks_reject_wrong_storage_and_returned_tensor_devices(self):
-        from patchwork_automaton.neural.devices import assert_model_device, assert_output_device, canonical_device
+        from servo.neural.devices import assert_model_device, assert_output_device, canonical_device
         fake = SimpleNamespace(variables=[SimpleNamespace(path='weights', value=SimpleNamespace(device='/device:CPU:0'))])
         self.assertEqual(assert_model_device(fake, 'cpu'), {'weights': '/device:CPU:0'})
         with self.assertRaisesRegex(RuntimeError, 'Model variables must be on /GPU:0'):
@@ -57,8 +57,8 @@ class DeviceRoutingTests(unittest.TestCase):
         import keras
         import numpy as np
         import tensorflow as tf
-        from patchwork_automaton.neural.batching import InferenceBatcher, example_batch
-        from patchwork_automaton.neural.devices import device_scope
+        from servo.neural.batching import InferenceBatcher, example_batch
+        from servo.neural.devices import device_scope
 
         class Toy(keras.Model):
             memory_size = 4

@@ -3,12 +3,12 @@ import json
 from pathlib import Path
 import unittest
 from dataclasses import replace
-from patchwork_automaton.backends.xmage_prompts import prompt_metadata
+from servo.backends.xmage_prompts import prompt_metadata
 
 
 class PromptTests(unittest.TestCase):
     def test_user_heuristic_boundaries(self):
-        from patchwork_automaton.baselines.burn_mulligan import keep_hand
+        from servo.baselines.burn_mulligan import keep_hand
         land=dict(cardTypes=['LAND'],manaValue=0)
         cheap=dict(cardTypes=['INSTANT'],manaValue=1)
         two=dict(cardTypes=['INSTANT'],manaValue=2)
@@ -49,9 +49,9 @@ from test_neural import AVAILABLE
 class OpeningScenarioTests(unittest.TestCase):
     def test_native_layout_contains_visible_sideboard_and_matches_runtime_history(self):
         import numpy as np
-        from patchwork_automaton.neural.scenarios import sample
-        from patchwork_automaton.neural.history import History
-        from patchwork_automaton.neural.features import Encoder
+        from servo.neural.scenarios import sample
+        from servo.neural.history import History
+        from servo.neural.features import Encoder
         from examples.train_scenarios import batch_for
         rng=np.random.default_rng(516);s=sample('mulligan',rng,distribution='native')
         obs=s.observation
@@ -68,9 +68,9 @@ class OpeningScenarioTests(unittest.TestCase):
     def test_diverse_hands_use_only_the_actual_main_deck_with_copy_limits(self):
         from collections import Counter
         import numpy as np
-        from patchwork_automaton.baselines.modern_burn import DECK_METADATA
-        from patchwork_automaton.baselines.burn_mulligan import keep_hand
-        from patchwork_automaton.neural.scenarios import sample
+        from servo.baselines.modern_burn import DECK_METADATA
+        from servo.baselines.burn_mulligan import keep_hand
+        from servo.neural.scenarios import sample
         quantities=Counter({c['name']:c['quantity'] for c in DECK_METADATA['mainboard']})
         seen=set()
         for heldout in (False,True):
@@ -85,7 +85,7 @@ class OpeningScenarioTests(unittest.TestCase):
         self.assertEqual(seen,set(quantities))
     def test_opening_oracles_depend_on_visible_hand_and_allow_equivalent_cards(self):
         import numpy as np
-        from patchwork_automaton.neural.scenarios import sample
+        from servo.neural.scenarios import sample
         seen=set()
         for heldout in (False,True):
             rng=np.random.default_rng(9)
@@ -108,7 +108,7 @@ class OpeningScenarioTests(unittest.TestCase):
 
     def test_bottom_sequence_removes_each_selected_card_and_reaches_terminal(self):
         import numpy as np
-        from patchwork_automaton.neural.scenarios import sample,advance_bottom
+        from servo.neural.scenarios import sample,advance_bottom
         rng=np.random.default_rng(15);long_sequence=False
         for _ in range(100):
             scenario=sample('mulligan_bottom',rng)
@@ -129,8 +129,8 @@ class OpeningScenarioTests(unittest.TestCase):
 
     def test_prompt_meaning_and_counts_are_numeric_inputs_not_labels(self):
         import numpy as np
-        from patchwork_automaton.neural.scenarios import sample
-        from patchwork_automaton.neural.features import Encoder
+        from servo.neural.scenarios import sample
+        from servo.neural.features import Encoder
         obs=sample('mulligan',np.random.default_rng(3)).observation
         original=Encoder().encode(obs).arrays
         renamed=replace(obs,decision=replace(obs.decision,options=tuple(replace(o,label='display only') for o in obs.decision.options)))

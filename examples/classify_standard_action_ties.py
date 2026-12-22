@@ -11,19 +11,19 @@ import json
 import os
 from pathlib import Path
 
-os.environ['PATCHWORK_OBSERVATION_PIPELINE'] = 'python'
+os.environ['SERVO_OBSERVATION_PIPELINE'] = 'python'
 
 import numpy as np
 
 from examples.audit_standard_action_encoding import (inspect_decision, sha256,
     _trajectory_path, write_new_json)
-from patchwork_automaton.backends.rustmage import RustMageMatch, domain_action
-from patchwork_automaton.baselines.standard import StandardAggro
-from patchwork_automaton.baselines.standard_decks import standard_deck
-from patchwork_automaton.neural.demonstrations import expert_index, read_demonstration
-from patchwork_automaton.neural.rustmage_observation import learning_observation
-from patchwork_automaton.neural.rustmage_features import visible_identity
-from patchwork_automaton.neural.standard_features import StandardEncoder
+from servo.backends.rustmage import RustMageMatch, domain_action
+from servo.baselines.standard import StandardAggro
+from servo.baselines.standard_decks import standard_deck
+from servo.neural.demonstrations import expert_index, read_demonstration
+from servo.neural.rustmage_observation import learning_observation
+from servo.neural.rustmage_features import visible_identity
+from servo.neural.standard_features import StandardEncoder
 
 
 def _plain(value):

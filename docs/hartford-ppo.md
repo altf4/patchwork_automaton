@@ -44,7 +44,7 @@ and GitHub CI passed before the merge.
 random, independent actor and critic weights and zero optimizer steps. There is no imitation
 source, supervised critic bootstrap, scripted opponent, or greedy action mode.
 The ten exact mainboards come from
-`src/patchwork_automaton/data/hartford-standard-decklists.json`. Sideboarding is
+`src/servo/data/hartford-standard-decklists.json`. Sideboarding is
 outside this experiment. The older Standard drivers retain their original
 three-deck catalog and resume configuration.
 

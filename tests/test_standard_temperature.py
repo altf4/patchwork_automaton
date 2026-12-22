@@ -8,10 +8,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from patchwork_automaton.core import Handle, Option
-from patchwork_automaton.neural.rustmage_observation import learning_observation
-from patchwork_automaton.neural.standard_inference import StandardInferencePolicy
-from patchwork_automaton.hartford.hartford_native_features import NativeEncoder, VERSION, catalog
+from servo.core import Handle, Option
+from servo.neural.rustmage_observation import learning_observation
+from servo.neural.standard_inference import StandardInferencePolicy
+from servo.hartford.hartford_native_features import NativeEncoder, VERSION, catalog
 
 
 def position():
@@ -136,8 +136,8 @@ def test_greedy_uses_argmax_without_drawing_random_numbers(temperature, factored
 
 @pytest.mark.parametrize('temperature', [0., -1., float('nan'), float('inf'), -float('inf')])
 def test_invalid_temperatures_fail_before_model_or_engine_access(temperature):
-    from patchwork_automaton.rl.standard_direct import play
-    from patchwork_automaton.rl.standard_imitation import _play_standard_game_python
+    from servo.rl.standard_direct import play
+    from servo.rl.standard_imitation import _play_standard_game_python
     with pytest.raises(ValueError, match='Temperature'):
         StandardInferencePolicy(None, batcher=None, temperature=temperature)
     for run in (play, _play_standard_game_python):
@@ -146,14 +146,14 @@ def test_invalid_temperatures_fail_before_model_or_engine_access(temperature):
 
 
 def test_python_playback_forwards_temperature_to_learner(monkeypatch):
-    from patchwork_automaton.rl.standard_imitation import _play_standard_game_python
+    from servo.rl.standard_imitation import _play_standard_game_python
     seen = []
 
     def capture(model, **kwargs):
         seen.append(kwargs)
         raise RuntimeError('stop after policy construction')
 
-    monkeypatch.setattr('patchwork_automaton.neural.standard_inference.StandardInferencePolicy', capture)
+    monkeypatch.setattr('servo.neural.standard_inference.StandardInferencePolicy', capture)
     row = _play_standard_game_python(dict(seed=7, index=0, decks=['a', 'b']),
                                      learner_seat=0, model=object(), temperature=.5)
     assert row['status'] == 'error' and 'stop after policy construction' in row['error']
@@ -163,9 +163,9 @@ def test_python_playback_forwards_temperature_to_learner(monkeypatch):
 
 @pytest.mark.parametrize('temperature', [1., .5])
 def test_direct_playback_scales_selection_and_recorded_probabilities(monkeypatch, tmp_path, temperature):
-    from patchwork_automaton.rl import standard_direct as direct
-    from patchwork_automaton.neural.standard_features import StandardEncoder
-    from patchwork_automaton.neural.rollout_records import read_trajectory
+    from servo.rl import standard_direct as direct
+    from servo.neural.standard_features import StandardEncoder
+    from servo.neural.rollout_records import read_trajectory
 
     class Engine:
         chosen = None

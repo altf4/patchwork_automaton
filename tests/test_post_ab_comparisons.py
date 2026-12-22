@@ -4,7 +4,7 @@ import importlib.util
 from pathlib import Path
 import unittest
 
-from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS, STANDARD_DECKS
+from servo.baselines.standard_decks import HARTFORD_DECKS, STANDARD_DECKS
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'docs/benchmarks/hartford-identity-opponents-ab-2026-11-03/post-ab-comparisons/evaluate.py'
 SPEC = importlib.util.spec_from_file_location('post_ab', SCRIPT)

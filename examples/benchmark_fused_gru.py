@@ -40,11 +40,11 @@ def run(args):
     import keras
     import numpy as np
     import tensorflow as tf
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope, assert_model_device
-    from patchwork_automaton.neural.experiment import load_checkpoint, read_trajectory
-    from patchwork_automaton.neural.batching import input_signature
-    from patchwork_automaton.neural.features import collate
-    from patchwork_automaton.neural.recurrent import configure_gru_backend, masked_gru
+    from servo.neural.devices import configure_runtime, device_scope, assert_model_device
+    from servo.neural.experiment import load_checkpoint, read_trajectory
+    from servo.neural.batching import input_signature
+    from servo.neural.features import collate
+    from servo.neural.recurrent import configure_gru_backend, masked_gru
     from examples.profile_ppo_update import checkpoint_view, select_training, sha, write
     from examples.train_rustmage import array_digest
     configure_runtime('gpu')

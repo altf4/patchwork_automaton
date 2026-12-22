@@ -6,11 +6,11 @@ import json
 import unittest
 import uuid
 
-from patchwork_automaton.backends.xmage import XMageClient, XMageError, decode_message
-from patchwork_automaton.backends.xmage_choices import choices,encode_response,object_views
-from patchwork_automaton.core import CardSpec,DeckSpec,Handle,Option,Response
-from patchwork_automaton.errors import Disconnected,StaleDecision,UnsupportedInteraction
-from patchwork_automaton.protocol import ProtocolError
+from servo.backends.xmage import XMageClient, XMageError, decode_message
+from servo.backends.xmage_choices import choices,encode_response,object_views
+from servo.core import CardSpec,DeckSpec,Handle,Option,Response
+from servo.errors import Disconnected,StaleDecision,UnsupportedInteraction
+from servo.protocol import ProtocolError
 
 GAME='00000000-0000-0000-0000-000000000001'
 ME='00000000-0000-0000-0000-000000000002'
@@ -130,7 +130,7 @@ class CallbackTests(unittest.TestCase):
         with self.assertRaises(ValueError):CardSpec('Mountain',1,set_code='M11')
         with self.assertRaises(ValueError):CardSpec('Mountain',0)
         with self.assertRaises(ValueError):DeckSpec(())
-        from patchwork_automaton.backends.mtgo import resolve_deck
+        from servo.backends.mtgo import resolve_deck
         with self.assertRaises(ValueError):resolve_deck(DeckSpec((CardSpec('Mountain',60),)))
 
 

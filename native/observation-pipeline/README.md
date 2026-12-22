@@ -6,7 +6,7 @@ history ordering and checkpoint format.
 
 The native path is experimental: it did not improve full-session throughput on
 the measured CPU, so Python remains the default. Build once from the
-`patchwork_automaton` repository root and explicitly select Rust:
+`servo` repository root and explicitly select Rust:
 
 ```bash
 .venv/bin/python scripts/build-observation-pipeline.py
@@ -17,7 +17,7 @@ the measured CPU, so Python remains the default. Build once from the
 Use `--observation-pipeline python` for the reference implementation. A checkpoint
 can resume with either implementation; the chosen runtime and native library
 hash are recorded per invocation. Outside the training command, set
-`PATCHWORK_OBSERVATION_PIPELINE=rust` to opt in. `PATCHWORK_OBSERVATION_LIBRARY`
+`SERVO_OBSERVATION_PIPELINE=rust` to opt in. `SERVO_OBSERVATION_LIBRARY`
 can select an explicitly built shared library. Missing libraries fail with a
 build instruction instead of silently selecting a different implementation.
 
@@ -80,7 +80,7 @@ choices the baseline policy does not necessarily make.
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -p test_native_pipeline.py -v
-PATCHWORK_OBSERVATION_PIPELINE=rust PYTHONPATH=tests \
+SERVO_OBSERVATION_PIPELINE=rust PYTHONPATH=tests \
   .venv/bin/python -m unittest test_rustmage_neural test_rustmage_processes \
   test_update_pipeline test_streaming_ppo -v
 ```

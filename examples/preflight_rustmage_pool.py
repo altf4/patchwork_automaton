@@ -25,8 +25,8 @@ def validate_rollouts(rows, memory_size, *, read_trajectory=None):
     """Read every frozen record; no forward pass or optimizer is constructed."""
     import numpy as np
     if read_trajectory is None:
-        from patchwork_automaton.neural.experiment import read_trajectory
-    from patchwork_automaton.neural.pooled_collector import file_sha256
+        from servo.neural.experiment import read_trajectory
+    from servo.neural.pooled_collector import file_sha256
     files, choices = [], 0
     for row in rows:
         if row['status'] not in ('win', 'loss', 'draw') or len(row['trajectories']) != 1:
@@ -95,18 +95,18 @@ async def run(args):
     from examples.produce_rustmage_rollouts import atomic_json, verify_sources
     try:
         # Import neural code only after GPU hiding and exclusive job admission.
-        from patchwork_automaton.neural.devices import configure_runtime, device_scope, assert_model_device
+        from servo.neural.devices import configure_runtime, device_scope, assert_model_device
         configure_runtime('cpu', hide_gpu=True)
         import keras
         import tensorflow as tf
-        from patchwork_automaton.neural import model as registered_models  # noqa: F401
-        from patchwork_automaton.neural.inference_processes import weights_digest
-        from patchwork_automaton.neural.pooled_collector import PooledGameCollector, file_sha256
-        from patchwork_automaton.neural.rustmage_features import RustMageEncoder
-        from patchwork_automaton.neural.validation import split_games, training_normalization
-        from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
-        os.environ['PATCHWORK_OBSERVATION_PIPELINE'] = config.get('observation_pipeline', 'rust')
-        os.environ['PATCHWORK_ROLLOUT_STORAGE'] = config.get('rollout_storage', 'pickle')
+        from servo.neural import model as registered_models  # noqa: F401
+        from servo.neural.inference_processes import weights_digest
+        from servo.neural.pooled_collector import PooledGameCollector, file_sha256
+        from servo.neural.rustmage_features import RustMageEncoder
+        from servo.neural.validation import split_games, training_normalization
+        from servo.rl.rustmage_processes import ProcessGameCollector
+        os.environ['SERVO_OBSERVATION_PIPELINE'] = config.get('observation_pipeline', 'rust')
+        os.environ['SERVO_ROLLOUT_STORAGE'] = config.get('rollout_storage', 'pickle')
         verify_sources(dict(config, project_root=config.get('project_root', str(Path.cwd()))))
         checkpoint = args.checkpoint.resolve()
         input_files = sorted(p for p in checkpoint.parent.iterdir() if p.is_file())

@@ -24,7 +24,7 @@ MILESTONES = (101, 110, 120, 130, 140)
 MONITORING_ROUNDS = (110, 120, 130, 140)
 HEAD_TO_HEAD_NAMES = ('imitation', 'round-10', 'round-20', 'round-40',
                       'round-60', 'round-80', 'round-100')
-SAFE_HELPER_SHA256 = 'd57b0351f68543ae4e1a34c897ec7b0a30f909a7e738f2355b23b66624dcf5a7'
+SAFE_HELPER_SHA256 = '04c2e8a9572262e277b4d1f7bc532de0c7075823766b58512afb4099c4d64f3f'
 SOURCE_ACTOR_STEPS, SOURCE_CRITIC_STEPS = 32822, 15857
 RUNTIME_OPTIONS = dict(learner_gru_backend='cudnn-memory', update_pipeline='gpu',
                        policy_cache_mib=8192, actor_epoch_cache_mib=8192)
@@ -287,7 +287,7 @@ def validate_training(training, rounds):
 
 def validate_evaluation(result, *, checkpoint, seed, games, opponent=None):
     safe.validate_evaluation(result,checkpoint=checkpoint,seed=seed,games=games,opponent=opponent)
-    from patchwork_automaton.neural.rustmage_evaluation import baseline_evaluation_config,match_summary
+    from servo.neural.rustmage_evaluation import baseline_evaluation_config,match_summary
     expected=baseline_evaluation_config(seed_base=seed,games=games,max_own_turns=60,greedy=False)
     mode='versus_neural' if opponent is not None else 'versus_baseline'
     if opponent is None:
@@ -418,7 +418,7 @@ def run(manifest):
         policies={f'round-{n}':training/'checkpoints'/f'round-{n:04d}/policy.keras' for n in (100,140)}
         confirmations={name:evaluate(manifest,cp,output/f'confirmation-{name}.json',manifest['confirmation_seed'],10000)
             for name,cp in policies.items()}
-        from patchwork_automaton.neural.rustmage_evaluation import paired_match_improvement
+        from servo.neural.rustmage_evaluation import paired_match_improvement
         paired=paired_match_improvement(confirmations['round-100']['games'],confirmations['round-140']['games'])
         duels={}
         for name in HEAD_TO_HEAD_NAMES:

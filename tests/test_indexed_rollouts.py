@@ -12,7 +12,7 @@ from test_neural import AVAILABLE
 @unittest.skipUnless(AVAILABLE,'Install neural dependencies')
 class IndexedRolloutTests(unittest.TestCase):
     def records(self):
-        from patchwork_automaton.neural.training import Sample
+        from servo.neural.training import Sample
         rng=np.random.default_rng(19)
         for i in range(9):
             yield Sample(dict(entities=rng.normal(size=(i+2,7)).astype(np.float32),
@@ -35,7 +35,7 @@ class IndexedRolloutTests(unittest.TestCase):
             np.testing.assert_array_equal(a.log_probs,b.log_probs)
 
     def test_roundtrip_random_access_and_records_survive_reader_close(self):
-        from patchwork_automaton.neural.indexed_rollouts import IndexedTrajectoryWriter,IndexedTrajectoryReader
+        from servo.neural.indexed_rollouts import IndexedTrajectoryWriter,IndexedTrajectoryReader
         with tempfile.TemporaryDirectory() as directory:
             expected=list(self.records())
             writer=IndexedTrajectoryWriter(Path(directory)/'game.pkl.gz')
@@ -53,7 +53,7 @@ class IndexedRolloutTests(unittest.TestCase):
             with self.assertRaises(ValueError):reader.get(0)
 
     def test_empty_partial_truncated_and_schema_changes(self):
-        from patchwork_automaton.neural.indexed_rollouts import IndexedTrajectoryWriter,IndexedTrajectoryReader
+        from servo.neural.indexed_rollouts import IndexedTrajectoryWriter,IndexedTrajectoryReader
         with tempfile.TemporaryDirectory() as directory:
             writer=IndexedTrajectoryWriter(Path(directory)/'empty.pkl.gz');writer.close()
             with IndexedTrajectoryReader(writer.path) as reader:self.assertEqual(list(reader),[])
@@ -71,10 +71,10 @@ class IndexedRolloutTests(unittest.TestCase):
             with self.assertRaises(ValueError):IndexedTrajectoryReader(writer.path)
 
     def test_reader_dispatch_and_direct_random_access_avoid_pickle_spill(self):
-        from patchwork_automaton.neural.experiment import TrajectoryWriter,read_trajectory
-        from patchwork_automaton.neural.rollout_cache import IndexedTrajectories,RolloutCache
+        from servo.neural.experiment import TrajectoryWriter,read_trajectory
+        from servo.neural.rollout_cache import IndexedTrajectories,RolloutCache
         with tempfile.TemporaryDirectory() as directory:
-            with patch.dict(os.environ,PATCHWORK_ROLLOUT_STORAGE='indexed'):
+            with patch.dict(os.environ,SERVO_ROLLOUT_STORAGE='indexed'):
                 writer=TrajectoryWriter(Path(directory)/'game.pkl.gz')
                 expected=list(self.records())
                 for record in expected:writer.write(record)
@@ -91,9 +91,9 @@ class IndexedRolloutTests(unittest.TestCase):
                 finally:indexed.close()
 
     def test_random_access_bounds_open_files_and_closes_evicted_readers(self):
-        from patchwork_automaton.neural.indexed_rollouts import IndexedTrajectoryWriter
-        from patchwork_automaton.neural.experiment import read_trajectory
-        from patchwork_automaton.neural.rollout_cache import IndexedTrajectories,RolloutCache
+        from servo.neural.indexed_rollouts import IndexedTrajectoryWriter
+        from servo.neural.experiment import read_trajectory
+        from servo.neural.rollout_cache import IndexedTrajectories,RolloutCache
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as spill:
             expected=next(self.records());descriptors=[]
             for i in range(70):
@@ -113,18 +113,18 @@ class IndexedRolloutTests(unittest.TestCase):
 
     def test_numeric_storage_preserves_concurrent_ppo_rng_backtracking_and_cache_limits(self):
         from test_concurrent_ppo import ConcurrentPPOTests
-        from patchwork_automaton.neural.experiment import TrajectoryWriter,read_trajectory
+        from servo.neural.experiment import TrajectoryWriter,read_trajectory
         helper=ConcurrentPPOTests()
         with tempfile.TemporaryDirectory() as directory:
             model,originals,_=helper.fixture(directory)
             other,_,_=helper.fixture(Path(directory)/'other');other.set_weights(model.get_weights())
             numeric=[]
-            with patch.dict(os.environ,PATCHWORK_ROLLOUT_STORAGE='indexed'):
+            with patch.dict(os.environ,SERVO_ROLLOUT_STORAGE='indexed'):
                 for index,original in enumerate(originals):
                     writer=TrajectoryWriter(Path(directory)/f'numeric-{index}.pkl.gz')
                     for record in read_trajectory(original['path']):writer.write(record)
                     writer.close();numeric.append(dict(original,path=str(writer.path)))
-            from patchwork_automaton.neural.validation import GameValidator,training_normalization
+            from servo.neural.validation import GameValidator,training_normalization
             games=[[dict(index=i,seed=20+i,trajectories=[t]) for i,t in enumerate(ts)] for ts in (originals,numeric)]
             norms=[training_normalization(g,1.) for g in games]
             self.assertEqual(*norms)

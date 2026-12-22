@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import tempfile
 
-from patchwork_automaton.rl.standard_arena_compare import compare_runs
+from servo.rl.standard_arena_compare import compare_runs
 
 
 def parser():

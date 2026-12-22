@@ -6,7 +6,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from patchwork_automaton.neural import update_pipeline as pipeline
+from servo.neural import update_pipeline as pipeline
 
 
 class UpdatePipelineConfigurationTests(unittest.TestCase):

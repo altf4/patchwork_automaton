@@ -60,7 +60,7 @@ with (root/'run.lock').open('a') as lock:
     launch['preserved_files'][str(root/'original-launch.json')]=sha(root/'original-launch.json')
     new=module(root/'evaluate.py','extension_evaluation')
     admitted=new.input_manifest(launch)
-    from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
+    from servo.baselines.standard_decks import HARTFORD_DECKS
     planned=new.schedule(admitted['config'],HARTFORD_DECKS,admitted['models']['control']['sha256'])
     original_rows=json.loads(__import__('gzip').decompress(__import__('base64').b64decode(audited['games_gzip_b64'])))
     if {row['index'] for row in planned} & {row['index'] for row in original_rows}: raise ValueError('Reused game ID')

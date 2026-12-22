@@ -20,7 +20,7 @@ utc, publish = safe.utc, safe.publish
 process_identity = safe.process_identity
 verify_terminal_owned_sessions = safe.verify_terminal_owned_sessions
 publish_native_terminal_receipt = safe.publish_native_terminal_receipt
-PHASE_SHA256 = '8f75a76f159c9a744fe30d691d508f62af5593f2ec2ab517f9a444e2e710e1b7'
+PHASE_SHA256 = '07e01d54319ff87d0d437710661ee4f10b4a00fb30f84f898a6dad5f3a81d2a4'
 SAFE_SHA256 = phase.SAFE_HELPER_SHA256
 PARENT_RUN_ID = 'raytracer-continuation-140000-2026-10-26'
 RUN_ID = 'raytracer-continuation-140000-evaluation-recovery2-2026-10-27'
@@ -261,7 +261,7 @@ def run(manifest):
             confirmations[name]=result
             report.setdefault('confirmation_summaries',{})[name]=result['summary']
             report['completed_evaluations'][f'confirmation-{name}']=proof;publish(report_path,report)
-        from patchwork_automaton.neural.rustmage_evaluation import paired_match_improvement
+        from servo.neural.rustmage_evaluation import paired_match_improvement
         report['paired_comparisons']={'primary-140k-minus-100k':paired_match_improvement(
             confirmations['round-100']['games'],confirmations['round-140']['games'])}
         del result,confirmations

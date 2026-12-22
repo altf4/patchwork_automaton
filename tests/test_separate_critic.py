@@ -7,11 +7,11 @@ if AVAILABLE:
     import keras
     import numpy as np
     import tensorflow as tf
-    from patchwork_automaton.neural.model import SeparateActorCritic
-    from patchwork_automaton.neural.rustmage_features import RustMageEncoder
-    from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
-    from patchwork_automaton.neural.batching import example_batch
-    from patchwork_automaton.neural.experiment import make_trainer, save_checkpoint, load_checkpoint
+    from servo.neural.model import SeparateActorCritic
+    from servo.neural.rustmage_features import RustMageEncoder
+    from servo.neural.rustmage_policy import RustMagePolicy
+    from servo.neural.batching import example_batch
+    from servo.neural.experiment import make_trainer, save_checkpoint, load_checkpoint
 
 
 @unittest.skipUnless(AVAILABLE, 'Requires neural extra')
@@ -60,7 +60,7 @@ class SeparateCriticTests(unittest.TestCase):
         self.assertFalse(stats['value_step_limit_reached'])
 
     def test_invalid_value_settings_and_shared_network_rejected(self):
-        from patchwork_automaton.neural.ppo import PPOTrainer
+        from servo.neural.ppo import PPOTrainer
         model, _, _, _ = self.setup_model()
         for settings in ({'value_max_steps':v} for v in (0,-1,1.5,True)):
             with self.subTest(settings=settings), self.assertRaisesRegex(ValueError,'Value step limit'):
@@ -73,7 +73,7 @@ class SeparateCriticTests(unittest.TestCase):
                 PPOTrainer(model.actor,**settings)
 
     def test_in_memory_value_limit_does_not_change_policy_shuffle(self):
-        from patchwork_automaton.neural.ppo import PPOTrainer
+        from servo.neural.ppo import PPOTrainer
         model, _, batch, _ = self.setup_model()
         other, _, _, _ = self.setup_model()
         other.set_weights(model.get_weights())

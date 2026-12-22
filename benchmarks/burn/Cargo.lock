@@ -4321,15 +4321,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
-name = "patchwork-burn-benchmark"
-version = "0.1.0"
-dependencies = [
- "burn",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "pbkdf2"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5230,6 +5221,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7523beb55eece201a2356bee0bbca0d1ab466c14c07703b2e0ee6d42cb0c2c"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "servo-burn-benchmark"
+version = "0.1.0"
+dependencies = [
+ "burn",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

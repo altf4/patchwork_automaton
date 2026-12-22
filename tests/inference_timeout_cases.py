@@ -12,13 +12,13 @@ import time
 import unittest
 from unittest.mock import patch
 
-from patchwork_automaton.neural.inference_processes import bridge_requests
-from patchwork_automaton.rl import standard_imitation
-from patchwork_automaton.rl.inference_transport import (
+from servo.neural.inference_processes import bridge_requests
+from servo.rl import standard_imitation
+from servo.rl.inference_transport import (
     InferenceCleanupError, InferenceIsolation, recv_message, send_message,
 )
-from patchwork_automaton.rl.rustmage_processes import _RemoteInference
-from patchwork_automaton.rl.standard_ppo import play_ppo_game
+from servo.rl.rustmage_processes import _RemoteInference
+from servo.rl.standard_ppo import play_ppo_game
 
 
 _PERSISTENT_FDS = ()
@@ -109,7 +109,7 @@ class InferenceTimeoutIsolationTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
-        self.runtime = patch.dict(os.environ, {'PATCHWORK_STANDARD_PLAYBACK': 'python'})
+        self.runtime = patch.dict(os.environ, {'SERVO_STANDARD_PLAYBACK': 'python'})
         self.runtime.start(); self.addCleanup(self.runtime.stop)
         self.worker = patch.object(standard_imitation, '_game_worker_broken', False)
         self.worker.start(); self.addCleanup(self.worker.stop)

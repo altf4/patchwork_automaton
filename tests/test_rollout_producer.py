@@ -104,7 +104,7 @@ class ProducerTests(unittest.TestCase):
             manifest_sha256='manifest',games=self.manifest['games'][i*2:i*2+2]) for i in range(3)]
         self.second_started = threading.Event()
         self.collector = FakeCollector(self.second_started)
-        self.protocol = patch.dict(sys.modules, {'patchwork_automaton.neural.rollout_exchange':
+        self.protocol = patch.dict(sys.modules, {'servo.neural.rollout_exchange':
             SimpleNamespace(build_chunk=fake_build)})
         self.protocol.start()
 

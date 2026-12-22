@@ -2,9 +2,9 @@ import struct
 import unittest
 import uuid
 
-from patchwork_automaton.game import (DeckItem, decks_response, solitaire_payload,
+from servo.game import (DeckItem, decks_response, solitaire_payload,
     game_status, event_sync, challenge_payload, accept_challenge_payload)
-from patchwork_automaton.protocol import Cursor, ProtocolError, string
+from servo.protocol import Cursor, ProtocolError, string
 
 
 class GameTests(unittest.TestCase):

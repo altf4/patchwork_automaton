@@ -3,13 +3,13 @@ from dataclasses import replace
 import importlib.util
 import unittest
 
-from patchwork_automaton.core import Handle, ObjectView, Observation, PlayerView
-from patchwork_automaton.semantics import CardSemantics, INITIAL_CARDS
+from servo.core import Handle, ObjectView, Observation, PlayerView
+from servo.semantics import CardSemantics, INITIAL_CARDS
 
 AVAILABLE = importlib.util.find_spec('numpy') is not None
 if AVAILABLE:
     import numpy as np
-    from patchwork_automaton.neural.history import EVENTS, HISTORY_WIDTH, History
+    from servo.neural.history import EVENTS, HISTORY_WIDTH, History
 
 
 class TraitRegistry(dict):

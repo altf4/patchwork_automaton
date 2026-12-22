@@ -10,14 +10,14 @@ import ctypes as C
 import json
 from pathlib import Path
 import numpy as np
-from patchwork_automaton.backends.rustmage import RustMageMatch, domain_action, _plain
-from patchwork_automaton.baselines.standard import StandardAggro
-from patchwork_automaton.baselines.standard_decks import STANDARD_DECKS,standard_deck
-from patchwork_automaton.neural import card_traits
-from patchwork_automaton.neural.standard_features import StandardEncoder
-from patchwork_automaton.neural.history import History
-from patchwork_automaton.neural.rustmage_observation import learning_observation
-from patchwork_automaton.neural.native_pipeline import KEYS
+from servo.backends.rustmage import RustMageMatch, domain_action, _plain
+from servo.baselines.standard import StandardAggro
+from servo.baselines.standard_decks import STANDARD_DECKS,standard_deck
+from servo.neural import card_traits
+from servo.neural.standard_features import StandardEncoder
+from servo.neural.history import History
+from servo.neural.rustmage_observation import learning_observation
+from servo.neural.native_pipeline import KEYS
 from probe_direct import load, Metadata
 
 class View(C.Structure):

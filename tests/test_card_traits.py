@@ -4,11 +4,11 @@ import math
 from pathlib import Path
 import unittest
 
-from patchwork_automaton.neural.card_traits import (ALIASES, CARDS, FACTS, FEATURE_NAMES,
+from servo.neural.card_traits import (ALIASES, CARDS, FACTS, FEATURE_NAMES,
     MANIFEST, REGISTRY, TRAITS, TRAIT_WIDTH, UNKNOWN_TRAITS, _validate_content, _validate_manifest, index_for, traits_for)
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = json.loads((ROOT / 'src/patchwork_automaton/data/rustmage-card-traits.json').read_text())
+DATA = json.loads((ROOT / 'src/servo/data/rustmage-card-traits.json').read_text())
 ROWS = {c['identity']: c for c in DATA['cards']}
 
 

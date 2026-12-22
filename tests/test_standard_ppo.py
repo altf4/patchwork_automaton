@@ -9,9 +9,9 @@ import unittest
 from unittest.mock import patch
 import numpy as np
 
-from patchwork_automaton.rl.standard_ppo import schedule,normalization,validate_collection,cleanup_rollouts,play_ppo_game
-from patchwork_automaton.rl.standard_imitation import timed_standard_game
-from patchwork_automaton.neural.rollout_records import Sample,TrajectoryWriter,read_trajectory
+from servo.rl.standard_ppo import schedule,normalization,validate_collection,cleanup_rollouts,play_ppo_game
+from servo.rl.standard_imitation import timed_standard_game
+from servo.neural.rollout_records import Sample,TrajectoryWriter,read_trajectory
 
 
 class StandardPPOTests(unittest.TestCase):
@@ -106,7 +106,7 @@ class StandardPPOTests(unittest.TestCase):
             opponent_version=200)
         learner=Remote()
         opponent=Remote()
-        with patch('patchwork_automaton.rl.standard_imitation.timed_standard_game',
+        with patch('servo.rl.standard_imitation.timed_standard_game',
                    return_value={'status':'win'}) as run:
             result=play_ppo_game(seed=game['seed'],index=game['index'],game=game,
                 model=object(),batcher=learner,version=200,
@@ -116,7 +116,7 @@ class StandardPPOTests(unittest.TestCase):
         self.assertEqual(learner.resets,[game['seed']])
         self.assertEqual(opponent.resets,[game['seed']])
         self.assertEqual(run.call_args.kwargs['opponent_sha256'],digest)
-        with patch('patchwork_automaton.rl.standard_imitation.timed_standard_game',
+        with patch('servo.rl.standard_imitation.timed_standard_game',
                    side_effect=RuntimeError('game failure')):
             with self.assertRaisesRegex(RuntimeError,'game failure'):
                 play_ppo_game(seed=game['seed'],index=game['index'],game=game,
@@ -177,7 +177,7 @@ class StandardPPOTests(unittest.TestCase):
                 writer=TrajectoryWriter(Path(options['output'])/f"game-{game['index']:06d}-p{seat}.pkl.gz")
                 writer.write(Sample(dict(candidate_mask=np.ones(2,bool)),np.zeros(96,np.float32),True,0,.2,np.log([.5,.5]).astype(np.float32)))
                 writer.file.flush();time.sleep(30)
-            with patch('patchwork_automaton.rl.standard_imitation.play_standard_game',side_effect=blocked):
+            with patch('servo.rl.standard_imitation.play_standard_game',side_effect=blocked):
                 row=timed_standard_game(game,diagnostics=directory,output=Path(directory)/'rollouts',
                     record_ppo=True,learner_seat=seat,game_timeout=.15)
             self.assertEqual(row['status'],'draw');self.assertTrue(row['adjudicated'])

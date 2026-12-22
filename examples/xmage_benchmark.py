@@ -17,8 +17,8 @@ import statistics
 import time
 
 from examples.xmage_selfplay import smoke_response
-from patchwork_automaton.core import CardSpec,DeckSpec
-from patchwork_automaton.rl import EpisodeEnd,XMageSelfPlay
+from servo.core import CardSpec,DeckSpec
+from servo.rl import EpisodeEnd,XMageSelfPlay
 
 ROOT=Path(__file__).resolve().parents[1]
 

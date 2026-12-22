@@ -29,17 +29,17 @@ def run(args):
     import tensorflow as tf
     from examples.benchmark_fused_gru import compare_arrays, graph_ops
     from examples.train_rustmage import array_digest
-    from patchwork_automaton.neural.batching import input_signature
-    from patchwork_automaton.neural.devices import (
+    from servo.neural.batching import input_signature
+    from servo.neural.devices import (
         assert_model_device, configure_runtime, device_scope,
     )
-    from patchwork_automaton.neural.experiment import load_checkpoint, read_trajectory
-    from patchwork_automaton.neural.features import collate
-    from patchwork_automaton.neural.packed_rollouts import (
+    from servo.neural.experiment import load_checkpoint, read_trajectory
+    from servo.neural.features import collate
+    from servo.neural.packed_rollouts import (
         DevicePolicyBatchCache, NumericRollout, PolicyBatchCache,
     )
-    from patchwork_automaton.neural.ppo import normalized_advantages
-    from patchwork_automaton.neural.rollout_cache import IndexedTrajectories, RolloutCache
+    from servo.neural.ppo import normalized_advantages
+    from servo.neural.rollout_cache import IndexedTrajectories, RolloutCache
 
     configure_runtime('gpu')
     args.output.mkdir(parents=True, exist_ok=False)
@@ -58,7 +58,7 @@ def run(args):
     checkpoint = source / 'training/checkpoints/round-0039'
     protected = {str(p): sha(p) for p in checkpoint.iterdir() if p.is_file()}
     protected[str(report_path)] = sha(report_path)
-    implementation = Path(__file__).resolve().parents[1] / 'src/patchwork_automaton/neural'
+    implementation = Path(__file__).resolve().parents[1] / 'src/servo/neural'
     source_hashes = {str(p): sha(p) for p in implementation.rglob('*.py')}
     source_hashes[str(Path(__file__).resolve())] = sha(__file__)
     inputs = {t['path']: sha(t['path']) for t in paths}

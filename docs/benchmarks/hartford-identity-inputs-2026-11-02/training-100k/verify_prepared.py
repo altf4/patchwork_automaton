@@ -12,6 +12,6 @@ for name,digest in launch['parent_checkpoint_hashes'].items():
  if sha(Path(launch['original_output'])/'checkpoints/round-0200'/name)!=digest:raise ValueError('Original checkpoint changed: '+name)
 engine=launch['engine']
 if sha(Path(engine['library']))!=engine['library_sha256']:raise ValueError('Engine binary changed')
-from patchwork_automaton.rl.hartford_preflight import hartford_preflight
+from servo.rl.hartford_preflight import hartford_preflight
 if not hartford_preflight(playback='direct')['ready']:raise ValueError('Runtime preflight failed')
 print('Frozen source, parent checkpoint and runtime verified; no experiment started.')

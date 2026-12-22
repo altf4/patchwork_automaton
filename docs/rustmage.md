@@ -24,7 +24,7 @@ builds its release shared library using the upstream **mandatory** resource
 wrapper (one Cargo job, shared 6 GiB cgroup). It refuses to reset an existing dirty
 checkout or one at a different revision. Build logs/resource reports are retained
 by the upstream wrapper under `~/.cache/rustmage-build-reports`.
-The build/library hash is written to `target/patchwork-build.json`.
+The build/library hash is written to `target/servo-build.json`.
 
 No additional Python dependency is needed for RustMage. Set `RUSTMAGE_ROOT` or
 pass `checkout=...` for a different checkout location. An explicit `library=...`
@@ -35,8 +35,8 @@ library from the same build. The shared library is not bundled into our wheel.
 
 ```python
 import asyncio
-from patchwork_automaton.baselines.foundations import FoundationsAggro, foundations_deck
-from patchwork_automaton.rl import RustMageSelfPlay, EpisodeEnd
+from servo.baselines.foundations import FoundationsAggro, foundations_deck
+from servo.rl import RustMageSelfPlay, EpisodeEnd
 
 async def play():
     factory = RustMageSelfPlay(foundations_deck('red'), foundations_deck('white'))
@@ -111,7 +111,7 @@ lands, 19 creatures and 19 instants; mono-white has 24 lands and 36 creatures.
 Every printing is explicitly `FDN`, including Foundations
 starter-product reprints. Printing membership, complete implementation status,
 Oracle IDs and source-definition hashes are recorded in
-[`foundations-aggro.json`](../src/patchwork_automaton/data/foundations-aggro.json).
+[`foundations-aggro.json`](../src/servo/data/foundations-aggro.json).
 
 | Mono-red (quantity and card) | Mono-white: 24 Plains, 4 each below |
 | --- | --- |

@@ -8,8 +8,8 @@ import multiprocessing as mp
 from pathlib import Path
 import time
 
-from patchwork_automaton.neural.validation import split_games
-from patchwork_automaton.rl.rustmage_experiment import play_game
+from servo.neural.validation import split_games
+from servo.rl.rustmage_experiment import play_game
 
 
 def atomic_json(path, value):
@@ -19,7 +19,7 @@ def atomic_json(path, value):
 
 
 def collect(args):
-    from patchwork_automaton.neural.rustmage_features import RustMageEncoder
+    from servo.neural.rustmage_features import RustMageEncoder
 
     if min(args.games, args.games_per_batch, args.workers) < 1 or args.games % args.games_per_batch:
         raise ValueError('Positive counts and complete game batches are required')

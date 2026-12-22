@@ -2,8 +2,8 @@
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from patchwork_automaton.neural.standard_features import expand_standard_options,STANDARD_CANDIDATE_LIMIT
-from patchwork_automaton.backends.rustmage import domain_action
+from servo.neural.standard_features import expand_standard_options,STANDARD_CANDIDATE_LIMIT
+from servo.backends.rustmage import domain_action
 
 
 def option(name, **constraints):
@@ -17,7 +17,7 @@ def decision(*options):
 class StandardCandidateCapTests(unittest.TestCase):
     def test_huge_numeric_domain_stops_generation_at_cap(self):
         spec=option('x_choice',intervals=[dict(minimum=0,maximum=2**32-1)])
-        with patch('patchwork_automaton.neural.standard_features.domain_action',wraps=domain_action) as convert:
+        with patch('servo.neural.standard_features.domain_action',wraps=domain_action) as convert:
             rows=expand_standard_options(decision(spec))
         self.assertEqual(convert.call_count,STANDARD_CANDIDATE_LIMIT)
         self.assertEqual([a['value'] for _,a in rows],list(range(STANDARD_CANDIDATE_LIMIT)))

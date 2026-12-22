@@ -98,8 +98,8 @@ The acceptance guard used the unchanged 1,536 MiB / five-second physical-memory
 threshold and exited zero without a breach. The initial local harness delayed
 at asyncio executor shutdown after writing all results, then exited normally
 with a shutdown warning. The harness now keeps bounded selector wakeups through
-executor shutdown. Independent inference-process testing uses the existing
-`PATCHWORK_ARENA_POLL_INFERENCE=1` sandbox option. Original logs are retained;
+executor shutdown. For independent inference-process tests in Servo, set
+`SERVO_ARENA_POLL_INFERENCE=1` in the sandbox. Original logs are retained;
 successful acceptance games were not replayed to repair shutdown.
 
 Native acceptance used the available local bridge pinned to engine `e732a4b`.

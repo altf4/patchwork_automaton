@@ -11,11 +11,11 @@ class ProcessCollectionTests(unittest.TestCase):
     def test_thread_process_agreement_and_stale_inference_errors(self):
         async def run():
             import keras
-            from patchwork_automaton.neural.model import SeparateActorCritic
-            from patchwork_automaton.neural.rustmage_features import RustMageEncoder
-            from patchwork_automaton.neural.batching import InferenceBatcher
-            from patchwork_automaton.rl.rustmage_experiment import run_games
-            from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
+            from servo.neural.model import SeparateActorCritic
+            from servo.neural.rustmage_features import RustMageEncoder
+            from servo.neural.batching import InferenceBatcher
+            from servo.rl.rustmage_experiment import run_games
+            from servo.rl.rustmage_processes import ProcessGameCollector
             keras.utils.set_random_seed(91)
             encoder=RustMageEncoder()
             model=SeparateActorCritic(encoder.card_count,encoder.feature_spec,

@@ -9,8 +9,8 @@ import sys
 import numpy as np
 import pytest
 
-from patchwork_automaton.neural import card_traits, identity_features
-from patchwork_automaton.hartford.hartford_native_features import NativeEncoder, ROLE, catalog
+from servo.neural import card_traits, identity_features
+from servo.hartford.hartford_native_features import NativeEncoder, ROLE, catalog
 
 
 SHORT = 'New Front'
@@ -51,7 +51,7 @@ def test_refresh_preserves_descriptors_and_reaches_native_inputs(tmp_path):
     assert legacy['base']['card_traits'] == card_traits.PACKAGED_MANIFEST
     assert 'identity_aliases_sha256' not in legacy
     # The catalogue is chosen once per Python process, as with a game worker.
-    env = dict(os.environ, PATCHWORK_CARD_TRAITS=str(export),
+    env = dict(os.environ, SERVO_CARD_TRAITS=str(export),
                PYTHONPATH=str(Path(__file__).resolve().parents[1] / 'src'))
     subprocess.run([sys.executable, __file__, legacy['fingerprint'],
                     legacy['base']['identity']['vocabulary_sha256']], env=env, check=True)
@@ -59,9 +59,9 @@ def test_refresh_preserves_descriptors_and_reaches_native_inputs(tmp_path):
 
 def check_worker(old_fingerprint, old_ids):
     from test_native_action_semantics import board, encode
-    from patchwork_automaton.neural.compact_standard import dense
-    from patchwork_automaton.hartford.encoder_config import configuration
-    from patchwork_automaton.hartford.native_playback import VerifiedEncoder, library_path
+    from servo.neural.compact_standard import dense
+    from servo.hartford.encoder_config import configuration
+    from servo.hartford.native_playback import VerifiedEncoder, library_path
 
     cards = catalog([SHORT])
     conf = configuration(cards)

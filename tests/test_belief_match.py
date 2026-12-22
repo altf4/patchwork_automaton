@@ -10,19 +10,19 @@ from pathlib import Path
 import numpy as np
 import tensorflow as tf
 
-from patchwork_automaton.belief.deck_match import FirstGame, SwapNet
-from patchwork_automaton.belief.deck_network import DeckNet
-from patchwork_automaton.belief.deck_partition import MatchModel, posterior, partition
-from patchwork_automaton.belief.deck_sampling import DeckGenerator
-from patchwork_automaton.belief.network import Belief
-from patchwork_automaton.belief.retrieval import Catalog, softmax
-from patchwork_automaton.belief.sampler import (
+from servo.belief.deck_match import FirstGame, SwapNet
+from servo.belief.deck_network import DeckNet
+from servo.belief.deck_partition import MatchModel, posterior, partition
+from servo.belief.deck_sampling import DeckGenerator
+from servo.belief.network import Belief
+from servo.belief.retrieval import Catalog, softmax
+from servo.belief.sampler import (
     BeliefSampler,
     HiddenObject,
     Position,
     UnsupportedPosition,
 )
-from patchwork_automaton.belief.schema import E, FACE, MAX_UNIQUE
+from servo.belief.schema import E, FACE, MAX_UNIQUE
 
 
 class PartitionTests(unittest.TestCase):

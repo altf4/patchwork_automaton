@@ -15,16 +15,16 @@ import os
 from pathlib import Path
 import sys
 
-os.environ.setdefault('PATCHWORK_OBSERVATION_PIPELINE', 'python')
+os.environ.setdefault('SERVO_OBSERVATION_PIPELINE', 'python')
 os.environ.setdefault('KERAS_BACKEND', 'tensorflow')
 os.environ.setdefault('TF_ENABLE_ONEDNN_OPTS', '0')
 os.environ.setdefault('TF_NUM_INTRAOP_THREADS', '2')
 os.environ.setdefault('TF_NUM_INTEROP_THREADS', '2')
 os.environ.setdefault('TF_CPP_MIN_LOG_LEVEL', '3')
 
-from patchwork_automaton.backends.rustmage import OBSERVATION_SCHEMA, RUSTMAGE_REVISION
-from patchwork_automaton.baselines.standard_decks import STANDARD_DECKS
-from patchwork_automaton.rl.standard_arena_report import summarize_arena
+from servo.backends.rustmage import OBSERVATION_SCHEMA, RUSTMAGE_REVISION
+from servo.baselines.standard_decks import STANDARD_DECKS
+from servo.rl.standard_arena_report import summarize_arena
 
 
 OPPONENTS = ('aggro', 'tactical', 'checkpoint')
@@ -33,23 +33,23 @@ DEFAULT_SEED = 902611000000
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_FILES = (
     'examples/evaluate_standard_arena.py',
-    'src/patchwork_automaton/backends/rustmage.py',
-    'src/patchwork_automaton/baselines/standard.py',
-    'src/patchwork_automaton/baselines/standard_tactical.py',
-    'src/patchwork_automaton/baselines/standard_decks.py',
-    'src/patchwork_automaton/neural/model.py',
-    'src/patchwork_automaton/neural/batching.py',
-    'src/patchwork_automaton/neural/inference_processes.py',
-    'src/patchwork_automaton/neural/direct_standard.py',
-    'src/patchwork_automaton/neural/standard_features.py',
-    'src/patchwork_automaton/neural/standard_inference.py',
-    'src/patchwork_automaton/rl/rustmage_processes.py',
-    'src/patchwork_automaton/rl/standard_imitation.py',
-    'src/patchwork_automaton/rl/standard_direct.py',
-    'src/patchwork_automaton/rl/standard_ppo.py',
-    'src/patchwork_automaton/rl/standard_selfplay_processes.py',
-    'src/patchwork_automaton/rl/standard_arena_report.py',
-    'src/patchwork_automaton/data/standard-baselines.json',
+    'src/servo/backends/rustmage.py',
+    'src/servo/baselines/standard.py',
+    'src/servo/baselines/standard_tactical.py',
+    'src/servo/baselines/standard_decks.py',
+    'src/servo/neural/model.py',
+    'src/servo/neural/batching.py',
+    'src/servo/neural/inference_processes.py',
+    'src/servo/neural/direct_standard.py',
+    'src/servo/neural/standard_features.py',
+    'src/servo/neural/standard_inference.py',
+    'src/servo/rl/rustmage_processes.py',
+    'src/servo/rl/standard_imitation.py',
+    'src/servo/rl/standard_direct.py',
+    'src/servo/rl/standard_ppo.py',
+    'src/servo/rl/standard_selfplay_processes.py',
+    'src/servo/rl/standard_arena_report.py',
+    'src/servo/data/standard-baselines.json',
 )
 
 
@@ -95,8 +95,8 @@ def native_files():
                 'win32': 'rustmage.dll'}[sys.platform]
     library = Path(os.environ.get('RUSTMAGE_LIBRARY', root / 'target' / 'release' / filename)).resolve()
     files = (binding, schema, library)
-    if os.environ.get('PATCHWORK_STANDARD_PLAYBACK', 'direct') == 'direct':
-        from patchwork_automaton.neural.direct_standard import library_path
+    if os.environ.get('SERVO_STANDARD_PLAYBACK', 'direct') == 'direct':
+        from servo.neural.direct_standard import library_path
         files += (library_path(),)
     for path in files:
         if not path.is_file():
@@ -268,11 +268,11 @@ def _progress(output, *, cell, completed, total):
 
 
 async def run(args):
-    from patchwork_automaton.baselines.standard_tactical import StandardTactical
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
-    from patchwork_automaton.rl.standard_selfplay_processes import StandardSelfplayCollector
+    from servo.baselines.standard_tactical import StandardTactical
+    from servo.neural.devices import configure_runtime, device_scope
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.rl.rustmage_processes import ProcessGameCollector
+    from servo.rl.standard_selfplay_processes import StandardSelfplayCollector
 
     cells = arena_cells(args.learner_decks, args.opponent_decks, args.opponents, args.panel)
     learner_files = checkpoint_files(args.checkpoint)
@@ -450,7 +450,7 @@ def main(argv=None):
         return 0
     if args.output is None:
         command.error('--output is required unless --plan is used')
-    os.environ['PATCHWORK_ARENA_POLL_INFERENCE'] = '1'
+    os.environ['SERVO_ARENA_POLL_INFERENCE'] = '1'
     report = asyncio.run(run_with_timer(args))
     print(json.dumps(dict(output=str(args.output.resolve()),
                           complete=report['complete'], clean=report['clean'],

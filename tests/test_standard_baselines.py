@@ -6,10 +6,10 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from patchwork_automaton.backends.rustmage import RustMageMatch, action_options, domain_action
-from patchwork_automaton.baselines.standard import StandardAggro
-from patchwork_automaton.baselines.standard_decks import standard_deck
-from patchwork_automaton.core import Decision, DecisionToken, Handle, ObjectView, Observation, PlayerView
+from servo.backends.rustmage import RustMageMatch, action_options, domain_action
+from servo.baselines.standard import StandardAggro
+from servo.baselines.standard_decks import standard_deck
+from servo.core import Decision, DecisionToken, Handle, ObjectView, Observation, PlayerView
 
 
 DECKS = ('mono-green-landfall', 'izzet-prowess', 'bw-lifegain')
@@ -201,7 +201,7 @@ class StandardBaselineGameTests(unittest.IsolatedAsyncioTestCase):
     async def test_three_mirrors_and_three_cross_pairings_finish_naturally(self):
         # Exercise the real sequential land, mana, target and trigger prompts.
         # Neither a rules exception nor a cutoff counts as a completed game.
-        with patch.dict(os.environ, PATCHWORK_OBSERVATION_PIPELINE='python'):
+        with patch.dict(os.environ, SERVO_OBSERVATION_PIPELINE='python'):
             for index, (first, second) in enumerate(combinations_with_replacement(DECKS, 2)):
                 with self.subTest(first=first, second=second):
                     policies = [StandardAggro(first), StandardAggro(second)]

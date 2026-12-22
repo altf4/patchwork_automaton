@@ -10,14 +10,14 @@ import time
 
 import numpy as np
 
-from patchwork_automaton.backends.rustmage import action_options, RustMageMatch
-from patchwork_automaton.baselines.standard_decks import standard_deck
-from patchwork_automaton.neural.rustmage_observation import learning_observation
-from patchwork_automaton.core import Decision
-from patchwork_automaton.neural.demonstrations import Demonstration, DemonstrationWriter, read_demonstration
-from patchwork_automaton.neural.standard_features import (
+from servo.backends.rustmage import action_options, RustMageMatch
+from servo.baselines.standard_decks import standard_deck
+from servo.neural.rustmage_observation import learning_observation
+from servo.core import Decision
+from servo.neural.demonstrations import Demonstration, DemonstrationWriter, read_demonstration
+from servo.neural.standard_features import (
     STANDARD_CANDIDATE_LIMIT, StandardEncoder, expand_standard_options)
-from patchwork_automaton.rl.standard_imitation import (
+from servo.rl.standard_imitation import (
     play_standard_game, timed_standard_game, _play_standard_game_python)
 from examples.collect_standard_demonstrations import schedule
 from examples.train_standard_imitation import audit_datasets, deck_games, partition_games, evaluation_summary
@@ -120,8 +120,8 @@ class StandardImitationTests(unittest.TestCase):
         for turn in (50, 51):
             observations = [SimpleNamespace(turn=turn, players=[SimpleNamespace(life=20)] * 2,
                 terminal=True, outcome=SimpleNamespace(won=p == 0, draw=False)) for p in range(2)]
-            with patch('patchwork_automaton.rl.standard_imitation.RustMageMatch'), patch(
-                    'patchwork_automaton.rl.standard_imitation.learning_observation', side_effect=observations):
+            with patch('servo.rl.standard_imitation.RustMageMatch'), patch(
+                    'servo.rl.standard_imitation.learning_observation', side_effect=observations):
                 row = _play_standard_game_python(game)
             self.assertEqual(row['status'], 'win' if turn == 50 else 'draw')
             if turn == 51:
@@ -151,11 +151,11 @@ class StandardImitationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             writer=SimpleNamespace(path=Path(directory)/'learner.pkl.gz',count=1,
                 value_sum=0.,value_square_sum=0.,close=lambda:None)
-            with patch('patchwork_automaton.rl.standard_imitation.RustMageMatch',return_value=match), patch(
-                    'patchwork_automaton.rl.standard_imitation.learning_observation',side_effect=first+last), patch(
-                    'patchwork_automaton.neural.standard_inference.StandardInferencePolicy',
+            with patch('servo.rl.standard_imitation.RustMageMatch',return_value=match), patch(
+                    'servo.rl.standard_imitation.learning_observation',side_effect=first+last), patch(
+                    'servo.neural.standard_inference.StandardInferencePolicy',
                     side_effect=[learner_policy,opponent_policy]) as make_policy, patch(
-                    'patchwork_automaton.neural.rollout_records.TrajectoryWriter',return_value=writer) as make_writer:
+                    'servo.neural.rollout_records.TrajectoryWriter',return_value=writer) as make_writer:
                 row=_play_standard_game_python(game,output=directory,model=object(),batcher=object(),
                     learner_seat=0,record_ppo=True,version=200,
                     opponent_model=object(),opponent_batcher=object(),
@@ -176,8 +176,8 @@ class StandardImitationTests(unittest.TestCase):
         views=[SimpleNamespace(turn=1,players=[SimpleNamespace(life=20)]*2,
             terminal=True,outcome=SimpleNamespace(won=p==0,draw=False)) for p in (0,1)]
         factory=MagicMock()
-        with patch('patchwork_automaton.rl.standard_imitation.RustMageMatch'), patch(
-                'patchwork_automaton.rl.standard_imitation.learning_observation',side_effect=views):
+        with patch('servo.rl.standard_imitation.RustMageMatch'), patch(
+                'servo.rl.standard_imitation.learning_observation',side_effect=views):
             row=_play_standard_game_python(game,opponent_policy_factory=factory)
         self.assertEqual(row['status'],'win')
         self.assertEqual([call.args[0] for call in factory.call_args_list],game['decks'])
@@ -202,7 +202,7 @@ class StandardImitationTests(unittest.TestCase):
                     writer.write(Demonstration(dict(candidate_mask=np.ones(2, bool)), 0, 'Keep', 'mulligan'))
                     writer.file.flush()
                 time.sleep(30)
-            with patch('patchwork_automaton.rl.standard_imitation.play_standard_game', side_effect=blocked):
+            with patch('servo.rl.standard_imitation.play_standard_game', side_effect=blocked):
                 row = timed_standard_game(game, diagnostics=directory, output=Path(directory) / 'trajectories', game_timeout=.15)
             self.assertLess(time.monotonic() - started, 3)
             self.assertEqual((row['status'], row['reason']), ('draw', 'wall_clock_timeout'))

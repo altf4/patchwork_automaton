@@ -18,12 +18,12 @@ from examples.profile_ppo_update import (Probe, instrument, checkpoint_view,
 
 def run(args):
     for key,value in {'KERAS_BACKEND':'tensorflow','TF_NUM_INTRAOP_THREADS':'1','TF_NUM_INTEROP_THREADS':'4','TF_ENABLE_ONEDNN_OPTS':'0','TF_CPP_MIN_LOG_LEVEL':'2','CUDA_VISIBLE_DEVICES':'0' if args.device=='gpu' else '-1'}.items():os.environ.setdefault(key,value)
-    from patchwork_automaton.neural.devices import configure_runtime,device_scope,assert_model_device
+    from servo.neural.devices import configure_runtime,device_scope,assert_model_device
     configure_runtime(args.device,hide_gpu=args.device=='cpu')
     import keras
     import numpy as np
     from examples.train_rustmage import place_trainer,neural_call,array_digest
-    from patchwork_automaton.neural.experiment import load_checkpoint
+    from servo.neural.experiment import load_checkpoint
     source=args.source.resolve();output=args.output.resolve()
     if source==output or source in output.parents or output in source.parents:raise ValueError('Output must be outside the source study')
     output.mkdir(parents=True,exist_ok=False)
@@ -34,8 +34,8 @@ def run(args):
     keras.utils.set_random_seed(saved['config']['seed'])
     with device_scope(args.device),checkpoint_view(checkpoint) as view:
         model,trainer,state=load_checkpoint(view)
-        from patchwork_automaton.neural.recurrent import configure_gru_backend
-        from patchwork_automaton.neural.experiment import make_trainer
+        from servo.neural.recurrent import configure_gru_backend
+        from servo.neural.experiment import make_trainer
         import copy
         backend_layers=configure_gru_backend(model,args.gru_backend)
         original=trainer
@@ -52,7 +52,7 @@ def run(args):
     trainer.numerical_prepacking=args.packing_variant in ('prepack','both')
     trainer.cache_policy_batches=args.packing_variant in ('cache','both')
     decisions=[]
-    from patchwork_automaton.neural import streaming_ppo
+    from servo.neural import streaming_ppo
     original_guard=streaming_ppo._guard_status
     def observe_guard(*a,**kw):
         result=original_guard(*a,**kw)

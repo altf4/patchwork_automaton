@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from patchwork_automaton.rl.standard_ppo import play_ppo_game
+from servo.rl.standard_ppo import play_ppo_game
 
 
 class ResultHandoffTests(unittest.TestCase):
@@ -15,8 +15,8 @@ class ResultHandoffTests(unittest.TestCase):
         row = dict(game, behavior_version=150, status='draw', draw=True, trajectories=[])
         batcher = object()
         with tempfile.TemporaryDirectory() as directory:
-            with patch('patchwork_automaton.rl.standard_imitation.timed_standard_game', return_value=row) as play, \
-                    patch('patchwork_automaton.rl.standard_ppo._reset_inference', side_effect=TimeoutError('Inference reset timed out')):
+            with patch('servo.rl.standard_imitation.timed_standard_game', return_value=row) as play, \
+                    patch('servo.rl.standard_ppo._reset_inference', side_effect=TimeoutError('Inference reset timed out')):
                 with self.assertRaises(TimeoutError):
                     play_ppo_game(seed=41, index=7, game=game, model=None, batcher=batcher, version=150,
                                   completed_result_directory=directory)

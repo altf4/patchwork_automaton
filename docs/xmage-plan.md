@@ -195,11 +195,11 @@ XMage integration tests are runnable on demand. Do not add CI.
 
 Proposed repository additions:
 
-- src/patchwork_automaton/core/ — common models, protocols, capabilities.
-- src/patchwork_automaton/backends/mtgo/ — wrapper around existing implementation.
-- src/patchwork_automaton/backends/xmage/ — session, observation/decision mapping.
+- src/servo/core/ — common models, protocols, capabilities.
+- src/servo/backends/mtgo/ — wrapper around existing implementation.
+- src/servo/backends/xmage/ — session, observation/decision mapping.
 - xmage-bridge/ — optional headless Java component, if not reusing an external proxy.
-- src/patchwork_automaton/rl/ — optional decision runner and environment adapters.
+- src/servo/rl/ — optional decision runner and environment adapters.
 - tests/contract/, tests/xmage/, examples/xmage_selfplay.py.
 - docs/xmage-protocol.md and an expanded two-backend interaction checklist.
 

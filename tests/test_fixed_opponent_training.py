@@ -71,9 +71,9 @@ class FixedOpponentConfigurationTests(unittest.TestCase):
 class FixedOpponentNativeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from patchwork_automaton.rl import rustmage_experiment
-        from patchwork_automaton.neural.demonstrations import read_demonstration
-        from patchwork_automaton.neural.rustmage_features import RustMageEncoder
+        from servo.rl import rustmage_experiment
+        from servo.neural.demonstrations import read_demonstration
+        from servo.neural.rustmage_features import RustMageEncoder
         cls.collector = rustmage_experiment
         cls.fixtures = tempfile.TemporaryDirectory()
         cls.records = {}
@@ -118,9 +118,9 @@ class FixedOpponentNativeTests(unittest.TestCase):
 
     def test_each_seat_records_only_learner_with_real_terminal_reward(self):
         import numpy as np
-        from patchwork_automaton.neural.experiment import read_trajectory
-        from patchwork_automaton.neural.rustmage_features import ACTIONS
-        from patchwork_automaton.neural.validation import split_games
+        from servo.neural.experiment import read_trajectory
+        from servo.neural.rustmage_features import ACTIONS
+        from servo.neural.validation import split_games
         with tempfile.TemporaryDirectory() as temporary:
             rows = []
             for seat in (0, 1):
@@ -150,7 +150,7 @@ class FixedOpponentNativeTests(unittest.TestCase):
             self.assertEqual(sum(len(game['trajectories']) for game in train+heldout), 2)
 
     def test_evaluation_output_none_never_opens_trajectory_writer(self):
-        with patch('patchwork_automaton.neural.experiment.TrajectoryWriter',
+        with patch('servo.neural.experiment.TrajectoryWriter',
                    side_effect=AssertionError('Evaluation must never record')) as writer:
             row = self.collector.play_game(seed=721, index=0, mode='versus_baseline', output=None,
                                           model=self.model, batcher=self.inference(0))

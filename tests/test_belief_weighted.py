@@ -5,18 +5,18 @@ import unittest
 import numpy as np
 import tensorflow as tf
 
-from patchwork_automaton.belief.network import Belief
-from patchwork_automaton.belief.retrieval import Catalog
-from patchwork_automaton.belief.sampler import (
+from servo.belief.network import Belief
+from servo.belief.retrieval import Catalog
+from servo.belief.sampler import (
     Assignment,
     BeliefSampler,
     Position,
     UnsupportedPosition,
 )
-from patchwork_automaton.belief.schema import E, MAX_UNIQUE
-from patchwork_automaton.belief.studies.rank import ClosedRank
-from patchwork_automaton.belief.studies.ranked_hands import RankedHands
-from patchwork_automaton.belief.studies.weighted_hands import Ensemble, WeightedHands, public_chain
+from servo.belief.schema import E, MAX_UNIQUE
+from servo.belief.studies.rank import ClosedRank
+from servo.belief.studies.ranked_hands import RankedHands
+from servo.belief.studies.weighted_hands import Ensemble, WeightedHands, public_chain
 
 
 def spending_model(x):

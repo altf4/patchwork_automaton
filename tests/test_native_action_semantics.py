@@ -5,14 +5,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from patchwork_automaton.core import Handle, Response
-from patchwork_automaton.neural.rustmage_observation import learning_observation
-from patchwork_automaton.hartford import native_action_features
-from patchwork_automaton.hartford.card_vocabulary import normalize_runtime_counters
-from patchwork_automaton.hartford.hartford_native_features import (
+from servo.core import Handle, Response
+from servo.neural.rustmage_observation import learning_observation
+from servo.hartford import native_action_features
+from servo.hartford.card_vocabulary import normalize_runtime_counters
+from servo.hartford.hartford_native_features import (
     NODE_COUNTERS, NativeEncoder, _BaseEncoder, catalog, pack,
 )
-from patchwork_automaton.hartford.runtime_213 import RUNTIME_SCHEMA
+from servo.hartford.runtime_213 import RUNTIME_SCHEMA
 
 
 def board(name='Abrade'):

@@ -57,12 +57,11 @@ supply a complete legal deck for that format.
 
 ## Common API
 
-Existing imports such as `patchwork_automaton.MTGOClient` retain their behavior.
-The new shared models are opt-in under `patchwork_automaton.core`:
+Use `servo.MTGOClient` for MTGO. The optional shared models live in `servo.core`.
 
 ```python
-from patchwork_automaton.core import CardSpec, DeckSpec, Response
-from patchwork_automaton.rl import XMageSelfPlay, EpisodeEnd
+from servo.core import CardSpec, DeckSpec, Response
+from servo.rl import XMageSelfPlay, EpisodeEnd
 
 # Supply your own complete deck, then create an episode factory.
 factory = XMageSelfPlay(deck)

@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 import numpy as np
-from patchwork_automaton.baselines.standard_decks import STANDARD_DECKS, standard_deck
+from servo.baselines.standard_decks import STANDARD_DECKS, standard_deck
 from probe_direct import load
 from verify_tensors import arrays, cjson, configure
 

@@ -13,8 +13,8 @@ class ConcurrentPPOTests(unittest.TestCase):
         import numpy as np
         import tensorflow as tf
         from test_separate_critic import SeparateCriticTests
-        from patchwork_automaton.neural.training import Sample
-        from patchwork_automaton.neural.experiment import TrajectoryWriter
+        from servo.neural.training import Sample
+        from servo.neural.experiment import TrajectoryWriter
         model, _, batch, config = SeparateCriticTests().setup_model()
         trajectories = []
         for game in range(4):
@@ -37,7 +37,7 @@ class ConcurrentPPOTests(unittest.TestCase):
         return model, trajectories, config
 
     def trainer(self, model, concurrent, cache_bytes, **options):
-        from patchwork_automaton.neural.streaming_ppo import StreamingPPOTrainer
+        from servo.neural.streaming_ppo import StreamingPPOTrainer
         trainer = StreamingPPOTrainer(model, concurrent_updates=concurrent,
             cache_bytes=cache_bytes, seed=821, batch_size=4, epochs=2,
             learning_rate=.0001, target_kl=.02, max_state_kl=.1, backtracks=1, **options)
@@ -106,7 +106,7 @@ class ConcurrentPPOTests(unittest.TestCase):
             result = trainer.update_files(trajectories)
             self.assertEqual(result['update_schedule'],'concurrent')
             import numpy as np
-            from patchwork_automaton.neural.batching import example_batch
+            from servo.neural.batching import example_batch
             batch = example_batch(model.memory_size,model.feature_spec)
             zeros = np.zeros(1,np.float32)
             with patch.object(model,'value_output',side_effect=AssertionError('Read critic during actor check')):
@@ -138,8 +138,8 @@ class ConcurrentPPOTests(unittest.TestCase):
                 self.assertFalse(any(t.name.startswith('ppo-critic') for t in threading.enumerate()))
 
     def test_concurrent_checkpoint_resume_preserves_schedule_and_rng(self):
-        from patchwork_automaton.neural.experiment import save_checkpoint,load_checkpoint
-        from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
+        from servo.neural.experiment import save_checkpoint,load_checkpoint
+        from servo.neural.rustmage_policy import RustMagePolicy
         with tempfile.TemporaryDirectory() as directory:
             model, trajectories, config = self.fixture(directory)
             trainer = self.trainer(model,True,16*1024**2,prefetch_batches=2,measurement_workers=3,
@@ -186,8 +186,8 @@ class ConcurrentPPOTests(unittest.TestCase):
             self.assertFalse(any(t.name.startswith(('ppo-prefetch','ppo-critic')) for t in threading.enumerate()))
 
     def test_shared_network_cannot_enable_concurrent_updates(self):
-        from patchwork_automaton.neural.policy import untrained_policy
-        from patchwork_automaton.neural.streaming_ppo import StreamingPPOTrainer
+        from servo.neural.policy import untrained_policy
+        from servo.neural.streaming_ppo import StreamingPPOTrainer
         model = untrained_policy(seed=19,width=16,memory_size=16,blocks=0).model
         with self.assertRaisesRegex(ValueError,'separate actor and critic'):
             StreamingPPOTrainer(model,concurrent_updates=True)

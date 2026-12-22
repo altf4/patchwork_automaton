@@ -18,11 +18,11 @@ import subprocess
 import time
 
 from examples.xmage_benchmark import affinity
-from patchwork_automaton.backends.rustmage import OBSERVATION_SCHEMA, RUSTMAGE_REVISION
-from patchwork_automaton.backends.xmage_prompts import prompt_metadata
-from patchwork_automaton.baselines.foundations import DATA, FoundationsAggro, foundations_deck
-from patchwork_automaton.core import Response
-from patchwork_automaton.rl import EpisodeEnd, RustMageSelfPlay, XMageSelfPlay
+from servo.backends.rustmage import OBSERVATION_SCHEMA, RUSTMAGE_REVISION
+from servo.backends.xmage_prompts import prompt_metadata
+from servo.baselines.foundations import DATA, FoundationsAggro, foundations_deck
+from servo.core import Response
+from servo.rl import EpisodeEnd, RustMageSelfPlay, XMageSelfPlay
 
 
 def summary(rows):
@@ -118,11 +118,11 @@ async def run(args):
         dirty = subprocess.check_output(['git', '-C', str(args.rustmage), 'status', '--porcelain'], text=True).strip()
         if revision != RUSTMAGE_REVISION or dirty:
             raise RuntimeError('Comparison requires the clean pinned RustMage revision')
-    sources = [Path(__file__), Path('src/patchwork_automaton/backends/rustmage.py'),
-               Path('src/patchwork_automaton/baselines/foundations.py'),
-               Path('src/patchwork_automaton/data/foundations-aggro.json'),
-               Path('src/patchwork_automaton/rl/runner.py'), Path('src/patchwork_automaton/rl/rustmage.py'),
-               Path('src/patchwork_automaton/backends/xmage.py'), args.rustmage/'python/rustmage.py']
+    sources = [Path(__file__), Path('src/servo/backends/rustmage.py'),
+               Path('src/servo/baselines/foundations.py'),
+               Path('src/servo/data/foundations-aggro.json'),
+               Path('src/servo/rl/runner.py'), Path('src/servo/rl/rustmage.py'),
+               Path('src/servo/backends/xmage.py'), args.rustmage/'python/rustmage.py']
     report = dict(schema=1, rustmage_revision=RUSTMAGE_REVISION, observation_schema=OBSERVATION_SCHEMA,
         source_sha256={str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources},
         library_sha256=hashlib.sha256(library.read_bytes()).hexdigest() if library.exists() else None,

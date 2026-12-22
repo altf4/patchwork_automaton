@@ -8,12 +8,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from patchwork_automaton.rl import hartford_preflight as preflight
+from servo.rl import hartford_preflight as preflight
 
 
 class HartfordPreflightTests(unittest.TestCase):
     def setUp(self):
-        from patchwork_automaton import runtime_engine
+        from servo import runtime_engine
         compatibility = patch.object(runtime_engine, 'RUNTIME_PIN', {})
         compatibility.start()
         self.addCleanup(compatibility.stop)
@@ -87,7 +87,7 @@ class HartfordPreflightTests(unittest.TestCase):
             self.assertFalse(self.audit()['ready'])
 
     def test_runtime_catalogue_requires_explicit_saved_feature_compatibility(self):
-        from patchwork_automaton import runtime_engine
+        from servo import runtime_engine
         pin = dict(feature_catalogue_version='fixture-catalogue',
                    runtime_catalogue_version='fixed-rules-catalogue')
         with patch.object(runtime_engine, 'RUNTIME_PIN', pin):
@@ -163,7 +163,7 @@ class HartfordPreflightTests(unittest.TestCase):
         self.assertTrue(any('dimir-midrange: expected 60' in e for e in errors))
 
     def test_import_and_real_rejection_do_not_import_tensorflow(self):
-        command = ('import sys; from patchwork_automaton.rl.hartford_preflight import hartford_preflight; '
+        command = ('import sys; from servo.rl.hartford_preflight import hartford_preflight; '
                    'hartford_preflight(); assert not any(n.startswith("tensorflow") for n in sys.modules)')
         result = subprocess.run([sys.executable, '-c', command], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)

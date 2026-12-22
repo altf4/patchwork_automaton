@@ -10,7 +10,7 @@ from test_neural import AVAILABLE
 
 class ReplicaThreadConfigurationTests(unittest.TestCase):
     def test_cpu_default_override_and_invalid_values(self):
-        from patchwork_automaton.neural.inference_processes import _cpu_intra_threads, CPU_INTRA_THREADS_ENV
+        from servo.neural.inference_processes import _cpu_intra_threads, CPU_INTRA_THREADS_ENV
         with patch.dict(os.environ, {'TF_NUM_INTRAOP_THREADS': '8'}, clear=True):
             self.assertEqual(_cpu_intra_threads('cpu'), 1)
             os.environ[CPU_INTRA_THREADS_ENV] = '3'
@@ -29,7 +29,7 @@ class ReplicaThreadConfigurationTests(unittest.TestCase):
 
     def test_gpu_does_not_change_tensorflow_threads(self):
         import sys
-        from patchwork_automaton.neural.inference_processes import _configure_replica_threads
+        from servo.neural.inference_processes import _configure_replica_threads
         tensorflow = MagicMock()
         with patch.dict(sys.modules, {'tensorflow': tensorflow}):
             _configure_replica_threads('gpu', None)
@@ -41,7 +41,7 @@ class ReplicaThreadConfigurationTests(unittest.TestCase):
                 _configure_replica_threads('cpu', 1)
 
     def test_replica_start_rejects_wrong_reported_cpu_thread_count(self):
-        from patchwork_automaton.neural.inference_processes import InferenceProcessGroup
+        from servo.neural.inference_processes import InferenceProcessGroup
         with patch.dict(os.environ, {}, clear=True):
             group = InferenceProcessGroup([object()], replicas=1)
             state = dict(version=3, weights_sha256='digest', device='/CPU:0', intra_op_threads=2)
@@ -55,9 +55,9 @@ class ReplicaThreadConfigurationTests(unittest.TestCase):
 class InferenceReplicaTests(unittest.TestCase):
     def fixture(self):
         import keras
-        from patchwork_automaton.neural.model import SeparateActorCritic
-        from patchwork_automaton.neural.rustmage_features import RustMageEncoder
-        from patchwork_automaton.neural.batching import example_batch
+        from servo.neural.model import SeparateActorCritic
+        from servo.neural.rustmage_features import RustMageEncoder
+        from servo.neural.batching import example_batch
         keras.utils.set_random_seed(191)
         encoder = RustMageEncoder()
         model = SeparateActorCritic(encoder.card_count,encoder.feature_spec,
@@ -71,9 +71,9 @@ class InferenceReplicaTests(unittest.TestCase):
             import multiprocessing as mp
             import numpy as np
             import tensorflow as tf
-            from patchwork_automaton.neural.batching import input_signature
-            from patchwork_automaton.neural.inference_processes import InferenceProcessGroup,weights_digest
-            from patchwork_automaton.rl.rustmage_processes import _RemoteInference
+            from servo.neural.batching import input_signature
+            from servo.neural.inference_processes import InferenceProcessGroup,weights_digest
+            from servo.rl.rustmage_processes import _RemoteInference
             model,batch = self.fixture()
             compiled = tf.function(model.call,input_signature=[input_signature(batch)],autograph=False)
             expected = {k:np.asarray(v) for k,v in compiled(batch).items()}
@@ -84,7 +84,7 @@ class InferenceReplicaTests(unittest.TestCase):
             # A learner's TensorFlow and CUDA settings must not control or be
             # changed by the independently spawned CPU replicas.
             with patch.dict(os.environ, {'CUDA_VISIBLE_DEVICES':'0', 'TF_NUM_INTRAOP_THREADS':'2'}):
-                os.environ.pop('PATCHWORK_CPU_INFERENCE_INTRA_THREADS', None)
+                os.environ.pop('SERVO_CPU_INFERENCE_INTRA_THREADS', None)
                 group = InferenceProcessGroup([p[0] for p in pairs],replicas=2)
                 parent_intra = tf.config.threading.get_intra_op_parallelism_threads()
                 try:
@@ -137,10 +137,10 @@ class InferenceReplicaTests(unittest.TestCase):
     def test_explicit_cpu_replica_override(self):
         async def run():
             import multiprocessing as mp
-            from patchwork_automaton.neural.inference_processes import InferenceProcessGroup
+            from servo.neural.inference_processes import InferenceProcessGroup
             model,_ = self.fixture()
             server,client = mp.get_context('spawn').Pipe()
-            with patch.dict(os.environ, {'PATCHWORK_CPU_INFERENCE_INTRA_THREADS':'2'}):
+            with patch.dict(os.environ, {'SERVO_CPU_INFERENCE_INTRA_THREADS':'2'}):
                 group = InferenceProcessGroup([server], replicas=1)
                 try:
                     await group.start(model)
@@ -152,7 +152,7 @@ class InferenceReplicaTests(unittest.TestCase):
     def test_failed_initialization_joins_processes(self):
         async def run():
             import multiprocessing as mp
-            from patchwork_automaton.neural.inference_processes import InferenceProcessGroup
+            from servo.neural.inference_processes import InferenceProcessGroup
             model,_ = self.fixture()
             server,client = mp.get_context('spawn').Pipe()
             group = InferenceProcessGroup([server],replicas=1)
@@ -169,7 +169,7 @@ class InferenceReplicaTests(unittest.TestCase):
     def test_cancelled_start_drains_control_readers_and_joins_processes(self):
         async def run():
             import multiprocessing as mp
-            from patchwork_automaton.neural.inference_processes import InferenceProcessGroup
+            from servo.neural.inference_processes import InferenceProcessGroup
             model,_ = self.fixture()
             server,client = mp.get_context('spawn').Pipe()
             group = InferenceProcessGroup([server],replicas=1)
@@ -187,9 +187,9 @@ class InferenceReplicaTests(unittest.TestCase):
     @unittest.skipUnless(Path('.local/rustmage/target/release/librustmage.so').is_file(),'Requires RustMage')
     def test_collection_order_round_barrier_and_cleanup_after_callback_failure(self):
         async def run():
-            from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
-            from patchwork_automaton.rl.rustmage_experiment import run_games
-            from patchwork_automaton.neural.batching import InferenceBatcher
+            from servo.rl.rustmage_processes import ProcessGameCollector
+            from servo.rl.rustmage_experiment import run_games
+            from servo.neural.batching import InferenceBatcher
             model,_ = self.fixture()
             local = await InferenceBatcher(model,max_batch=2,wait_ms=0).start()
             collector = ProcessGameCollector(model,workers=2,inference_processes=2)

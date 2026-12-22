@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from examples.compare_standard_arena import write_new_json
-from patchwork_automaton.rl.standard_arena_compare import compare_runs, read_run
+from servo.rl.standard_arena_compare import compare_runs, read_run
 
 
 DECK = 'mono-green-landfall'

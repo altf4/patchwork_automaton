@@ -8,15 +8,15 @@ import numpy as np
 
 from examples.audit_standard_action_encoding import inspect_decision
 from examples.compare_standard_choice_encoding import compare_group
-from patchwork_automaton.backends.rustmage import RustMageMatch, domain_action
-from patchwork_automaton.baselines.standard import StandardAggro
-from patchwork_automaton.baselines.standard_decks import standard_deck
-from patchwork_automaton.neural.demonstrations import expert_index
-from patchwork_automaton.neural.rustmage_observation import learning_observation
-from patchwork_automaton.neural.features import numeric
-from patchwork_automaton.neural.standard_choice_features import (
+from servo.backends.rustmage import RustMageMatch, domain_action
+from servo.baselines.standard import StandardAggro
+from servo.baselines.standard_decks import standard_deck
+from servo.neural.demonstrations import expert_index
+from servo.neural.rustmage_observation import learning_observation
+from servo.neural.features import numeric
+from servo.neural.standard_choice_features import (
     StandardChoiceEncoder, _choice_objects, _visible_trigger_ability)
-from patchwork_automaton.neural.standard_features import StandardEncoder
+from servo.neural.standard_features import StandardEncoder
 
 
 def replay_targets(seed, decks, starting_player, targets):
@@ -25,7 +25,7 @@ def replay_targets(seed, decks, starting_player, targets):
     policies = [StandardAggro(deck) for deck in decks]
     ordinals = [0, 0]
     found = {}
-    with patch.dict(os.environ, {'PATCHWORK_OBSERVATION_PIPELINE': 'python'}):
+    with patch.dict(os.environ, {'SERVO_OBSERVATION_PIPELINE': 'python'}):
         with RustMageMatch(*(standard_deck(deck) for deck in decks),
                 seed=seed, starting_player=starting_player) as match:
             for _ in range(2000):

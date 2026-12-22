@@ -8,7 +8,7 @@ import sys
 import tarfile
 import tempfile
 
-from patchwork_automaton.neural.rollout_exchange import RolloutExchange
+from servo.neural.rollout_exchange import RolloutExchange
 
 
 def read_request():

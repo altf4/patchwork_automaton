@@ -2,8 +2,8 @@
 import asyncio
 import unittest
 
-from patchwork_automaton.core import Decision,DecisionToken,Handle,Observation,Option,Outcome,Response
-from patchwork_automaton.rl import DecisionRunner,EpisodeEnd
+from servo.core import Decision,DecisionToken,Handle,Observation,Option,Outcome,Response
+from servo.rl import DecisionRunner,EpisodeEnd
 
 
 class Episode:
@@ -91,7 +91,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
 
 try:
     import gymnasium
-    from patchwork_automaton.rl.envs import DecisionEnv,SelfPlayEnv
+    from servo.rl.envs import DecisionEnv,SelfPlayEnv
 except ImportError:
     gymnasium=None
 

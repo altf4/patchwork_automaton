@@ -19,7 +19,7 @@ Two runs of each configuration were interleaved on the same warm-cache,
 
 The native reader was a benchmark prototype and was not adopted. The
 one-worker default keeps the existing reader and learning algorithm; set
-`PATCHWORK_NUMERIC_READ_WORKERS=4` to restore the prior worker count. These
+`SERVO_NUMERIC_READ_WORKERS=4` to restore the prior worker count. These
 results do not establish the best worker count for files larger than host
 memory.
 

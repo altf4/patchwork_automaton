@@ -7,10 +7,10 @@ from test_neural import AVAILABLE
 class CurriculumTests(unittest.TestCase):
     def test_context_calibration_accepts_a_fresh_unbuilt_policy(self):
         import numpy as np
-        from patchwork_automaton.neural.policy import untrained_policy
-        from patchwork_automaton.neural.calibration import calibrate_context
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.features import CONTEXT_WIDTH
+        from servo.neural.policy import untrained_policy
+        from servo.neural.calibration import calibrate_context
+        from servo.neural.batching import example_batch
+        from servo.neural.features import CONTEXT_WIDTH
         model=untrained_policy(seed=3,width=16,memory_size=16,blocks=0,fact_readout=True).model
         calibrated=calibrate_context(model,np.zeros((4,CONTEXT_WIDTH),np.float32))
         batch=example_batch(16)
@@ -18,11 +18,11 @@ class CurriculumTests(unittest.TestCase):
 
     def test_context_calibration_preserves_logits_value_and_memory(self):
         import numpy as np
-        from patchwork_automaton.neural.calibration import calibrate_context
-        from patchwork_automaton.neural.policy import untrained_policy
-        from patchwork_automaton.neural.features import Encoder,collate
-        from patchwork_automaton.neural.curriculum import TASKS,make_episode
-        from patchwork_automaton.core import Response
+        from servo.neural.calibration import calibrate_context
+        from servo.neural.policy import untrained_policy
+        from servo.neural.features import Encoder,collate
+        from servo.neural.curriculum import TASKS,make_episode
+        from servo.core import Response
         rng=np.random.default_rng(123);items=[]
         for task in TASKS:
             episode=make_episode(task,rng)
@@ -58,12 +58,12 @@ class CurriculumTests(unittest.TestCase):
 
     def test_all_five_teachers_complete_with_stable_native_objects(self):
         import numpy as np
-        from patchwork_automaton.neural.curriculum import TASKS,make_episode
-        from patchwork_automaton.neural.features import Encoder
-        from patchwork_automaton.core import Response
-        from patchwork_automaton.baselines.modern_burn import LAND_ORDER
-        from patchwork_automaton.burn_semantics import CARD_REGISTRY
-        from patchwork_automaton.semantics import AbilityKind,CostKind
+        from servo.neural.curriculum import TASKS,make_episode
+        from servo.neural.features import Encoder
+        from servo.core import Response
+        from servo.baselines.modern_burn import LAND_ORDER
+        from servo.burn_semantics import CARD_REGISTRY
+        from servo.semantics import AbilityKind,CostKind
         stages=set();long_opening=False
         for heldout in (False,True):
             for task in TASKS:
@@ -103,8 +103,8 @@ class CurriculumTests(unittest.TestCase):
 
     def test_lethal_requires_resolution_and_self_burn_can_lose(self):
         import numpy as np
-        from patchwork_automaton.neural.curriculum import make_episode
-        from patchwork_automaton.core import Response
+        from servo.neural.curriculum import make_episode
+        from servo.core import Response
         for seed in range(20):
             episode=make_episode('lethal',np.random.default_rng(seed))
             initial=episode.enemy_life
@@ -116,8 +116,8 @@ class CurriculumTests(unittest.TestCase):
 
     def test_passing_before_land_or_before_attack_fails(self):
         import numpy as np
-        from patchwork_automaton.neural.curriculum import make_episode
-        from patchwork_automaton.core import Response
+        from servo.neural.curriculum import make_episode
+        from servo.core import Response
         for seed in range(20):
             episode=make_episode('creatures_and_attacking',np.random.default_rng(seed))
             self.assertEqual(episode.step(Response('no')),-1.)
@@ -127,8 +127,8 @@ class CurriculumTests(unittest.TestCase):
 
     def test_wrong_color_and_cancel_fail_without_intermediate_rewards(self):
         import numpy as np
-        from patchwork_automaton.neural.curriculum import make_episode
-        from patchwork_automaton.core import Response
+        from servo.neural.curriculum import make_episode
+        from servo.core import Response
         episode=make_episode('mana_colors',np.random.default_rng(2))
         self.assertIsNone(episode.step(Response('object:'+episode.land)))
         self.assertIsNone(episode.step(Response('object:'+(episode.white if episode.wanted=='red' else episode.red))))

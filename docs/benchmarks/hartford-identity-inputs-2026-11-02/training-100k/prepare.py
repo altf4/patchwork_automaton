@@ -23,7 +23,7 @@ old=parent/'project-noeval-v1'
 # Reuse the exact source/binary pair of the validated bridge.
 shutil.rmtree(project/'native/direct-standard')
 shutil.copytree(old/'native/direct-standard',project/'native/direct-standard')
-shutil.copy2(old/'src/patchwork_automaton/data/runtime-engine.json',project/'src/patchwork_automaton/data/runtime-engine.json')
+shutil.copy2(old/'src/patchwork_automaton/data/runtime-engine.json',project/'src/servo/data/runtime-engine.json')
 (project/'.local').mkdir()
 (project/'.local/direct-standard').symlink_to(parent/'project-loop-v2/.local/direct-standard',target_is_directory=True)
 inputs=base/'inputs/source-200k';inputs.mkdir(parents=True)
@@ -42,7 +42,7 @@ control=base/'run-launch-v1';control.mkdir()
 output=base/'run-v1';guard=base/'run-guard-v1'
 env=dict(ENV)
 env.update(PYTHONPATH=str(project/'src')+':'+str(project/'tests')+':'+str(project),
- PATCHWORK_ARENA_POLL_INFERENCE='1',PATCHWORK_STANDARD_PLAYBACK='direct')
+ SERVO_ARENA_POLL_INFERENCE='1',SERVO_STANDARD_PLAYBACK='direct')
 python=PYTHON
 command=[python,'-u','-m','examples.train_hartford_ppo','--architecture','compact-identity',
  '--initialize-from',str(inputs/'policy.keras'),'--initialize-from-sha256',EXPECTED,
@@ -69,9 +69,9 @@ import json
 from collections import Counter
 from pathlib import Path
 from examples.train_hartford_ppo import parser,configuration
-from patchwork_automaton.rl.hartford_schedule import training_schedule,training_seed_bounds
-from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
-from patchwork_automaton.rl.hartford_preflight import hartford_preflight
+from servo.rl.hartford_schedule import training_schedule,training_seed_bounds
+from servo.baselines.standard_decks import HARTFORD_DECKS
+from servo.rl.hartford_preflight import hartford_preflight
 command=json.loads(Path(CONTROL+'/command.json').read_text())
 config=configuration(parser().parse_args(command[4:]))
 readiness=hartford_preflight(playback='direct')
@@ -113,7 +113,7 @@ for name,digest in launch['parent_checkpoint_hashes'].items():
  if sha(Path(launch['original_output'])/'checkpoints/round-0200'/name)!=digest:raise ValueError('Original checkpoint changed: '+name)
 engine=launch['engine']
 if sha(Path(engine['library']))!=engine['library_sha256']:raise ValueError('Engine binary changed')
-from patchwork_automaton.rl.hartford_preflight import hartford_preflight
+from servo.rl.hartford_preflight import hartford_preflight
 if not hartford_preflight(playback='direct')['ready']:raise ValueError('Runtime preflight failed')
 print('Frozen source, parent checkpoint and runtime verified; no experiment started.')
 """

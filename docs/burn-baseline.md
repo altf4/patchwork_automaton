@@ -1,6 +1,6 @@
 # Deterministic weak Modern Burn baseline
 
-`patchwork_automaton.baselines.modern_burn.BurnBaseline` is an explicit scripted
+`servo.baselines.modern_burn.BurnBaseline` is an explicit scripted
 opponent for the numerical learner. It uses the actor's XMage observation and
 returns `core.Response`. It has no neural dependency, RNG, hidden-hand access or
 search. Identical decision tokens return the same cached response, including

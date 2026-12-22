@@ -315,7 +315,7 @@ class RustMageContinuationTests(unittest.TestCase):
                         patch.object(study,'preflight_head_to_head',side_effect=smoke), \
                         patch.object(study,'validate_training',side_effect=lambda _,n:{'games':n*1000}), \
                         patch.object(study,'evaluate',side_effect=frozen), \
-                        patch('patchwork_automaton.neural.rustmage_evaluation.paired_match_improvement',return_value={'gain':0.}):
+                        patch('servo.neural.rustmage_evaluation.paired_match_improvement',return_value={'gain':0.}):
                     study.run(manifest)
             finally:
                 os.chdir(previous)

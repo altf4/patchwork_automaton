@@ -23,7 +23,7 @@ publish_native_terminal_receipt = previous.publish_native_terminal_receipt
 RUN_ID='raytracer-continuation-140000-evaluation-recovery3-2026-10-27'
 PRIOR_RUN_ID=previous.RUN_ID
 PARENT_RUN_ID=previous.PARENT_RUN_ID
-PREVIOUS_SHA256='d5bd25a325b195384e40bf4f0ac48617ccc2b68c6281f30e82281aa68c7cc4fb'
+PREVIOUS_SHA256='a9a1ed3200cd48739433934a875c1438751abfa4bfa6f25a419e3da596c4aad0'
 REPLAY_LOG_SHA256='23e41164329ae66c5e52efce72743d7481dcb1b1fa05062928765a7ad2f0f8c6'
 ADOPTED=('monitor-0140','confirmation-round-100','confirmation-round-140','head-to-head-imitation')
 NEW_OPPONENTS=('round-10','round-20','round-40','round-60','round-80','round-100')
@@ -239,7 +239,7 @@ def run(manifest):
             else:report.setdefault('head_to_head',{})['imitation']=dict(summary=result['summary'],
                 checkpoint_sha256=result['checkpoint_sha256'],opponent_checkpoint_sha256=result['opponent_checkpoint_sha256'],seed=seed,games=games)
             del result;publish(path,report)
-        from patchwork_automaton.neural.rustmage_evaluation import paired_match_improvement
+        from servo.neural.rustmage_evaluation import paired_match_improvement
         report['paired_comparisons']={'primary-140k-minus-100k':paired_match_improvement(
             confirmations['confirmation-round-100'],confirmations['confirmation-round-140'])}
         del confirmations;publish(path,report)

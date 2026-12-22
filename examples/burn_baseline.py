@@ -13,8 +13,8 @@ os.environ.setdefault('TF_NUM_INTRAOP_THREADS', '2')
 os.environ.setdefault('TF_NUM_INTEROP_THREADS', '1')
 os.environ['CUDA_VISIBLE_DEVICES'] = '-1'
 
-from patchwork_automaton.baselines.modern_burn import BurnBaseline, modern_burn_deck, DECK_METADATA
-from patchwork_automaton.rl import XMageSelfPlay, EpisodeEnd
+from servo.baselines.modern_burn import BurnBaseline, modern_burn_deck, DECK_METADATA
+from servo.rl import XMageSelfPlay, EpisodeEnd
 
 
 async def run(args):
@@ -22,7 +22,7 @@ async def run(args):
     opponent = BurnBaseline(skip_land_every=args.skip_land_every)
     neural = None
     if args.opponent == 'neural':
-        from patchwork_automaton.neural.policy import NeuralPolicy, untrained_policy
+        from servo.neural.policy import NeuralPolicy, untrained_policy
         neural = (NeuralPolicy.load(args.load, seed=args.seed) if getattr(args, 'load', None)
                   else untrained_policy(seed=args.seed))
     factory = XMageSelfPlay(modern_burn_deck(), timeout=60, max_decisions=args.limit,

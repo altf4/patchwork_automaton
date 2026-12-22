@@ -14,8 +14,8 @@ import runpy
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'src'))
-from patchwork_automaton.runtime_engine import RUNTIME_REVISION, runtime_catalogue_version
-from patchwork_automaton.backends.rustmage import RUSTMAGE_REVISION as FEATURE_REVISION
+from servo.runtime_engine import RUNTIME_REVISION, runtime_catalogue_version
+from servo.backends.rustmage import RUSTMAGE_REVISION as FEATURE_REVISION
 REVISION=RUNTIME_REVISION
 ENGINE=Path(os.environ.get('RUSTMAGE_ROOT',ROOT/'.local/rustmage')).resolve()
 SNAPSHOT=ROOT/'.local/direct-standard'/f'rustmage-{REVISION[:12]}'
@@ -37,7 +37,7 @@ def main():
     else:
         raise ValueError('Existing source snapshot has no revision marker; refusing to overwrite')
     extension=runpy.run_path(str(ROOT/'scripts/patch-forced-engine.py'))['patch_engine'](SNAPSHOT)
-    traits_path=ROOT/'src/patchwork_automaton/data/rustmage-card-traits.json'
+    traits_path=ROOT/'src/servo/data/rustmage-card-traits.json'
     traits=json.loads(traits_path.read_text())['manifest']
     coverage=json.loads((SNAPSHOT/'data/standard/coverage.json').read_text())
     schema=int((SNAPSHOT/'data/observation-schema.txt').read_text())
@@ -45,9 +45,9 @@ def main():
             or runtime_catalogue_version(traits)!=coverage['catalogue_version']):
         raise ValueError('Direct engine snapshot and exported card traits differ; update both before building')
     sys.path.insert(0,str(ROOT/'src'))
-    from patchwork_automaton.rl.hartford_preflight import direct_sources_sha256, file_sha256
+    from servo.rl.hartford_preflight import direct_sources_sha256, file_sha256
     source_hash=direct_sources_sha256(ROOT)
-    library=TARGET/'release/libpatchwork_direct_standard.so'
+    library=TARGET/'release/libservo_direct_standard.so'
     manifest=library.with_suffix('.build.json')
     previous=json.loads(manifest.read_text()) if manifest.is_file() else {}
     started=time.time_ns()

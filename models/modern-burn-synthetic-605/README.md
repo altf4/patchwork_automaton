@@ -26,7 +26,7 @@ scores do not establish full-game competence.
 Load using the installed neural extras:
 
 ```python
-from patchwork_automaton.neural.policy import NeuralPolicy
+from servo.neural.policy import NeuralPolicy
 
 policy = NeuralPolicy.load("models/modern-burn-synthetic-605/policy.keras")
 ```

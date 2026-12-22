@@ -16,9 +16,9 @@ import numpy as np
 
 from probe_direct import load, Metadata
 from verify_tensors import configure, View
-from patchwork_automaton.baselines.standard_decks import standard_deck
-from patchwork_automaton.neural.native_pipeline import KEYS
-from patchwork_automaton.neural.rollout_records import Sample, TrajectoryWriter
+from servo.baselines.standard_decks import standard_deck
+from servo.neural.native_pipeline import KEYS
+from servo.neural.rollout_records import Sample, TrajectoryWriter
 
 
 class Owner:

@@ -74,7 +74,7 @@ class VerificationTests(unittest.TestCase):
 
     @staticmethod
     def record(action=1):
-        from patchwork_automaton.neural.compact_identity import IdentityDecision
+        from servo.neural.compact_identity import IdentityDecision
         empty = (np.array([0], np.int32), np.empty(0, np.uint16), np.empty(0, np.float32))
         return IdentityDecision(nodes=empty, local=empty, context=empty,
             roles=np.zeros((2, 3), np.int32), edges=np.empty((0, 3), np.int32),
@@ -196,7 +196,7 @@ class VerificationTests(unittest.TestCase):
         return SimpleNamespace(output=self.tmp_path, seed=742611060000, smoke=True), partitions, kinds, games
 
     def test_streamed_input_arrays_are_bitwise_identical_to_original_whole_dataset_pack(self):
-        from patchwork_automaton.neural.compact_identity import pack
+        from servo.neural.compact_identity import pack
         args, partitions, kinds, games = self.make_stream_dataset()
         expected = {name: pack(records) for name, records in partitions.items()}
         # The corrected path must not call the list-materializing frame reader.
@@ -218,7 +218,7 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(metadata['packed_bytes'], sum(v.nbytes for data in expected.values() for v in data.values()))
 
     def test_streaming_admission_keeps_combined_encoded_byte_cap(self):
-        from patchwork_automaton.neural.compact_identity import pack
+        from servo.neural.compact_identity import pack
         args, partitions, _, _ = self.make_stream_dataset()
         exact_bytes = sum(v.nbytes for records in partitions.values() for v in pack(records).values())
         with pre_tensorflow_host(), self.assertRaises((ValueError, MemoryError)):

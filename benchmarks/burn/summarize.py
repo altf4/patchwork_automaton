@@ -69,7 +69,7 @@ def main():
     root = Path(__file__).resolve().parents[2]
     source_paths = list(Path(__file__).parent.glob('*.py')) + list(Path(__file__).parent.glob('src/*.rs'))
     source_paths += [Path(__file__).parent / name for name in ('Cargo.toml', 'Cargo.lock')]
-    source_paths += [root / 'src/patchwork_automaton/neural' / name
+    source_paths += [root / 'src/servo/neural' / name
                      for name in ('model.py', 'ppo.py', 'features.py', 'batching.py')]
     output = dict(
         schema=1, date=datetime.now(timezone.utc).date().isoformat(), baseline=args.baseline,

@@ -12,10 +12,10 @@ import json
 from pathlib import Path
 import time
 from argparse import Namespace
-from patchwork_automaton.baselines.modern_burn import modern_burn_deck
-from patchwork_automaton.neural.policy import untrained_policy
-from patchwork_automaton.neural.training import RolloutPolicy, TerminalActorCritic, terminal_reward
-from patchwork_automaton.rl import XMageSelfPlay, EpisodeEnd
+from servo.baselines.modern_burn import modern_burn_deck
+from servo.neural.policy import untrained_policy
+from servo.neural.training import RolloutPolicy, TerminalActorCritic, terminal_reward
+from servo.rl import XMageSelfPlay, EpisodeEnd
 from examples.burn_baseline import run as evaluate
 
 

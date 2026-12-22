@@ -8,9 +8,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-from patchwork_automaton.neural.inference_processes import bridge_requests
-from patchwork_automaton.rl.inference_transport import recv_message, send_message
-from patchwork_automaton.rl.rustmage_processes import _RemoteInference, InferenceProtocolError
+from servo.neural.inference_processes import bridge_requests
+from servo.rl.inference_transport import recv_message, send_message
+from servo.rl.rustmage_processes import _RemoteInference, InferenceProtocolError
 
 
 class EchoBatcher:

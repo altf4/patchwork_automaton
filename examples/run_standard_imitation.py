@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from patchwork_automaton.baselines.standard_decks import STANDARD_DECKS
+from servo.baselines.standard_decks import STANDARD_DECKS
 
 
 def atomic_json(path, value):
@@ -19,12 +19,12 @@ def atomic_json(path, value):
 
 def source_hashes():
     paths = sorted(p for root in ('src', 'examples') for p in Path(root).rglob('*.py'))
-    paths += sorted(Path('src/patchwork_automaton/data').glob('*.json'))
+    paths += sorted(Path('src/servo/data').glob('*.json'))
     paths += [Path('pyproject.toml'), Path('.local/rustmage/python/rustmage.py'),
               Path('.local/rustmage/data/observation-schema.txt'),
               Path('.local/rustmage/target/release/librustmage.so')]
-    if os.environ.get('PATCHWORK_STANDARD_PLAYBACK', 'direct') == 'direct':
-        from patchwork_automaton.neural.direct_standard import library_path
+    if os.environ.get('SERVO_STANDARD_PLAYBACK', 'direct') == 'direct':
+        from servo.neural.direct_standard import library_path
         paths.append(library_path())
     return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 
@@ -51,7 +51,7 @@ def run(args):
                 'Historical cross-pair win rates use the prior 3000-game audit; mirror reference is 50%.')
     atomic_json(report_path, report)
     env = dict(os.environ, PYTHONPATH='src:.',
-        PATCHWORK_OBSERVATION_PIPELINE='python', OPENBLAS_NUM_THREADS='1',
+        SERVO_OBSERVATION_PIPELINE='python', OPENBLAS_NUM_THREADS='1',
         TF_NUM_INTRAOP_THREADS=str(args.training_threads), TF_NUM_INTEROP_THREADS='2',
         TF_ENABLE_ONEDNN_OPTS='0', TF_CPP_MIN_LOG_LEVEL='3', KERAS_BACKEND='tensorflow')
     datasets = []
@@ -87,7 +87,7 @@ def run(args):
             existing = json.loads(saved_dataset.read_text()) if saved_dataset.exists() else None
             if existing is not None and existing['status'] == 'complete':
                 from examples.collect_standard_demonstrations import schedule
-                from patchwork_automaton.neural.standard_features import StandardEncoder
+                from servo.neural.standard_features import StandardEncoder
                 expected = list(schedule(args.games_per_stage // 6,
                     args.seed + (stage - 1) * args.games_per_stage,
                     index_base=(stage - 1) * args.games_per_stage))

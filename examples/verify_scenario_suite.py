@@ -7,9 +7,9 @@ import json
 from pathlib import Path
 import numpy as np
 import tensorflow as tf
-from patchwork_automaton.neural.policy import NeuralPolicy
-from patchwork_automaton.neural.scenarios import sample
-from patchwork_automaton.neural.batching import example_batch,input_signature
+from servo.neural.policy import NeuralPolicy
+from servo.neural.scenarios import sample
+from servo.neural.batching import example_batch,input_signature
 
 
 def verify(directory):
@@ -17,12 +17,12 @@ def verify(directory):
     expected={(r['kind'],r['seed']) for r in suite['jobs']}
     actual={(r['kind'],r['seed']) for r in suite['runs']}
     if actual!=expected:raise ValueError('Suite is not complete')
-    current={name:hashlib.sha256(Path(importlib.import_module('patchwork_automaton.neural.'+name).__file__).read_bytes()).hexdigest()
+    current={name:hashlib.sha256(Path(importlib.import_module('servo.neural.'+name).__file__).read_bytes()).hexdigest()
              for name in ('features','model','ppo','scenarios','augmentation','policy','native_layout')}
     current['runner']=hashlib.sha256(Path(importlib.import_module('examples.train_scenarios').__file__).read_bytes()).hexdigest()
     for name in ('baselines.burn_mulligan','backends.xmage_prompts','backends.xmage_choices','backends.burn_actions'):
-        current[name]=hashlib.sha256(Path(importlib.import_module('patchwork_automaton.'+name).__file__).read_bytes()).hexdigest()
-    current['native_layout_data']=hashlib.sha256(Path('src/patchwork_automaton/data/burn-opening-layout.json').read_bytes()).hexdigest()
+        current[name]=hashlib.sha256(Path(importlib.import_module('servo.'+name).__file__).read_bytes()).hexdigest()
+    current['native_layout_data']=hashlib.sha256(Path('src/servo/data/burn-opening-layout.json').read_bytes()).hexdigest()
     results=[]
     for case in suite['runs']:
         report=case['report'];config=report['config'];run=report['runs'][0];seed=run['seed']

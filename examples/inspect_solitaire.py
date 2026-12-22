@@ -4,7 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 
-from patchwork_automaton import MTGOClient, Observation
+from servo import MTGOClient, Observation
 from examples.idle_session import credentials
 
 

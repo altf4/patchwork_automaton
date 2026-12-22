@@ -14,19 +14,19 @@ from pathlib import Path
 import time
 import numpy as np
 import tensorflow as tf
-from patchwork_automaton.neural.scenarios import TASKS,sample,sample_rewards
-from patchwork_automaton.neural.policy import untrained_policy,NeuralPolicy
-from patchwork_automaton.neural.features import Encoder,collate
-from patchwork_automaton.neural.experiment import StreamingTrainer,atomic_json
-from patchwork_automaton.neural.batching import example_batch,input_signature
-from patchwork_automaton.neural.ppo import PPOTrainer
-from patchwork_automaton.neural.augmentation import mask_identities
+from servo.neural.scenarios import TASKS,sample,sample_rewards
+from servo.neural.policy import untrained_policy,NeuralPolicy
+from servo.neural.features import Encoder,collate
+from servo.neural.experiment import StreamingTrainer,atomic_json
+from servo.neural.batching import example_batch,input_signature
+from servo.neural.ppo import PPOTrainer
+from servo.neural.augmentation import mask_identities
 
 
 def batch_for(scenarios,encoder,memory,*,runtime_history=False):
     items=[encoder.encode(s.observation).arrays for s in scenarios]
     if runtime_history:
-        from patchwork_automaton.neural.history import History
+        from servo.neural.history import History
         for s,item in zip(scenarios,items):
             history=History(encoder.registry);history.observe(s.observation);item.update(history.take(s.observation))
     arrays=collate(items)
@@ -62,12 +62,12 @@ def run(args):
     draw=partial(sample,distribution=args.distribution)
     args.directory.mkdir(parents=True,exist_ok=True)
     if (args.directory/'report.json').exists():raise FileExistsError('Use a new diagnostic directory')
-    sources={name:hashlib.sha256(Path(importlib.import_module('patchwork_automaton.neural.'+name).__file__).read_bytes()).hexdigest()
+    sources={name:hashlib.sha256(Path(importlib.import_module('servo.neural.'+name).__file__).read_bytes()).hexdigest()
              for name in ('features','model','ppo','scenarios','augmentation','policy','native_layout')}
     sources['runner']=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     for name in ('baselines.burn_mulligan','backends.xmage_prompts','backends.xmage_choices','backends.burn_actions'):
-        sources[name]=hashlib.sha256(Path(importlib.import_module('patchwork_automaton.'+name).__file__).read_bytes()).hexdigest()
-    sources['native_layout_data']=hashlib.sha256(Path('src/patchwork_automaton/data/burn-opening-layout.json').read_bytes()).hexdigest()
+        sources[name]=hashlib.sha256(Path(importlib.import_module('servo.'+name).__file__).read_bytes()).hexdigest()
+    sources['native_layout_data']=hashlib.sha256(Path('src/servo/data/burn-opening-layout.json').read_bytes()).hexdigest()
     report=dict(source_sha256=sources,synthetic=True,objective='supervised capacity control' if args.supervised_control else 'one-decision terminal task success; not full-game wins',config=vars(args)|{'directory':str(args.directory),'load':str(args.load) if args.load else None},runs=[])
     for seed in args.seeds:
         start=time.monotonic();rng=np.random.default_rng(seed)

@@ -1,12 +1,12 @@
 """Progress throttling and update budgets do not depend on model state."""
 import unittest
 from unittest.mock import patch
-from patchwork_automaton.neural.update_progress import UpdateProgress
+from servo.neural.update_progress import UpdateProgress
 
 class UpdateProgressTests(unittest.TestCase):
     def test_stage_changes_force_events_and_same_stage_is_throttled(self):
         events=[]
-        with patch('patchwork_automaton.neural.update_progress.time.monotonic') as clock:
+        with patch('servo.neural.update_progress.time.monotonic') as clock:
             clock.return_value=100
             progress=UpdateProgress(events.append,interval_seconds=10)
             progress.emit('packing',samples=0)
@@ -19,7 +19,7 @@ class UpdateProgressTests(unittest.TestCase):
 
     def test_expired_budget_reports_timeout_and_raises(self):
         events=[]
-        with patch('patchwork_automaton.neural.update_progress.time.monotonic') as clock:
+        with patch('servo.neural.update_progress.time.monotonic') as clock:
             clock.return_value=0;progress=UpdateProgress(events.append,timeout_seconds=5)
             clock.return_value=5
             with self.assertRaisesRegex(TimeoutError,'wall-clock budget during actor_epoch'):
@@ -27,7 +27,7 @@ class UpdateProgressTests(unittest.TestCase):
         self.assertEqual(events[-1]['phase'],'timeout')
 
     def test_budget_is_enforced_without_callback(self):
-        with patch('patchwork_automaton.neural.update_progress.time.monotonic',side_effect=[0,3]):
+        with patch('servo.neural.update_progress.time.monotonic',side_effect=[0,3]):
             progress=UpdateProgress(timeout_seconds=2)
             with self.assertRaises(TimeoutError):progress.emit('packing')
 

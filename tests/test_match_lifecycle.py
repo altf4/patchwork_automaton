@@ -5,9 +5,9 @@ import struct
 import unittest
 import uuid
 
-from patchwork_automaton import DeckItem, Disconnected, MTGOClient
-from patchwork_automaton.game import challenge_payload
-from patchwork_automaton.protocol import Cursor, ProtocolError, array
+from servo import DeckItem, Disconnected, MTGOClient
+from servo.game import challenge_payload
+from servo.protocol import Cursor, ProtocolError, array
 from test_client import Backend, state_packet
 
 

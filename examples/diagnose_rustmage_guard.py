@@ -114,7 +114,7 @@ def guard_summary(events):
 
 
 def run(args):
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope, assert_model_device
+    from servo.neural.devices import configure_runtime, device_scope, assert_model_device
     configure_runtime(args.device, hide_gpu=args.device == 'cpu' and args.validation_device == 'cpu')
     if args.round != 1:
         raise ValueError('Only --round 1 is supported')
@@ -138,10 +138,10 @@ def run(args):
     import keras
     import numpy as np
     from examples.train_rustmage import array_digest, neural_call, place_trainer
-    from patchwork_automaton.neural.batching import example_batch
-    from patchwork_automaton.neural.experiment import atomic_json, load_checkpoint, save_checkpoint
-    from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
-    from patchwork_automaton.neural.validation import GameValidator, training_normalization
+    from servo.neural.batching import example_batch
+    from servo.neural.experiment import atomic_json, load_checkpoint, save_checkpoint
+    from servo.neural.rustmage_policy import RustMagePolicy
+    from servo.neural.validation import GameValidator, training_normalization
     started = time.monotonic()
     source_files = [source_report_path,*sorted(checkpoint.iterdir()),*sorted(reference.iterdir())]
     source_hashes = {str(p):sha256_file(p) for p in source_files if p.is_file()}
@@ -170,7 +170,7 @@ def run(args):
         source=str(source),source_round=1,source_sha256=source_hashes,input_sha256=input_hashes,
         source_config=state['config'],effective_config=effective_config,
         current_source_sha256={str(p):sha256_file(p) for p in [Path(__file__),Path('examples/train_rustmage.py'),
-            *Path('src/patchwork_automaton/neural').glob('*.py')]},
+            *Path('src/servo/neural').glob('*.py')]},
         device=args.device,validation_device=args.validation_device,variable_placements=placements,
         graph_traces=traces,host=platform.platform(),
         runtime={key:os.environ.get(key) for key in ['CUDA_VISIBLE_DEVICES','TF_NUM_INTRAOP_THREADS',

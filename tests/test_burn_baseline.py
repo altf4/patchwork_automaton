@@ -2,8 +2,8 @@
 from dataclasses import replace
 import unittest
 
-from patchwork_automaton.baselines.modern_burn import BurnBaseline, modern_burn_deck
-from patchwork_automaton.core import (Handle, DecisionToken, Decision, Option, Observation,
+from servo.baselines.modern_burn import BurnBaseline, modern_burn_deck
+from servo.core import (Handle, DecisionToken, Decision, Option, Observation,
                                     ObjectView, PlayerView)
 
 ME = Handle('xmage', 'player', 'me')

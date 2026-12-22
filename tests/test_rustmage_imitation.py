@@ -13,17 +13,17 @@ from test_neural import AVAILABLE
 if AVAILABLE:
     import keras
     import numpy as np
-    from patchwork_automaton.backends.rustmage import action_options
-    from patchwork_automaton.core import Decision, Response
-    from patchwork_automaton.neural.batching import example_batch
-    from patchwork_automaton.neural.demonstrations import Demonstration, DemonstrationWriter, expert_index, read_demonstration
-    from patchwork_automaton.neural.experiment import load_checkpoint, save_checkpoint
-    from patchwork_automaton.neural.imitation import ImitationTrainer
-    from patchwork_automaton.neural.model import SeparateActorCritic
-    from patchwork_automaton.neural.rustmage_features import RustMageEncoder, expand_options
-    from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
-    from patchwork_automaton.neural.validation import split_games
-    from patchwork_automaton.rl.rustmage_experiment import play_game
+    from servo.backends.rustmage import action_options
+    from servo.core import Decision, Response
+    from servo.neural.batching import example_batch
+    from servo.neural.demonstrations import Demonstration, DemonstrationWriter, expert_index, read_demonstration
+    from servo.neural.experiment import load_checkpoint, save_checkpoint
+    from servo.neural.imitation import ImitationTrainer
+    from servo.neural.model import SeparateActorCritic
+    from servo.neural.rustmage_features import RustMageEncoder, expand_options
+    from servo.neural.rustmage_policy import RustMagePolicy
+    from servo.neural.validation import split_games
+    from servo.rl.rustmage_experiment import play_game
 
 NATIVE = (Path(os.environ.get('RUSTMAGE_ROOT', '.local/rustmage')) / 'target/release/librustmage.so').is_file()
 

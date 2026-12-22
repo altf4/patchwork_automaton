@@ -33,8 +33,8 @@ def choose_cpu(available):
 
 
 async def game(index, seed, checkout):
-    from patchwork_automaton.baselines.foundations import FoundationsAggro, foundations_deck
-    from patchwork_automaton.rl import EpisodeEnd, RustMageSelfPlay
+    from servo.baselines.foundations import FoundationsAggro, foundations_deck
+    from servo.rl import EpisodeEnd, RustMageSelfPlay
     colors = ('red', 'white') if index % 2 == 0 else ('white', 'red')
     start = f'P{(index // 2) % 2}'
     policy = FoundationsAggro()
@@ -75,15 +75,15 @@ async def game(index, seed, checkout):
 
 
 async def run(args):
-    from patchwork_automaton.backends.rustmage import OBSERVATION_SCHEMA, RUSTMAGE_REVISION
+    from servo.backends.rustmage import OBSERVATION_SCHEMA, RUSTMAGE_REVISION
     root = Path(__file__).resolve().parents[1]
     library = args.rustmage / 'target/release/librustmage.so'
     sources = [Path(__file__).resolve(),
-        root/'src/patchwork_automaton/backends/rustmage.py',
-        root/'src/patchwork_automaton/baselines/foundations.py',
-        root/'src/patchwork_automaton/data/foundations-aggro.json',
-        root/'src/patchwork_automaton/rl/rustmage.py',
-        root/'src/patchwork_automaton/rl/runner.py']
+        root/'src/servo/backends/rustmage.py',
+        root/'src/servo/baselines/foundations.py',
+        root/'src/servo/data/foundations-aggro.json',
+        root/'src/servo/rl/rustmage.py',
+        root/'src/servo/rl/runner.py']
     relevant = {str(p.relative_to(root)): digest(p) for p in sources}
     report = dict(schema=1, status='running', methodology=__doc__,
         config=dict(games=args.games, repeats=args.repeats, warmup=args.warmup,
@@ -149,7 +149,7 @@ def main():
     if args.cpu not in available: raise ValueError('Requested CPU is unavailable')
     os.sched_setaffinity(0, {args.cpu})
     os.environ.update(OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1',
-        PATCHWORK_OBSERVATION_PIPELINE='python', CUDA_VISIBLE_DEVICES='-1')
+        SERVO_OBSERVATION_PIPELINE='python', CUDA_VISIBLE_DEVICES='-1')
     asyncio.run(run(args))
 
 

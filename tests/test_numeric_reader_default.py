@@ -5,8 +5,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-from patchwork_automaton.neural.packed_rollouts import NUMERIC_READ_WORKERS_ENV, NumericRollout
-from patchwork_automaton.neural.rollout_records import Sample
+from servo.neural.packed_rollouts import NUMERIC_READ_WORKERS_ENV, NumericRollout
+from servo.neural.rollout_records import Sample
 
 
 class NumericReaderDefaultTests(unittest.TestCase):

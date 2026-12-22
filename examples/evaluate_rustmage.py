@@ -7,10 +7,10 @@ from pathlib import Path
 
 # The training entry point sets the CPU environment before importing TensorFlow.
 from . import train_rustmage  # noqa: F401
-from patchwork_automaton.neural.batching import InferenceBatcher
-from patchwork_automaton.neural.experiment import atomic_json
-from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
-from patchwork_automaton.rl.rustmage_experiment import run_games, goldfish_summary
+from servo.neural.batching import InferenceBatcher
+from servo.neural.experiment import atomic_json
+from servo.neural.rustmage_policy import RustMagePolicy
+from servo.rl.rustmage_experiment import run_games, goldfish_summary
 
 
 async def run(args):
@@ -29,7 +29,7 @@ async def run(args):
         print(json.dumps(dict(index=row['index'],status=row['status'],turns=row['own_turns_to_win'])),flush=True)
     try:
         if policy and replicas > 1:
-            from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
+            from servo.rl.rustmage_processes import ProcessGameCollector
             collector=ProcessGameCollector(policy.model,workers=args.workers,inference_processes=replicas,wait_ms=0)
             await collector.start()
         elif policy:

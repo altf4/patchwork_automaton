@@ -4,11 +4,11 @@ from collections import Counter, defaultdict
 import random
 import unittest
 
-from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS, STANDARD_DECKS
-from patchwork_automaton.rl.hartford_ab import (
+from servo.baselines.standard_decks import HARTFORD_DECKS, STANDARD_DECKS
+from servo.rl.hartford_ab import (
     EXTERNAL_BASE, HISTORICAL_VERSIONS, PARENT_ROUND, SUPPORTED_SCRIPT_DECKS,
     external_versions, training_schedule)
-from patchwork_automaton.rl.hartford_schedule import MAX_GAME_SEED, training_schedule as original_schedule
+from servo.rl.hartford_schedule import MAX_GAME_SEED, training_schedule as original_schedule
 
 
 DECKS = tuple(HARTFORD_DECKS)

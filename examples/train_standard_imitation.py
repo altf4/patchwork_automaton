@@ -11,19 +11,19 @@ from pathlib import Path
 import random
 import time
 
-os.environ['PATCHWORK_OBSERVATION_PIPELINE'] = 'python'
+os.environ['SERVO_OBSERVATION_PIPELINE'] = 'python'
 os.environ.setdefault('KERAS_BACKEND', 'tensorflow')
 os.environ.setdefault('TF_ENABLE_ONEDNN_OPTS', '0')
 os.environ.setdefault('TF_NUM_INTRAOP_THREADS', '2')
 os.environ.setdefault('TF_NUM_INTEROP_THREADS', '2')
 os.environ.setdefault('TF_CPP_MIN_LOG_LEVEL', '3')
 
-from patchwork_automaton.baselines.standard_decks import STANDARD_DECKS
+from servo.baselines.standard_decks import STANDARD_DECKS
 
 
 def audit_datasets(paths):
     """Check actual whole games and both seats before selecting a deck's records."""
-    from patchwork_automaton.neural.standard_features import StandardEncoder
+    from servo.neural.standard_features import StandardEncoder
     rows, seen, seeds, trajectories, fingerprints = [], set(), set(), set(), []
     expected = StandardEncoder().manifest()
     for directory in paths:
@@ -93,8 +93,8 @@ def evaluation_summary(rows):
 
 
 async def evaluate(model, args, stage, report, report_path):
-    from patchwork_automaton.neural.experiment import atomic_json
-    from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
+    from servo.neural.experiment import atomic_json
+    from servo.rl.rustmage_processes import ProcessGameCollector
 
     # The critic is unused in imitation. Actor-only inference has exactly the
     # same logits and actor memory as the saved actor/critic container.
@@ -106,7 +106,7 @@ async def evaluate(model, args, stage, report, report_path):
         inference_processes=args.inference_processes, inference_device='cpu')
     await collector.start()
     report.setdefault('evaluations', [])
-    from patchwork_automaton.neural.inference_processes import weights_digest
+    from servo.neural.inference_processes import weights_digest
     frozen_actor = weights_digest(actor.get_weights())
     if any(cell.get('policy_weights_sha256') != frozen_actor for cell in report['evaluations']):
         raise ValueError('Evaluation resume would combine different policies')
@@ -162,14 +162,14 @@ async def train(args):
     import keras
     import numpy as np
     import tensorflow as tf
-    from patchwork_automaton.neural.batching import example_batch
-    from patchwork_automaton.neural.experiment import atomic_json, load_checkpoint, make_trainer, save_checkpoint
-    from patchwork_automaton.neural.inference_processes import weights_digest
-    from patchwork_automaton.neural.model import SeparateActorCritic
-    from patchwork_automaton.neural.standard_features import StandardEncoder
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope, assert_model_device
-    from patchwork_automaton.neural.recurrent import configure_gru_backend, gru_backend_summary
+    from servo.neural.batching import example_batch
+    from servo.neural.experiment import atomic_json, load_checkpoint, make_trainer, save_checkpoint
+    from servo.neural.inference_processes import weights_digest
+    from servo.neural.model import SeparateActorCritic
+    from servo.neural.standard_features import StandardEncoder
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.neural.devices import configure_runtime, device_scope, assert_model_device
+    from servo.neural.recurrent import configure_gru_backend, gru_backend_summary
 
     if args.eval_games < 4 or args.eval_games % 4:
         raise ValueError('Evaluation games must balance all four seat/start strata')

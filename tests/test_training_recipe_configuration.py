@@ -10,7 +10,7 @@ from test_neural import AVAILABLE
 class TrainingRecipeConfigurationTests(unittest.TestCase):
     def test_defaults_and_factory_forward_explicit_recipes(self):
         from examples.train_rustmage import parser
-        from patchwork_automaton.neural.experiment import make_trainer
+        from servo.neural.experiment import make_trainer
         default=parser().parse_args(['--output','unused'])
         self.assertEqual(default.entropy_weight,.01)
         self.assertEqual(default.critic_update_scope,'all')
@@ -18,7 +18,7 @@ class TrainingRecipeConfigurationTests(unittest.TestCase):
         args=parser().parse_args(['--output','unused','--entropy-weight','0',
             '--critic-update-scope','head','--critic-unroll','8'])
         config=dict(vars(args),algorithm='ppo')
-        with patch('patchwork_automaton.neural.streaming_ppo.StreamingPPOTrainer') as constructor:
+        with patch('servo.neural.streaming_ppo.StreamingPPOTrainer') as constructor:
             make_trainer(object(),config)
             self.assertEqual(constructor.call_args.kwargs['entropy_weight'],0.)
             self.assertEqual(constructor.call_args.kwargs['critic_update_scope'],'head')

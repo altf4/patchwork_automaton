@@ -4,8 +4,8 @@ import threading
 import unittest
 from unittest.mock import patch
 import numpy as np
-from patchwork_automaton.neural.packed_rollouts import NumericRollout
-from patchwork_automaton.neural.rollout_records import Sample
+from servo.neural.packed_rollouts import NumericRollout
+from servo.neural.rollout_records import Sample
 
 @unittest.skipUnless(hasattr(os,'pread'),'Requires positional file I/O')
 class NumericRecordReadTests(unittest.TestCase):

@@ -13,11 +13,11 @@ import time
 from . import train_rustmage  # CPU runtime settings before TensorFlow imports
 import numpy as np
 
-from patchwork_automaton.neural.batching import InferenceBatcher, example_batch
-from patchwork_automaton.neural.experiment import atomic_json, read_trajectory
-from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
-from patchwork_automaton.neural.streaming_ppo import StreamingPPOTrainer
-from patchwork_automaton.rl.rustmage_experiment import run_games
+from servo.neural.batching import InferenceBatcher, example_batch
+from servo.neural.experiment import atomic_json, read_trajectory
+from servo.neural.rustmage_policy import RustMagePolicy
+from servo.neural.streaming_ppo import StreamingPPOTrainer
+from servo.rl.rustmage_experiment import run_games
 
 
 def trajectory_digest(path):
@@ -41,7 +41,7 @@ async def run(args):
         games=args.games, workers=args.workers, seed=args.seed,
         timing_scope='Warm collection and PPO; excludes startup, graph compilation and checkpoints',
         source_sha256={str(path): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in sorted(Path('src/patchwork_automaton').rglob('*.py'))})
+            for path in sorted(Path('src/servo').rglob('*.py'))})
     batcher = await InferenceBatcher(policy.model, max_batch=args.workers, wait_ms=2).start()
     try:
         await run_games(games=4, workers=args.workers, seed_base=args.seed+100000,

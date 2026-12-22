@@ -14,9 +14,9 @@ os.environ.setdefault('TF_NUM_INTRAOP_THREADS', '2')
 os.environ.setdefault('TF_NUM_INTEROP_THREADS', '1')
 os.environ.setdefault('OMP_NUM_THREADS', '2')
 
-from patchwork_automaton.core import CardSpec, DeckSpec
-from patchwork_automaton.rl import XMageSelfPlay, EpisodeEnd
-from patchwork_automaton.neural.policy import NeuralPolicy, untrained_policy
+from servo.core import CardSpec, DeckSpec
+from servo.rl import XMageSelfPlay, EpisodeEnd
+from servo.neural.policy import NeuralPolicy, untrained_policy
 
 
 async def run(args):

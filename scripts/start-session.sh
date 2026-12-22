@@ -4,12 +4,12 @@ repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 credentials_path="${1:-${repo_dir}/../.creds}"
 mkdir -p "${repo_dir}/.local"
 chmod 700 "${repo_dir}/.local"
-if systemctl --user is-active --quiet patchwork-mtgo-session.service; then
+if systemctl --user is-active --quiet servo-mtgo-session.service; then
   echo "Session service is already running."
   exit 0
 fi
 rm -f "${repo_dir}/.local/stop"
-systemd-run --user --unit=patchwork-mtgo-session --collect --service-type=exec \
+systemd-run --user --unit=servo-mtgo-session --collect --service-type=exec \
   --property="WorkingDirectory=${repo_dir}" \
   --property="Environment=PYTHONPATH=${repo_dir}/src:${repo_dir}" \
   --property=Restart=on-failure --property=RestartPreventExitStatus=2 \

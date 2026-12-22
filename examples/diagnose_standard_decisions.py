@@ -23,8 +23,8 @@ os.environ.setdefault('TF_CPP_MIN_LOG_LEVEL', '3')
 
 import numpy as np
 
-from patchwork_automaton.baselines.standard_decks import STANDARD_DECKS
-from patchwork_automaton.neural.demonstrations import read_demonstration
+from servo.baselines.standard_decks import STANDARD_DECKS
+from servo.neural.demonstrations import read_demonstration
 
 
 FOCUS_DECISIONS = ('targets', 'blockers', 'library_search', 'library_choice',
@@ -190,9 +190,9 @@ def write_new_json(path, payload):
 
 def run(args):
     import keras
-    from patchwork_automaton.neural import model as registered_models  # noqa: F401
-    from patchwork_automaton.neural.imitation import ImitationTrainer
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope
+    from servo.neural import model as registered_models  # noqa: F401
+    from servo.neural.imitation import ImitationTrainer
+    from servo.neural.devices import configure_runtime, device_scope
 
     policy_path, sidecar = checkpoint_files(args.checkpoint)
     encoder_manifest = json.loads(sidecar.read_text())

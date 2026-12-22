@@ -6,11 +6,11 @@ from pathlib import Path
 import pytest
 
 from examples.train_native_ppo import cleanup_own_trajectories, read_collection
-from patchwork_automaton.hartford.native_ppo_experiment import (
+from servo.hartford.native_ppo_experiment import (
     CHECKPOINT_FILES, digest_object, hashes, learning_rows, pin_json, planned,
     restore_report, verify_historical,
 )
-from patchwork_automaton.rl.hartford_evaluation import atomic_json, sha256
+from servo.rl.hartford_evaluation import atomic_json, sha256
 
 
 def config(smoke=False):

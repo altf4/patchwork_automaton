@@ -7,8 +7,8 @@ from pathlib import Path
 import signal
 import time
 
-from patchwork_automaton import AuthenticationError, MTGOClient, ProtocolError
-from patchwork_automaton import __version__
+from servo import AuthenticationError, MTGOClient, ProtocolError
+from servo import __version__
 
 
 def credentials(path):

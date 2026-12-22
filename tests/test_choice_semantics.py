@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from patchwork_automaton.hartford.choice_semantics import (
+from servo.hartford.choice_semantics import (
     manifest, runtime_counter_quantities, runtime_counter_semantics,
     runtime_mode_semantics, semantic_keys,
 )

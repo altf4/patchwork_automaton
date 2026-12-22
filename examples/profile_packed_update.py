@@ -77,7 +77,7 @@ class StorageProbe(Probe):
 
 def instrument_storage(trainer, probe):
     transformed = instrument(trainer, probe)
-    from patchwork_automaton.neural.packed_rollouts import NumericRollout, PolicyBatchCache
+    from servo.neural.packed_rollouts import NumericRollout, PolicyBatchCache
     for cls, prefix, methods in (
         (NumericRollout, 'numeric', ('gather', 'finish')),
         (PolicyBatchCache, 'policy_cache', ('get', 'put', 'finish')),

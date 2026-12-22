@@ -1,6 +1,6 @@
 import copy
 import unittest
-from patchwork_automaton.replay.tapps import convert
+from servo.replay.tapps import convert
 
 
 def obj(id, name, zone='Hand', owner='P0', **kw):
@@ -67,7 +67,7 @@ class ReplayTests(unittest.TestCase):
 
 class XMageTraceTests(unittest.TestCase):
     def test_alternating_private_observations_do_not_leak_opponent_hand(self):
-        from patchwork_automaton.replay.xmage_trace import normalize
+        from servo.replay.xmage_trace import normalize
         players=[dict(id='a',life=20,hand_count=1,library_count=59),
                  dict(id='b',life=20,hand_count=1,library_count=59)]
         def row(step, actor, identity, name):
@@ -91,7 +91,7 @@ class XMageTraceTests(unittest.TestCase):
         self.assertTrue(any('stale' in x for x in stream['limitations']))
 
     def test_trace_with_missing_terminal_is_not_reported_as_complete(self):
-        from patchwork_automaton.replay.xmage_trace import normalize
+        from servo.replay.xmage_trace import normalize
         players=[dict(id='a',life=20,hand_count=0,library_count=60),
                  dict(id='b',life=20,hand_count=0,library_count=60)]
         rows=[dict(actor=seat, kind='GAME_ASK', choices=[], response={},
@@ -105,7 +105,7 @@ class XMageTraceTests(unittest.TestCase):
 
 class CardMetadataTests(unittest.TestCase):
     def test_enriches_type_and_double_faced_art_without_touching_unknowns(self):
-        from patchwork_automaton.replay.card_metadata import enrich
+        from servo.replay.card_metadata import enrich
         def card(name): return dict(name=name, primary_type=None, type_line=None, image_url=None)
         stream=dict(cards={'land':card('Arid Mesa'), 'back':card('Back Face'), 'unknown':card('Unknown')})
         def fetch(batch):
@@ -123,7 +123,7 @@ class CardMetadataTests(unittest.TestCase):
 
 class StackTraceTests(unittest.TestCase):
     def test_unowned_stack_card_requires_matching_prior_selection(self):
-        from patchwork_automaton.replay.xmage_trace import normalize
+        from servo.replay.xmage_trace import normalize
         players=[dict(id='a',life=20,hand_count=1,library_count=59),
                  dict(id='b',life=20,hand_count=1,library_count=59)]
         def row(i, actor, pid, objects, response):

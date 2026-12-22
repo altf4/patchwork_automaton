@@ -16,8 +16,8 @@ from datetime import datetime,timezone
 import numpy as np
 s=json.loads(sys.argv[1]);root=Path(s['output']);sys.path.insert(0,str(root))
 from evaluate import verify,schedule,cluster_intervals,sha
-from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS,STANDARD_DECKS
-from patchwork_automaton.rl.hartford_evaluation import validate_row,summarize,outcome_summary
+from servo.baselines.standard_decks import HARTFORD_DECKS,STANDARD_DECKS
+from servo.rl.hartford_evaluation import validate_row,summarize,outcome_summary
 assert sha(root/'provenance.json')==s['provenance_sha256']
 provenance=verify()
 g=json.loads((Path(s['guard'])/'guard-status.json').read_text())

@@ -13,13 +13,13 @@ import numpy as np
 from examples.audit_standard_action_encoding import (
     _trajectory_path, inspect_decision, sha256, write_new_json)
 from examples.classify_standard_action_ties import classify_group
-from patchwork_automaton.backends.rustmage import RustMageMatch, domain_action
-from patchwork_automaton.baselines.standard import StandardAggro
-from patchwork_automaton.baselines.standard_decks import standard_deck
-from patchwork_automaton.neural.demonstrations import expert_index, read_demonstration
-from patchwork_automaton.neural.rustmage_observation import learning_observation
-from patchwork_automaton.neural.standard_choice_features import StandardChoiceEncoder
-from patchwork_automaton.neural.standard_features import StandardEncoder
+from servo.backends.rustmage import RustMageMatch, domain_action
+from servo.baselines.standard import StandardAggro
+from servo.baselines.standard_decks import standard_deck
+from servo.neural.demonstrations import expert_index, read_demonstration
+from servo.neural.rustmage_observation import learning_observation
+from servo.neural.standard_choice_features import StandardChoiceEncoder
+from servo.neural.standard_features import StandardEncoder
 
 
 def tied_subgroups(arrays, indices):

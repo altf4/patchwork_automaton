@@ -18,9 +18,9 @@ os.environ.setdefault('KERAS_HOME', str(ROOT / '.local/keras'))
 from examples import train_rustmage  # CPU settings before importing TF
 import numpy as np
 import tensorflow as tf
-from patchwork_automaton.neural.experiment import read_trajectory
-from patchwork_automaton.neural.features import collate
-from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
+from servo.neural.experiment import read_trajectory
+from servo.neural.features import collate
+from servo.neural.rustmage_policy import RustMagePolicy
 
 
 def named_weights(model):

@@ -23,16 +23,16 @@ import asyncio
 import keras
 import numpy as np
 
-from patchwork_automaton.neural.batching import InferenceBatcher, example_batch
-from patchwork_automaton.neural.experiment import atomic_json, save_checkpoint, load_checkpoint, make_trainer
-from patchwork_automaton.neural.model import PolicyNetwork, SeparateActorCritic
-from patchwork_automaton.neural.rustmage_features import RustMageEncoder
-from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
-from patchwork_automaton.neural.validation import GameValidator, split_games, training_normalization
-from patchwork_automaton.neural.devices import configure_runtime, device_scope, assert_model_device, assert_output_device
-from patchwork_automaton.neural.update_pipeline import resolve_update_pipeline, apply_update_pipeline
-from patchwork_automaton.neural.rustmage_evaluation import baseline_evaluation_config, match_summary, paired_match_improvement
-from patchwork_automaton.rl.rustmage_experiment import run_games, goldfish_summary, paired_improvement
+from servo.neural.batching import InferenceBatcher, example_batch
+from servo.neural.experiment import atomic_json, save_checkpoint, load_checkpoint, make_trainer
+from servo.neural.model import PolicyNetwork, SeparateActorCritic
+from servo.neural.rustmage_features import RustMageEncoder
+from servo.neural.rustmage_policy import RustMagePolicy
+from servo.neural.validation import GameValidator, split_games, training_normalization
+from servo.neural.devices import configure_runtime, device_scope, assert_model_device, assert_output_device
+from servo.neural.update_pipeline import resolve_update_pipeline, apply_update_pipeline
+from servo.neural.rustmage_evaluation import baseline_evaluation_config, match_summary, paired_match_improvement
+from servo.rl.rustmage_experiment import run_games, goldfish_summary, paired_improvement
 
 
 RUNTIME_ARGUMENTS = frozenset(('learner_gru_backend', 'update_pipeline',
@@ -338,10 +338,10 @@ async def run_experiment(args, *, update_pipeline=None):
     if update_pipeline is None:
         update_pipeline = resolve_update_pipeline(args.learner_device, args.update_pipeline,
             policy_cache_mib=args.policy_cache_mib, actor_epoch_cache_mib=args.actor_epoch_cache_mib)
-    os.environ['PATCHWORK_OBSERVATION_PIPELINE'] = args.observation_pipeline
-    os.environ['PATCHWORK_ROLLOUT_STORAGE'] = args.rollout_storage
+    os.environ['SERVO_OBSERVATION_PIPELINE'] = args.observation_pipeline
+    os.environ['SERVO_ROLLOUT_STORAGE'] = args.rollout_storage
     if args.observation_pipeline == 'rust':
-        from patchwork_automaton.neural.native_pipeline import library
+        from servo.neural.native_pipeline import library
         library()  # Fail before creating an experiment if the library is missing.
     if min(args.rounds,args.games_per_round,args.eval_games,args.eval_horizon,
            args.train_horizon,args.workers,args.train_batch,args.validation_batch) < 1:
@@ -465,7 +465,7 @@ async def run_experiment(args, *, update_pipeline=None):
         encoder = RustMageEncoder()
         model, initialization = initialize_model(args, encoder)
         model(example_batch(model.memory_size,model.feature_spec),training=False)
-        from patchwork_automaton.neural.recurrent import configure_gru_backend
+        from servo.neural.recurrent import configure_gru_backend
         configure_gru_backend(model, gru_backend)
         trainer = make_trainer(model,config)
         trainer.compile()
@@ -492,9 +492,9 @@ async def run_experiment(args, *, update_pipeline=None):
         library=Path('.local/rustmage/target/release/librustmage.so')
         if library.is_file(): report['library_sha256']=hashlib.sha256(library.read_bytes()).hexdigest()
         report['source_sha256']={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in [
-            Path(__file__), *Path('src/patchwork_automaton/neural').glob('*.py'),
-            *Path('src/patchwork_automaton/rl').glob('rustmage*.py'),
-            Path('src/patchwork_automaton/baselines/foundations.py')]}
+            Path(__file__), *Path('src/servo/neural').glob('*.py'),
+            *Path('src/servo/rl').glob('rustmage*.py'),
+            Path('src/servo/baselines/foundations.py')]}
         warmup_pending = bool(args.critic_warmup_games)
         checkpoint_root = output/('prewarm-checkpoints' if warmup_pending else 'checkpoints')
         initial_state = dict(round=0,config=config)
@@ -519,7 +519,7 @@ async def run_experiment(args, *, update_pipeline=None):
     # warm-up or any PPO update; GRU selection above must precede compilation.
     apply_update_pipeline(trainer, update_pipeline)
     trainer_traces = place_trainer(trainer, args.learner_device)
-    from patchwork_automaton.neural.recurrent import gru_backend_summary
+    from servo.neural.recurrent import gru_backend_summary
     invocation=dict(first_round=first_round,requested_last_round=args.rounds,
         observation_pipeline=args.observation_pipeline,
         game_engines=args.workers,inference_processes=config['inference_processes'],
@@ -534,10 +534,10 @@ async def run_experiment(args, *, update_pipeline=None):
             'TF_NUM_INTEROP_THREADS', 'TF_ENABLE_ONEDNN_OPTS', 'CUDA_VISIBLE_DEVICES')},
         started_utc=datetime.now(timezone.utc).isoformat(),
         source_sha256={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in (
-            Path(__file__),Path('src/patchwork_automaton/rl/rustmage_experiment.py'),
-            *sorted(Path('src/patchwork_automaton/neural').glob('*.py')))})
+            Path(__file__),Path('src/servo/rl/rustmage_experiment.py'),
+            *sorted(Path('src/servo/neural').glob('*.py')))})
     if args.observation_pipeline == 'rust':
-        from patchwork_automaton.neural.native_pipeline import library
+        from servo.neural.native_pipeline import library
         native_library = Path(library()._name)
         invocation['observation_library_sha256'] = hashlib.sha256(native_library.read_bytes()).hexdigest()
         invocation['source_sha256'].update({str(p):hashlib.sha256(p.read_bytes()).hexdigest()
@@ -642,7 +642,7 @@ async def run_experiment(args, *, update_pipeline=None):
         return point
     try:
         if args.collector == 'processes' and (config['inference_processes'] > 1 or args.inference_device != args.learner_device):
-            from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
+            from servo.rl.rustmage_processes import ProcessGameCollector
             collector = ProcessGameCollector(model,workers=args.workers,
                 inference_processes=config['inference_processes'],wait_ms=args.inference_wait_ms,
                 inference_device=args.inference_device)
@@ -653,11 +653,11 @@ async def run_experiment(args, *, update_pipeline=None):
             await batcher.start()
             batcher.set_version(first_round-1)
             if args.collector == 'processes':
-                from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
+                from servo.rl.rustmage_processes import ProcessGameCollector
                 collector = ProcessGameCollector(model,batcher,workers=args.workers)
                 await collector.start(version=first_round-1)
         if args.pooled_collector_config:
-            from patchwork_automaton.neural.pooled_collector import PooledGameCollector
+            from servo.neural.pooled_collector import PooledGameCollector
             collector = PooledGameCollector(collector, model,
                 config=json.loads(Path(args.pooled_collector_config).read_text()))
         started = time.monotonic()

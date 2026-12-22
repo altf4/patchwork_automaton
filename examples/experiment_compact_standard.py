@@ -23,8 +23,9 @@ os.environ.setdefault('TF_CPP_MIN_LOG_LEVEL','3')
 os.environ.setdefault('OPENBLAS_NUM_THREADS','1')
 
 import numpy as np
-from patchwork_automaton.baselines.standard_decks import STANDARD_DECKS, standard_deck
-from patchwork_automaton.neural.compact_standard import encode, pack, restore, VERSION, SPEC
+from servo.baselines.standard_decks import STANDARD_DECKS, standard_deck
+from servo.neural.serialization import load_record
+from servo.neural.compact_standard import encode, pack, restore, VERSION, SPEC
 
 DECKS = tuple(STANDARD_DECKS)
 
@@ -54,8 +55,8 @@ def memory():
 
 class Game:
     def __init__(self, row):
-        from patchwork_automaton.neural.direct_standard import library, check
-        from patchwork_automaton.baselines.standard import StandardAggro
+        from servo.neural.direct_standard import library, check
+        from servo.baselines.standard import StandardAggro
         self.lib, self.check, self.row = library(), check, row
         cards = [[c.name for c in standard_deck(d).cards for _ in range(c.quantity)] for d in row['decks']]
         self.handle = check(self.lib,self.lib.ds_new(json.dumps(dict(decks=cards,seed=row['seed'],
@@ -64,7 +65,7 @@ class Game:
         self.started = time.monotonic(); self.decisions = 0; self.pending = None
 
     def observe(self):
-        from patchwork_automaton.neural.direct_standard import Metadata
+        from servo.neural.direct_standard import Metadata
         view = self.check(self.lib,self.lib.ds_observe(self.handle,0))
         meta = Metadata(); self.check(self.lib,self.lib.ds_metadata(view,C.byref(meta)))
         if meta.outcome != -1 or meta.turn > 50 or self.decisions >= 6000 or time.monotonic()-self.started > 120:
@@ -76,10 +77,10 @@ class Game:
         return view,meta
 
     def script(self, view, actor):
-        from patchwork_automaton.neural.direct_standard import string
-        from patchwork_automaton.neural.rustmage_observation import learning_observation
-        from patchwork_automaton.backends.rustmage import domain_action, _plain
-        from patchwork_automaton.core import Handle
+        from servo.neural.direct_standard import string
+        from servo.neural.rustmage_observation import learning_observation
+        from servo.backends.rustmage import domain_action, _plain
+        from servo.core import Handle
         raw = json.loads(string(self.lib,self.lib.ds_debug_json(view)))
         fake = SimpleNamespace(session='compact-experiment',handle=Handle('rustmage','game',str(self.row['index'])),_raw=lambda _:raw)
         obs = learning_observation(fake,f'P{actor}')
@@ -92,7 +93,7 @@ class Game:
         return size.value
 
     def record(self, view, *, action=0, actor=0):
-        from patchwork_automaton.neural.direct_standard import arrays
+        from servo.neural.direct_standard import arrays
         return encode(arrays(self.lib,self.lib.ds_encode(view)),action=action,deck=DECKS.index(self.row['decks'][actor]))
 
     def apply(self, view, *, index=None, action=None):
@@ -122,7 +123,7 @@ def collect_game(task):
     path = Path(folder)/f"game-{row['index']:05d}.pkl.gz"
     game = Game(row); records = []
     try:
-        from patchwork_automaton.neural.direct_standard import string
+        from servo.neural.direct_standard import string
         while True:
             view,meta = game.observe()
             if view is None:break
@@ -177,7 +178,7 @@ def load_records(data):
     train=[];validation=[]
     for row in data['games']:
         if sha(row['path'])!=row['sha256']:raise ValueError('Demonstration changed')
-        with gzip.open(row['path'],'rb') as f:records=pickle.load(f)
+        with gzip.open(row['path'],'rb') as f:records=load_record(f)
         if len(records)!=row['samples']:raise ValueError('Sample count changed')
         (train if row['partition']=='training' else validation).extend(records)
     return train,validation
@@ -197,7 +198,7 @@ def metric_summary(loss,correct,decks,kinds):
 
 
 def setup_tf():
-    from patchwork_automaton.neural.devices import configure_runtime
+    from servo.neural.devices import configure_runtime
     configure_runtime('gpu')
     import tensorflow as tf
     import keras
@@ -206,7 +207,7 @@ def setup_tf():
 
 def train_compact(args, train, validation, report):
     tf,keras=setup_tf()
-    from patchwork_automaton.neural.compact_standard_model import TensorStore,CompactStandardPolicy,objective
+    from servo.neural.compact_standard_model import TensorStore,CompactStandardPolicy,objective
     keras.utils.set_random_seed(args.seed % 2**32)
     training_count,validation_count=len(train),len(validation)
     with tf.device('/GPU:0'):
@@ -219,13 +220,13 @@ def train_compact(args, train, validation, report):
             unique_training_nodes=len(training_arrays['nodes_splits'])-1,
             unique_training_local_actions=len(training_arrays['local_splits'])-1)
         train.clear();validation.clear();del training_arrays,validation_arrays;gc.collect()
-        from patchwork_automaton.neural.host_memory import HostMemoryReclaimer
+        from servo.neural.host_memory import HostMemoryReclaimer
         HostMemoryReclaimer().release('compact_host_inputs_uploaded')
         model=CompactStandardPolicy(args.width)
         model(store.batch(tf.constant([0],tf.int32)))
         optimizer=keras.optimizers.Adam(args.learning_rate)
         optimizer.build(model.trainable_variables)
-    from patchwork_automaton.neural.devices import assert_model_device
+    from servo.neural.devices import assert_model_device
     assert_model_device(model,'gpu')
     report['compact_parameters']=int(model.count_params())
     def evaluator(dataset):
@@ -273,11 +274,11 @@ def train_compact(args, train, validation, report):
 def dense_control(args,train,validation,report):
     """Same labels, shuffle, optimizer and batch size; legacy stateless actor."""
     tf,keras=setup_tf()
-    from patchwork_automaton.neural.model import SeparateActorCritic
-    from patchwork_automaton.neural.features import collate
-    from patchwork_automaton.neural.batching import example_batch
-    from patchwork_automaton.neural.recurrent import configure_gru_backend
-    from patchwork_automaton.neural.host_memory import HostMemoryReclaimer
+    from servo.neural.model import SeparateActorCritic
+    from servo.neural.features import collate
+    from servo.neural.batching import example_batch
+    from servo.neural.recurrent import configure_gru_backend
+    from servo.neural.host_memory import HostMemoryReclaimer
     keras.utils.set_random_seed(args.seed % 2**32)
     with tf.device('/GPU:0'):
         container=SeparateActorCritic(1,SPEC)
@@ -330,7 +331,7 @@ def dense_control(args,train,validation,report):
 
 def evaluate_games(args,model,report,stage):
     import tensorflow as tf
-    from patchwork_automaton.neural.compact_standard_model import TensorStore,objective
+    from servo.neural.compact_standard_model import TensorStore,objective
     @tf.function(reduce_retracing=True)
     def infer(batch):
         logits=model(batch);_,_,pred=objective(logits,batch)
@@ -421,11 +422,11 @@ def main():
         elif args.phase=='dense':dense_control(args,train,validation,report)
         else:
             tf,_=setup_tf()
-            from patchwork_automaton.neural.compact_standard_model import TensorStore,CompactStandardPolicy
+            from servo.neural.compact_standard_model import TensorStore,CompactStandardPolicy
             with tf.device('/GPU:0'):
                 model=CompactStandardPolicy(args.width);model(TensorStore(pack(train[:1])).batch(tf.constant([0],tf.int32)))
             train.clear();validation.clear();gc.collect()
-            from patchwork_automaton.neural.host_memory import HostMemoryReclaimer
+            from servo.neural.host_memory import HostMemoryReclaimer
             HostMemoryReclaimer().release('before_live_evaluation')
             for stage in ('initial','final'):
                 model.load_weights(args.output/f'compact-{stage}.weights.h5');evaluate_games(args,model,report,stage)

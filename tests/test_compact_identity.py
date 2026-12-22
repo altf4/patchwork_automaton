@@ -5,12 +5,12 @@ from types import SimpleNamespace
 import tempfile
 import unittest
 import numpy as np
-from patchwork_automaton.core import Handle,Response
-from patchwork_automaton.backends.rustmage import OBSERVATION_SCHEMA
-from patchwork_automaton.neural.rustmage_observation import _Object,_Player,PLAYERS
-from patchwork_automaton.neural.compact_identity import IdentityEncoder,pack,PackedBuilder
-from patchwork_automaton.neural.identity_features import card_id,descriptor_matrix,FEATURE_NAMES
-from patchwork_automaton.neural import compact_standard as legacy
+from servo.core import Handle,Response
+from servo.backends.rustmage import OBSERVATION_SCHEMA
+from servo.neural.rustmage_observation import _Object,_Player,PLAYERS
+from servo.neural.compact_identity import IdentityEncoder,pack,PackedBuilder
+from servo.neural.identity_features import card_id,descriptor_matrix,FEATURE_NAMES
+from servo.neural import compact_standard as legacy
 
 class FixtureObservation(SimpleNamespace):
     def _replace(self,**kwargs):return type(self)(**(vars(self)|kwargs))
@@ -64,7 +64,7 @@ class InputTests(unittest.TestCase):
             np.testing.assert_array_equal(r.identity_ids[r.identity_roles[:,0]],[0,0])
         self.assertEqual(card_id('Unregistered future card'),0)
         np.testing.assert_array_equal(descriptor_matrix()[0],0)
-        from patchwork_automaton.neural.compact_identity import _normalized_packet
+        from servo.neural.compact_identity import _normalized_packet
         for packet in [dict(source_card='Spell Pierce',face_down=True),
                 dict(source=dict(card='Spell Pierce',hideInfo=True)),
                 dict(source=dict(card='Spell Pierce',object=dict(faceDown=True)))]:
@@ -84,7 +84,7 @@ class InputTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'sidecar'):pack([malformed])
 
     def test_named_stack_target_without_live_object_keeps_public_identity(self):
-        from patchwork_automaton.neural.standard_features import StandardEncoder
+        from servo.neural.standard_features import StandardEncoder
         obs,choices=observation();arrays=StandardEncoder().encode(obs,choices=choices).arrays
         choices=tuple((response,dict(kind='ChooseTarget',target={'Stack':77})) for response,_ in choices)
         for concealed in (False,True):
@@ -96,8 +96,8 @@ class NeuralTests(unittest.TestCase):
     def test_transfer_permutation_packing_and_serialization(self):
         import tensorflow as tf
         import keras
-        from patchwork_automaton.neural.compact_standard_model import CompactActorCritic,TensorStore as OldStore
-        from patchwork_automaton.neural.compact_identity_model import transfer_v1,TensorStore
+        from servo.neural.compact_standard_model import CompactActorCritic,TensorStore as OldStore
+        from servo.neural.compact_identity_model import transfer_v1,TensorStore
         keras.utils.set_random_seed(123)
         old=CompactActorCritic();old(old.example_inputs())
         model=transfer_v1(old)
@@ -124,8 +124,8 @@ class NeuralTests(unittest.TestCase):
 
     def test_new_identity_inputs_receive_gradients(self):
         import tensorflow as tf
-        from patchwork_automaton.neural.compact_standard_model import CompactActorCritic
-        from patchwork_automaton.neural.compact_identity_model import transfer_v1,TensorStore
+        from servo.neural.compact_standard_model import CompactActorCritic
+        from servo.neural.compact_identity_model import transfer_v1,TensorStore
         old=CompactActorCritic();old(old.example_inputs());model=transfer_v1(old)
         b=TensorStore(pack([record()])).batch(tf.constant([0],tf.int32))
         model.actor.residual.output_layer.kernel.assign(tf.ones_like(model.actor.residual.output_layer.kernel)*.01)
@@ -138,12 +138,12 @@ class NeuralTests(unittest.TestCase):
         import asyncio
         import tensorflow as tf
         from examples import train_hartford_ppo as driver
-        from patchwork_automaton.neural.batching import record_batch,InferenceBatcher
-        from patchwork_automaton.neural.compact_identity_model import transfer_v1
-        from patchwork_automaton.neural.experiment import make_trainer,save_checkpoint,load_checkpoint
-        from patchwork_automaton.neural.rollout_records import Sample,TrajectoryWriter
-        from patchwork_automaton.neural.standard_policy import StandardPolicy
-        from patchwork_automaton.neural.validation import GameValidator,training_normalization
+        from servo.neural.batching import record_batch,InferenceBatcher
+        from servo.neural.compact_identity_model import transfer_v1
+        from servo.neural.experiment import make_trainer,save_checkpoint,load_checkpoint
+        from servo.neural.rollout_records import Sample,TrajectoryWriter
+        from servo.neural.standard_policy import StandardPolicy
+        from servo.neural.validation import GameValidator,training_normalization
         config=driver.configuration(driver.parser().parse_args([]))
         config.update(train_batch=2,ppo_epochs=2,value_max_steps=2,concurrent_updates=False)
         old,_=driver.initialize_random(config,device='cpu')
@@ -199,10 +199,10 @@ class NativeParityTests(unittest.TestCase):
     def test_private_native_choices_and_identity_sidecar_match_reference(self):
         import json
         from examples.experiment_compact_standard import Game,DECKS
-        from patchwork_automaton.neural.direct_standard import arrays,string,library_path
-        from patchwork_automaton.neural.rustmage_observation import learning_observation
-        from patchwork_automaton.neural.standard_features import StandardEncoder
-        from patchwork_automaton.backends.rustmage import _plain
+        from servo.neural.direct_standard import arrays,string,library_path
+        from servo.neural.rustmage_observation import learning_observation
+        from servo.neural.standard_features import StandardEncoder
+        from servo.backends.rustmage import _plain
         if not library_path().is_file():self.skipTest('Requires the guarded direct Standard build')
         decisions=0
         for i in range(3):
@@ -241,9 +241,9 @@ class ReplicaTests(unittest.TestCase):
         import os
         from unittest.mock import patch
         from examples.experiment_hartford_identity import with_executor_shutdown
-        from patchwork_automaton.neural.compact_identity_model import CompactIdentityActorCritic,TensorStore
-        from patchwork_automaton.neural.inference_processes import InferenceProcessGroup
-        from patchwork_automaton.rl.rustmage_processes import _RemoteInference
+        from servo.neural.compact_identity_model import CompactIdentityActorCritic,TensorStore
+        from servo.neural.inference_processes import InferenceProcessGroup
+        from servo.rl.rustmage_processes import _RemoteInference
         import tensorflow as tf
         async def run():
             model=CompactIdentityActorCritic();model(model.example_inputs())
@@ -262,7 +262,7 @@ class ReplicaTests(unittest.TestCase):
             finally:
                 await group.close();client.close()
         # Restricted sandboxes may not wake selectors for executor callbacks.
-        with patch.dict(os.environ,{'PATCHWORK_ARENA_POLL_INFERENCE':'1'}):
+        with patch.dict(os.environ,{'SERVO_ARENA_POLL_INFERENCE':'1'}):
             asyncio.run(with_executor_shutdown(run()))
 
 if __name__=='__main__':unittest.main()

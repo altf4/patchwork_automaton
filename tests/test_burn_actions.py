@@ -4,9 +4,9 @@ import unittest
 from uuid import UUID
 
 from test_neural import AVAILABLE, observation
-from patchwork_automaton.backends.xmage_choices import choices, encode_response
-from patchwork_automaton.burn_semantics import CARD_REGISTRY
-from patchwork_automaton.core import Handle, ObjectView
+from servo.backends.xmage_choices import choices, encode_response
+from servo.burn_semantics import CARD_REGISTRY
+from servo.core import Handle, ObjectView
 
 
 SOURCE = str(UUID(int=100))
@@ -76,7 +76,7 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(obs.decision.options[0].constraints['source'], SOURCE)
 
     def test_native_ability_id_resolves_source_without_prior_click(self):
-        from patchwork_automaton.backends.burn_actions import bind_ability
+        from servo.backends.burn_actions import bind_ability
         obs, _ = fixture('Sacred Foundry', ['{T}: Add {R}.'], second='Inspiring Vantage')
         view = {'canPlayObjects': {'objects': {OTHER: {'basicManaAbilities': [{'id': 'ability'}]}}}}
         bound = bind_ability('ability', '1. {T}: Add {R}.', view, obs.objects)
@@ -91,7 +91,7 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(encode_response(bindings['no'], None)[0], 'sendPlayerBoolean')
 
     def test_cast_source_survives_new_stack_uuid_without_binding_another_card(self):
-        from patchwork_automaton.backends.burn_actions import bind_ability
+        from servo.backends.burn_actions import bind_ability
         obs, _ = fixture('Boros Charm', [])
         obj = next(iter(obs.objects.values()))
         stack_id = Handle('xmage','object',OTHER)
@@ -104,7 +104,7 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(bind_ability('mode',label,{},objects,{'id':SOURCE,'card':13}),{})
 
     def test_all_reviewed_rules_refer_to_real_abilities(self):
-        from patchwork_automaton.backends.burn_actions import RULES
+        from servo.backends.burn_actions import RULES
         for (name,label), identity in RULES.items():
             obs, _ = fixture(name,[label])
             self.assertEqual(obs.decision.options[0].constraints['semantic_ability'],identity)
@@ -113,8 +113,8 @@ class BindingTests(unittest.TestCase):
 @unittest.skipUnless(AVAILABLE, 'Install neural dependencies with uv')
 class TensorTests(unittest.TestCase):
     def test_partial_spell_and_unique_trigger_keep_identity(self):
-        from patchwork_automaton.core import Option
-        from patchwork_automaton.neural.features import Encoder, candidate_row
+        from servo.core import Option
+        from servo.neural.features import Encoder, candidate_row
         import numpy as np
         obs,_=fixture('Searing Blaze',[])
         obs=replace(obs,decision=replace(obs.decision,kind='GAME_SELECT',options=(Option('object:'+SOURCE,'uuid','Searing Blaze'),)),
@@ -131,7 +131,7 @@ class TensorTests(unittest.TestCase):
 
     def test_modes_colors_and_cancel_are_distinct_numeric_candidates(self):
         import numpy as np
-        from patchwork_automaton.neural.features import Encoder
+        from servo.neural.features import Encoder
         for name, labels in [('Sacred Foundry', ['{T}: Add {R}.', '{T}: Add {W}.']),
             ('Boros Charm', ['Boros Charm deals 4 damage to target player or planeswalker.',
              'Permanents you control gain indestructible until end of turn.',
@@ -152,8 +152,8 @@ class TensorTests(unittest.TestCase):
     def test_network_can_learn_to_separate_mana_colors(self):
         import numpy as np
         import tensorflow as tf
-        from patchwork_automaton.neural.features import Encoder, collate
-        from patchwork_automaton.neural.policy import untrained_policy
+        from servo.neural.features import Encoder, collate
+        from servo.neural.policy import untrained_policy
         obs, _ = fixture('Sacred Foundry', ['{T}: Add {R}.', '{T}: Add {W}.'])
         model = untrained_policy(seed=13, width=16, memory_size=16, blocks=1).model
         inputs = collate([Encoder().encode(obs).arrays])

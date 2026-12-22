@@ -1,4 +1,4 @@
-//! Patchwork's rules-only search adapter for RustMage decision forks v1.
+//! Servo's rules-only search adapter for RustMage decision forks v1.
 //! Only the host and Recommendation::submit touch a live SearchGame.
 
 mod sample;

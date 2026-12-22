@@ -9,10 +9,10 @@ from types import MappingProxyType
 import numpy as np
 import pytest
 
-from patchwork_automaton.core import Handle,Response
-from patchwork_automaton.neural.rustmage_observation import learning_observation
-from patchwork_automaton.hartford.hartford_native_features import NativeEncoder,catalog
-from patchwork_automaton.hartford.native_playback import RustNativeEncoder,library_path
+from servo.core import Handle,Response
+from servo.neural.rustmage_observation import learning_observation
+from servo.hartford.hartford_native_features import NativeEncoder,catalog
+from servo.hartford.native_playback import RustNativeEncoder,library_path
 
 pytestmark=pytest.mark.skipif(not library_path().is_file(),reason='Build the native playback encoder')
 
@@ -88,7 +88,7 @@ def test_live_semantics_and_visible_state(kind):
     elif kind=='hidden_stack':
         raw['announcing']=dict(source=dict(object=dict(card=999),card='Abrade'),hideInfo=True)
     elif kind=='source_alias':
-        from patchwork_automaton.neural.card_traits import ALIASES
+        from servo.neural.card_traits import ALIASES
         alias=next(k for k,v in ALIASES.items() if k!=v)
         raw['announcing']=dict(source=dict(object=dict(card=999),card=alias))
     encode_raw(raw,actions,context=context,extras=extras)
@@ -118,8 +118,8 @@ def test_live_immutable_action_payloads_are_supported():
 
 def test_future_collection_defaults_use_48_workers():
     from examples.train_native_ppo import parser
-    from patchwork_automaton.rl.standard_selfplay_processes import StandardSelfplayCollector
-    from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
+    from servo.rl.standard_selfplay_processes import StandardSelfplayCollector
+    from servo.rl.rustmage_processes import ProcessGameCollector
     assert next(x for x in parser()._actions if x.dest=='workers').default==48
     for cls in (StandardSelfplayCollector,ProcessGameCollector):
         assert inspect.signature(cls).parameters['workers'].default==48

@@ -16,7 +16,7 @@ import tempfile
 
 import numpy as np
 
-from patchwork_automaton.neural.demonstrations import read_demonstration
+from servo.neural.demonstrations import read_demonstration
 
 
 def sha256(path):

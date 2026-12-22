@@ -40,12 +40,12 @@ class IdentityLaunchTests(unittest.TestCase):
 
     def test_cli_initializes_transfer_with_zero_optimizer_steps(self):
         import numpy as np
-        from patchwork_automaton.neural.standard_policy import StandardPolicy
-        from patchwork_automaton.neural.compact_standard_model import CompactActorCritic
-        from patchwork_automaton.neural.compact_identity_model import TensorStore
-        from patchwork_automaton.neural.compact_standard import pack as old_pack
-        from patchwork_automaton.neural.compact_standard_model import TensorStore as OldStore
-        from patchwork_automaton.neural.compact_identity import pack
+        from servo.neural.standard_policy import StandardPolicy
+        from servo.neural.compact_standard_model import CompactActorCritic
+        from servo.neural.compact_identity_model import TensorStore
+        from servo.neural.compact_standard import pack as old_pack
+        from servo.neural.compact_standard_model import TensorStore as OldStore
+        from servo.neural.compact_identity import pack
         from test_compact_identity import record
         import tensorflow as tf
         with tempfile.TemporaryDirectory() as tmp:

@@ -4,10 +4,10 @@ import ctypes as C
 import json
 from pathlib import Path
 import numpy as np
-from patchwork_automaton.backends.rustmage import RustMageMatch, domain_action, _plain
-from patchwork_automaton.baselines.standard import StandardAggro
-from patchwork_automaton.baselines.standard_decks import standard_deck
-from patchwork_automaton.neural.rustmage_observation import learning_observation
+from servo.backends.rustmage import RustMageMatch, domain_action, _plain
+from servo.baselines.standard import StandardAggro
+from servo.baselines.standard_decks import standard_deck
+from servo.neural.rustmage_observation import learning_observation
 import verify_tensors as verify
 from probe_direct import load
 

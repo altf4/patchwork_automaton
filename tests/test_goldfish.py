@@ -3,10 +3,10 @@ from dataclasses import replace
 import unittest
 
 from test_burn_baseline import obs,option,card,ME,OTHER
-from patchwork_automaton.core import Option
-from patchwork_automaton.baselines.passive import PassivePolicy,passive_deck
-from patchwork_automaton.errors import UnsupportedInteraction
-from patchwork_automaton.rl.goldfish import OwnTurnCounter,RepeatGuard,decision_state_key,summarize
+from servo.core import Option
+from servo.baselines.passive import PassivePolicy,passive_deck
+from servo.errors import UnsupportedInteraction
+from servo.rl.goldfish import OwnTurnCounter,RepeatGuard,decision_state_key,summarize
 
 
 class GoldfishTests(unittest.TestCase):

@@ -1,7 +1,7 @@
 """Playing-strength metrics keep terminal results and failed attempts distinct."""
 import unittest
 
-from patchwork_automaton.neural.rustmage_evaluation import (
+from servo.neural.rustmage_evaluation import (
     baseline_evaluation_config, match_summary, paired_match_improvement,
 )
 

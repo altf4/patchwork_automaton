@@ -14,11 +14,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import json
 import numpy as np
-from patchwork_automaton.neural.curriculum import TASKS,ALL_TASKS,make_episode
-from patchwork_automaton.neural.policy import NeuralPolicy
-from patchwork_automaton.neural.batching import InferenceBatcher
-from patchwork_automaton.backends.xmage_prompts import prompt_metadata
-from patchwork_automaton.neural.experiment import atomic_json
+from servo.neural.curriculum import TASKS,ALL_TASKS,make_episode
+from servo.neural.policy import NeuralPolicy
+from servo.neural.batching import InferenceBatcher
+from servo.backends.xmage_prompts import prompt_metadata
+from servo.neural.experiment import atomic_json
 from examples.train_curriculum import PuzzlePolicy
 
 

@@ -10,7 +10,7 @@ import numpy as np
 
 from examples.audit_standard_action_encoding import (audit_dataset, candidate_bucket,
     inspect_decision, select_games, write_new_json)
-from patchwork_automaton.neural.demonstrations import Demonstration
+from servo.neural.demonstrations import Demonstration
 
 
 def arrays(candidates, refs):

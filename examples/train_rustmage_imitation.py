@@ -37,7 +37,7 @@ def parser():
 
 
 def validate_dataset(dataset):
-    from patchwork_automaton.neural.rustmage_features import RustMageEncoder
+    from servo.neural.rustmage_features import RustMageEncoder
 
     expected = RustMageEncoder().manifest()
     saved = dataset.get('encoder')
@@ -77,13 +77,13 @@ def validate_dataset(dataset):
 async def run(args):
     import keras
     import numpy as np
-    from patchwork_automaton.neural.batching import example_batch
-    from patchwork_automaton.neural.experiment import atomic_json, load_checkpoint, make_trainer, save_checkpoint
-    from patchwork_automaton.neural.model import SeparateActorCritic
-    from patchwork_automaton.neural.rustmage_features import RustMageEncoder
-    from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
-    from patchwork_automaton.rl.rustmage_experiment import goldfish_summary, paired_improvement
-    from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
+    from servo.neural.batching import example_batch
+    from servo.neural.experiment import atomic_json, load_checkpoint, make_trainer, save_checkpoint
+    from servo.neural.model import SeparateActorCritic
+    from servo.neural.rustmage_features import RustMageEncoder
+    from servo.neural.rustmage_policy import RustMagePolicy
+    from servo.rl.rustmage_experiment import goldfish_summary, paired_improvement
+    from servo.rl.rustmage_processes import ProcessGameCollector
 
     if min(args.epochs, args.train_batch, args.unroll, args.workers, args.eval_games, args.eval_horizon) < 1:
         raise ValueError('Positive counts required')
@@ -121,9 +121,9 @@ async def run(args):
                 'backpropagation is truncated to unroll decisions. Validation never updates weights or sampler.',
             dataset_audit=audit, encoder=encoder.manifest(), rounds=[], evaluations=[],
             baseline_teacher=dataset['teacher'], source_sha256={str(p): hashlib.sha256(p.read_bytes()).hexdigest()
-                for p in [Path(__file__), Path('src/patchwork_automaton/neural/imitation.py'),
-                    Path('src/patchwork_automaton/neural/demonstrations.py'),
-                    Path('src/patchwork_automaton/rl/rustmage_experiment.py')]})
+                for p in [Path(__file__), Path('src/servo/neural/imitation.py'),
+                    Path('src/servo/neural/demonstrations.py'),
+                    Path('src/servo/rl/rustmage_experiment.py')]})
         save_checkpoint(args.output / 'checkpoints', model, trainer, dict(round=0, config=config), policy_type=RustMagePolicy)
     frozen_value = [w.copy() for w in model.critic.get_weights()]
     report['status'] = 'running'

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from patchwork_automaton.hartford.hartford_native_features import NativeEncoder,catalog
+from servo.hartford.hartford_native_features import NativeEncoder,catalog
 
 
 def assert_same_features(left, right):
@@ -24,10 +24,10 @@ def assert_same_features(left, right):
 
 @pytest.mark.parametrize('decision', ['attackers', 'blockers'])
 def test_live_combat_inputs_ignore_selection_hints(decision):
-    from patchwork_automaton.core import Handle
-    from patchwork_automaton.neural.rustmage_observation import learning_observation
-    from patchwork_automaton.neural.standard_inference import StandardInferencePolicy
-    from patchwork_automaton.hartford.hartford_native_features import VERSION
+    from servo.core import Handle
+    from servo.neural.rustmage_observation import learning_observation
+    from servo.neural.standard_inference import StandardInferencePolicy
+    from servo.hartford.hartford_native_features import VERSION
 
     fixture = json.loads((Path(__file__).parent / 'fixtures/hartford-native-combat.json').read_text())
     raw = next(r for r in fixture['positions'] if r['decision'] == decision)
@@ -63,7 +63,7 @@ def test_live_combat_inputs_ignore_selection_hints(decision):
 
 
 def test_target_selection_uses_the_shared_context_contract():
-    from patchwork_automaton.hartford.hartford_native_context import canonical_context
+    from servo.hartford.hartford_native_context import canonical_context
     hints = dict(minimum=0, maximum=20, selected_count=3, group_index=2)
     assert canonical_context('targets', hints) == {}
     # Large numeric domains need their causal range/prefix on both paths.
@@ -76,7 +76,7 @@ def test_target_selection_uses_the_shared_context_contract():
                                            'arena-hartford-sparse-v3'])
 def test_legacy_arena_checkpoint_is_rejected_before_loading_weights(tmp_path, representation):
     pytest.importorskip('tensorflow')
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
+    from servo.neural.standard_policy import StandardPolicy
     path = tmp_path / 'old.keras'
     path.with_suffix('.manifest.json').write_text(json.dumps(dict(representation=representation)))
     with pytest.raises(ValueError, match='v4 action-semantics features'):
@@ -84,7 +84,7 @@ def test_legacy_arena_checkpoint_is_rejected_before_loading_weights(tmp_path, re
 
 
 def test_feature_fingerprint_covers_semantic_column_order(monkeypatch):
-    from patchwork_automaton.hartford import native_action_features
+    from servo.hartford import native_action_features
     encoder = NativeEncoder(catalog([]))
     frozen = encoder.manifest()
     keys = native_action_features.KEYS
@@ -96,9 +96,9 @@ def test_feature_fingerprint_covers_semantic_column_order(monkeypatch):
 
 def test_expanded_model_preserves_hartford_computation(tmp_path):
     pytest.importorskip('tensorflow')
-    from patchwork_automaton.neural.compact_identity_model import CompactIdentityActorCritic
-    from patchwork_automaton.hartford.hartford_native_model import HartfordNativeActorCritic
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
+    from servo.neural.compact_identity_model import CompactIdentityActorCritic
+    from servo.hartford.hartford_native_model import HartfordNativeActorCritic
+    from servo.neural.standard_policy import StandardPolicy
     old=CompactIdentityActorCritic();old(old.example_inputs())
     new=HartfordNativeActorCritic(catalog(['A future unimplemented card']));new(new.example_inputs())
     legacy_config = new.get_config()
@@ -133,10 +133,10 @@ def test_native_provenance_payload_through_independent_compiled_replica(monkeypa
     from dataclasses import replace
     import tensorflow as tf
     from examples.experiment_hartford_identity import with_executor_shutdown
-    from patchwork_automaton.neural.inference_processes import InferenceProcessGroup
-    from patchwork_automaton.rl.rustmage_processes import _RemoteInference
-    from patchwork_automaton.hartford.hartford_native_features import pack
-    from patchwork_automaton.hartford.hartford_native_model import HartfordNativeActorCritic,TensorStore
+    from servo.neural.inference_processes import InferenceProcessGroup
+    from servo.rl.rustmage_processes import _RemoteInference
+    from servo.hartford.hartford_native_features import pack
+    from servo.hartford.hartford_native_model import HartfordNativeActorCritic,TensorStore
     from test_native_action_semantics import board, encode
 
     async def run():
@@ -165,5 +165,5 @@ def test_native_provenance_payload_through_independent_compiled_replica(monkeypa
             assert (await group.refresh_stats())['requests']==len(examples)
         finally:
             await group.close();client.close()
-    monkeypatch.setenv('PATCHWORK_ARENA_POLL_INFERENCE','1')
+    monkeypatch.setenv('SERVO_ARENA_POLL_INFERENCE','1')
     asyncio.run(with_executor_shutdown(run()))

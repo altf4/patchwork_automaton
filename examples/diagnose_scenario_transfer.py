@@ -6,11 +6,11 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import numpy as np
-from patchwork_automaton.neural.policy import NeuralPolicy
-from patchwork_automaton.neural.features import ABILITY_ID_SLICE,ABILITY_IDS
-from patchwork_automaton.neural.scenarios import sample
-from patchwork_automaton.neural.batching import example_batch,input_signature
-from patchwork_automaton.backends.xmage_choices import choices,object_views
+from servo.neural.policy import NeuralPolicy
+from servo.neural.features import ABILITY_ID_SLICE,ABILITY_IDS
+from servo.neural.scenarios import sample
+from servo.neural.batching import example_batch,input_signature
+from servo.backends.xmage_choices import choices,object_views
 import tensorflow as tf
 
 

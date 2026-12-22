@@ -4,10 +4,10 @@ import struct
 import unittest
 from types import SimpleNamespace
 
-from patchwork_automaton.protocol import Cursor, ProtocolError
-from patchwork_automaton.state import attributes, apply_diff, checksum, interaction, State
+from servo.protocol import Cursor, ProtocolError
+from servo.state import attributes, apply_diff, checksum, interaction, State
 from research.policy import SoloPolicy
-from patchwork_automaton.actions import card_payload
+from servo.actions import card_payload
 
 
 class StatePolicyTests(unittest.TestCase):

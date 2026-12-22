@@ -51,11 +51,11 @@ class LifetimeObserver:
 
     def __enter__(self):
         import gzip
-        from patchwork_automaton.neural.packed_rollouts import (
+        from servo.neural.packed_rollouts import (
             DevicePolicyBatchCache, NumericRollout, PolicyBatchCache,
         )
-        from patchwork_automaton.neural.rollout_cache import IndexedTrajectories, RolloutCache
-        from patchwork_automaton.neural.indexed_rollouts import IndexedTrajectoryReader
+        from servo.neural.rollout_cache import IndexedTrajectories, RolloutCache
+        from servo.neural.indexed_rollouts import IndexedTrajectoryReader
         for cls in (DevicePolicyBatchCache, NumericRollout, PolicyBatchCache,
                     IndexedTrajectories, RolloutCache, IndexedTrajectoryReader, gzip.GzipFile):
             original_init = cls.__init__
@@ -238,16 +238,16 @@ def run(args):
         os.environ.setdefault(name, value)
         if os.environ[name] != value:
             raise ValueError(f'Frozen runtime environment mismatch for {name}: {os.environ[name]!r} != {value!r}')
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope, assert_model_device
+    from servo.neural.devices import configure_runtime, device_scope, assert_model_device
     configure_runtime('gpu')
     import keras
     import numpy as np
     import tensorflow as tf
     from examples.benchmark_fused_gru import graph_ops
     from examples.train_rustmage import neural_call, place_trainer
-    from patchwork_automaton.neural import streaming_ppo
-    from patchwork_automaton.neural.experiment import load_checkpoint
-    from patchwork_automaton.neural.recurrent import gru_backend_summary
+    from servo.neural import streaming_ppo
+    from servo.neural.experiment import load_checkpoint
+    from servo.neural.recurrent import gru_backend_summary
 
     source, output = args.source.resolve(), args.output.resolve()
     if source == output or source in output.parents or output in source.parents:
@@ -258,7 +258,7 @@ def run(args):
     checkpoint = source/'training/checkpoints/round-0035'
     protected = {str(report_path): sha(report_path),
                  **{str(p): sha(p) for p in checkpoint.iterdir() if p.is_file()}}
-    implementation = Path(__file__).resolve().parents[1]/'src/patchwork_automaton/neural'
+    implementation = Path(__file__).resolve().parents[1]/'src/servo/neural'
     implementation_hashes = {str(p): sha(p) for p in implementation.rglob('*.py')}
     implementation_hashes[str(Path(__file__).resolve())] = sha(__file__)
     work, input_hashes = [], {}

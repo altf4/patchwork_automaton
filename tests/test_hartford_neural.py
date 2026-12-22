@@ -20,12 +20,12 @@ AVAILABLE = all(importlib.util.find_spec(name) is not None for name in ('numpy',
 @unittest.skipUnless(AVAILABLE, 'Requires the project neural extra')
 class HartfordNeuralTests(unittest.TestCase):
     def test_random_checkpoint_roundtrip_ppo_and_readonly_holdout(self):
-        if os.environ.get('PATCHWORK_HARTFORD_NEURAL_SMOKE_CHILD') != '1':
+        if os.environ.get('SERVO_HARTFORD_NEURAL_SMOKE_CHILD') != '1':
             # Keep neural imports out of the test supervisor just as the
             # production game-worker supervisor remains TensorFlow-free.
             project = Path(__file__).resolve().parents[1]
             with tempfile.TemporaryDirectory() as cache:
-                env = dict(os.environ, PATCHWORK_HARTFORD_NEURAL_SMOKE_CHILD='1',
+                env = dict(os.environ, SERVO_HARTFORD_NEURAL_SMOKE_CHILD='1',
                     CUDA_VISIBLE_DEVICES='-1', TF_NUM_INTRAOP_THREADS='2',
                     TF_NUM_INTEROP_THREADS='1', MPLCONFIGDIR=cache,
                     PYTHONPATH=os.pathsep.join((str(project), str(project / 'src'),
@@ -39,13 +39,13 @@ class HartfordNeuralTests(unittest.TestCase):
         import numpy as np
         import tensorflow as tf
         from examples import train_hartford_ppo as driver
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.devices import assert_model_device
-        from patchwork_automaton.neural.experiment import load_checkpoint, save_checkpoint
-        from patchwork_automaton.neural.inference_processes import weights_digest
-        from patchwork_automaton.neural.rollout_records import Sample, TrajectoryWriter
-        from patchwork_automaton.neural.standard_policy import StandardPolicy
-        from patchwork_automaton.neural.validation import GameValidator, training_normalization
+        from servo.neural.batching import example_batch
+        from servo.neural.devices import assert_model_device
+        from servo.neural.experiment import load_checkpoint, save_checkpoint
+        from servo.neural.inference_processes import weights_digest
+        from servo.neural.rollout_records import Sample, TrajectoryWriter
+        from servo.neural.standard_policy import StandardPolicy
+        from servo.neural.validation import GameValidator, training_normalization
 
         config = driver.configuration(driver.parser().parse_args(['--preflight-only','--architecture','legacy']))
         # Retain the production architecture and optimizer hyperparameters;
@@ -57,7 +57,7 @@ class HartfordNeuralTests(unittest.TestCase):
         self.addCleanup(tf.config.run_functions_eagerly, was_eager)
         self.addCleanup(keras.backend.clear_session)
 
-        with tf.device('/CPU:0'), patch.dict(os.environ, PATCHWORK_ROLLOUT_STORAGE='pickle'):
+        with tf.device('/CPU:0'), patch.dict(os.environ, SERVO_ROLLOUT_STORAGE='pickle'):
             model, trainer = driver.initialize_random(config, device='cpu')
             assert_model_device(model, 'cpu')
             self.assertEqual(model.memory_size, 96)

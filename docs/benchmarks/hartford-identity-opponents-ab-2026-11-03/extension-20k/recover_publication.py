@@ -22,7 +22,7 @@ def module(launch):
 
 
 def validated_rows(launch, *, include_adjudications=False):
-    from patchwork_automaton.rl.hartford_evaluation import validate_row
+    from servo.rl.hartford_evaluation import validate_row
     evaluation = module(launch)
     root = Path(launch['evaluation']['output'])
     original_manifest = evaluation.read(root / 'manifest.json')
@@ -73,8 +73,8 @@ def validated_rows(launch, *, include_adjudications=False):
 
 
 def publish(launch):
-    from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
-    from patchwork_automaton.rl.hartford_evaluation import atomic_json, summarize
+    from servo.baselines.standard_decks import HARTFORD_DECKS
+    from servo.rl.hartford_evaluation import atomic_json, summarize
     evaluation = module(launch)
     root = Path(launch['evaluation']['output'])
     with (root / 'run.lock').open('a') as lock:
@@ -104,8 +104,8 @@ def publish(launch):
 
 
 def audit(launch):
-    from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
-    from patchwork_automaton.rl.hartford_evaluation import summarize
+    from servo.baselines.standard_decks import HARTFORD_DECKS
+    from servo.rl.hartford_evaluation import summarize
     evaluation = module(launch)
     root = Path(launch['evaluation']['output'])
     guard = evaluation.read(Path(launch['guard']) / 'guard-status.json')

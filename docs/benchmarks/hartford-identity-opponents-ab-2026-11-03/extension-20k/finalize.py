@@ -36,8 +36,8 @@ if [len(group) for group in groups]!=[10000,20000] or len({row['index'] for row 
 if len({row['seed'] for row in rows})!=30000: raise ValueError('Repeated seed')
 counts=Counter((row['learner_deck'],row['opponent_deck'],row['learner_seat'],row['starting_player']) for row in rows)
 if len(counts)!=400 or set(counts.values())!={75}: raise ValueError('Combined schedule is unbalanced')
-from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
-from patchwork_automaton.rl.hartford_evaluation import summarize
+from servo.baselines.standard_decks import HARTFORD_DECKS
+from servo.rl.hartford_evaluation import summarize
 summary=summarize(rows,HARTFORD_DECKS)
 payload=gzip.compress(original.canonical(rows),mtime=0)
 result=dict(status='complete',games=30000,focal='diverse',opponent='control',training=False,

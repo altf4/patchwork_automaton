@@ -4,7 +4,7 @@ import itertools
 import json
 from pathlib import Path
 import numpy as np
-from patchwork_automaton.neural.rollout_records import read_trajectory
+from servo.neural.rollout_records import read_trajectory
 
 
 def main():

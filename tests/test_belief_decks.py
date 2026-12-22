@@ -9,18 +9,18 @@ from pathlib import Path
 import numpy as np
 import tensorflow as tf
 
-from patchwork_automaton.belief.deck_network import DeckNet, load_deck_net
-from patchwork_automaton.belief.deck_posterior import factors, public_bins
-from patchwork_automaton.belief.deck_sampling import DeckGenerator, DeckList, _draw, representative
-from patchwork_automaton.belief.network import Belief
-from patchwork_automaton.belief.retrieval import Catalog
-from patchwork_automaton.belief.sampler import (
+from servo.belief.deck_network import DeckNet, load_deck_net
+from servo.belief.deck_posterior import factors, public_bins
+from servo.belief.deck_sampling import DeckGenerator, DeckList, _draw, representative
+from servo.belief.network import Belief
+from servo.belief.retrieval import Catalog
+from servo.belief.sampler import (
     BeliefSampler,
     HiddenObject,
     Position,
     UnsupportedPosition,
 )
-from patchwork_automaton.belief.schema import E, FACE, MAX_UNIQUE
+from servo.belief.schema import E, FACE, MAX_UNIQUE
 
 
 def position():

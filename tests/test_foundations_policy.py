@@ -2,15 +2,15 @@
 from dataclasses import replace
 import unittest
 
-from patchwork_automaton.baselines.foundations import FoundationsAggro
-from patchwork_automaton.core import (Decision, DecisionToken, Handle, ObjectView,
+from servo.baselines.foundations import FoundationsAggro
+from servo.core import (Decision, DecisionToken, Handle, ObjectView,
                                     Observation, Option, PlayerView)
 from test_burn_baseline import obs, card, option, ME, OTHER
 
 
 class FoundationsPolicyTests(unittest.TestCase):
     def test_native_combat_damage_assignment_uses_complete_domain(self):
-        from patchwork_automaton.backends.rustmage import action_options, domain_action
+        from servo.backends.rustmage import action_options, domain_action
         actor = Handle('rustmage', 'player', 'P0')
         game = Handle('rustmage', 'game', 'game')
         actions = [{'kind': 'Concede'}, *({'kind': 'AssignDamage', 'target': {'Card': 7}, 'amount': n}

@@ -13,9 +13,9 @@ import sys
 import time
 import uuid
 
-from patchwork_automaton.protocol import Catalog, Cursor, ProtocolError, array, current_time, login_payload, login_response, read_frame
-from patchwork_automaton.game import decks_response, solitaire_payload, game_status, event_sync, count
-from patchwork_automaton.state import State
+from servo.protocol import Catalog, Cursor, ProtocolError, array, current_time, login_payload, login_response, read_frame
+from servo.game import decks_response, solitaire_payload, game_status, event_sync, count
+from servo.state import State
 from .policy import SoloPolicy, actions, card_payload
 
 RESPONSES = {

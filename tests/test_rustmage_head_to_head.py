@@ -16,8 +16,8 @@ from test_neural import AVAILABLE
 
 if AVAILABLE:
     from examples.evaluate_rustmage_head_to_head import config_for, summarize_duels
-    from patchwork_automaton.rl import rustmage_duels, rustmage_experiment
-    from patchwork_automaton.neural import rustmage_policy
+    from servo.rl import rustmage_duels, rustmage_experiment
+    from servo.neural import rustmage_policy
 
 
 def synthetic_rows(statuses, seed=470261026):

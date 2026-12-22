@@ -34,17 +34,17 @@ def run_preflight(args):
     import tensorflow as tf
     from examples.benchmark_fused_gru import compare_arrays, graph_ops
     from examples.train_rustmage import array_digest
-    from patchwork_automaton.neural.batching import input_signature
-    from patchwork_automaton.neural.devices import (
+    from servo.neural.batching import input_signature
+    from servo.neural.devices import (
         assert_model_device, configure_runtime, device_scope,
     )
-    from patchwork_automaton.neural.experiment import load_checkpoint, read_trajectory
-    from patchwork_automaton.neural.features import collate
-    from patchwork_automaton.neural.packed_rollouts import (
+    from servo.neural.experiment import load_checkpoint, read_trajectory
+    from servo.neural.features import collate
+    from servo.neural.packed_rollouts import (
         DevicePolicyBatchCache, NumericRollout,
     )
-    from patchwork_automaton.neural.ppo import normalized_advantages
-    from patchwork_automaton.neural.rollout_cache import IndexedTrajectories, RolloutCache
+    from servo.neural.ppo import normalized_advantages
+    from servo.neural.rollout_cache import IndexedTrajectories, RolloutCache
 
     configure_runtime('gpu')
     args.output.mkdir(parents=True, exist_ok=False)
@@ -63,7 +63,7 @@ def run_preflight(args):
     checkpoint = source / 'training/checkpoints/round-0039'
     protected = {str(p): sha(p) for p in checkpoint.iterdir() if p.is_file()}
     protected[str(report_path)] = sha(report_path)
-    implementation = Path(__file__).resolve().parents[1] / 'src/patchwork_automaton/neural'
+    implementation = Path(__file__).resolve().parents[1] / 'src/servo/neural'
     source_hashes = {str(p): sha(p) for p in implementation.rglob('*.py')}
     source_hashes[str(Path(__file__).resolve())] = sha(__file__)
     inputs = {t['path']: sha(t['path']) for t in paths}
@@ -395,15 +395,15 @@ def run_timed(args):
     }
     for key, value in settings.items():
         os.environ.setdefault(key, value)
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope, assert_model_device
+    from servo.neural.devices import configure_runtime, device_scope, assert_model_device
     configure_runtime('gpu')
     import keras
     import numpy as np
     from examples.benchmark_fused_gru import graph_ops
     from examples.train_rustmage import array_digest, neural_call, place_trainer
-    from patchwork_automaton.neural import streaming_ppo
-    from patchwork_automaton.neural.experiment import load_checkpoint
-    from patchwork_automaton.neural.recurrent import gru_backend_summary
+    from servo.neural import streaming_ppo
+    from servo.neural.experiment import load_checkpoint
+    from servo.neural.recurrent import gru_backend_summary
 
     source, output = args.source.resolve(), args.output.resolve()
     if source == output or source in output.parents or output in source.parents:
@@ -419,7 +419,7 @@ def run_timed(args):
     source_hashes = {str(report_path): sha(report_path),
                      **{str(p): sha(p) for p in checkpoint.iterdir() if p.is_file()}}
     input_hashes = {t['path']: sha(t['path']) for t in trajectories}
-    implementation = Path(__file__).resolve().parents[1] / 'src/patchwork_automaton/neural'
+    implementation = Path(__file__).resolve().parents[1] / 'src/servo/neural'
     implementation_hashes = {str(p): sha(p) for p in implementation.rglob('*.py')}
     implementation_hashes[str(Path(__file__).resolve())] = sha(__file__)
     keras.utils.set_random_seed(saved['config']['seed'])

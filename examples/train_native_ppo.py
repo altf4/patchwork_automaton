@@ -15,13 +15,13 @@ from pathlib import Path
 import shutil
 import time
 
-from patchwork_automaton.hartford.native_ppo_experiment import (
+from servo.hartford.native_ppo_experiment import (
     CHECKPOINT_FILES, assert_complete_checkpoint, cohort_counts, configuration,
     diagnostic_gate, digest_object, hashes, learning_rows, pin_json, planned,
     read, reserve, restore_report, verify_historical,
 )
-from patchwork_automaton.rl.hartford_evaluation import atomic_json, sha256
-from patchwork_automaton.rl.standard_ppo import validate_collection
+from servo.rl.hartford_evaluation import atomic_json, sha256
+from servo.rl.standard_ppo import validate_collection
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -34,14 +34,14 @@ def source_pins():
     paths = set()
     for folder in ('src', 'examples'):
         paths.update((PROJECT / folder).rglob('*.py'))
-    paths.update((PROJECT / 'src/patchwork_automaton/data').glob('*.json'))
-    paths.update((PROJECT / 'src/patchwork_automaton/data').glob('*.json.gz'))
+    paths.update((PROJECT / 'src/servo/data').glob('*.json'))
+    paths.update((PROJECT / 'src/servo/data').glob('*.json.gz'))
     return {str(path.relative_to(PROJECT)): sha256(path) for path in sorted(paths)}
 
 
 def state_digest(model, trainer):
     import numpy as np
-    from patchwork_automaton.neural.inference_processes import weights_digest
+    from servo.neural.inference_processes import weights_digest
     return dict(model=weights_digest(model.get_weights()),
                 actor_optimizer=weights_digest([np.asarray(v) for v in trainer.optimizer.variables]),
                 critic_optimizer=weights_digest([np.asarray(v) for v in trainer.critic_optimizer.variables]),
@@ -49,7 +49,7 @@ def state_digest(model, trainer):
 
 
 def actor_digest(model):
-    from patchwork_automaton.neural.inference_processes import weights_digest
+    from servo.neural.inference_processes import weights_digest
     return weights_digest(model.actor.get_weights())
 
 
@@ -117,10 +117,10 @@ def read_collection(directory, schedule, version):
 
 
 async def collect(model, trainer, schedule, directory, version, config, progress):
-    from patchwork_automaton.neural.devices import device_scope
-    from patchwork_automaton.neural.inference_processes import weights_digest
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.rl.standard_selfplay_processes import StandardSelfplayCollector
+    from servo.neural.devices import device_scope
+    from servo.neural.inference_processes import weights_digest
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.rl.standard_selfplay_processes import StandardSelfplayCollector
 
     directory = Path(directory)
     before = state_digest(model, trainer)
@@ -238,12 +238,12 @@ def cleanup_own_trajectories(root, committed):
 
 async def run(args):
     from examples.evaluate_arena_imitation import runtime_pins
-    from patchwork_automaton.neural.batching import model_example_batch
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope, assert_model_device
-    from patchwork_automaton.neural.experiment import load_checkpoint, make_trainer, save_checkpoint
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.neural.inference_processes import weights_digest
-    from patchwork_automaton.hartford.runtime_213 import RUNTIME_REVISION, RUNTIME_SCHEMA
+    from servo.neural.batching import model_example_batch
+    from servo.neural.devices import configure_runtime, device_scope, assert_model_device
+    from servo.neural.experiment import load_checkpoint, make_trainer, save_checkpoint
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.neural.inference_processes import weights_digest
+    from servo.hartford.runtime_213 import RUNTIME_REVISION, RUNTIME_SCHEMA
     import keras
     import numpy as np
 
@@ -507,7 +507,7 @@ def main():
     os.environ.setdefault('KERAS_BACKEND', 'tensorflow')
     os.environ.setdefault('TF_NUM_INTRAOP_THREADS', '2')
     os.environ.setdefault('TF_NUM_INTEROP_THREADS', '2')
-    os.environ.setdefault('PATCHWORK_ROLLOUT_STORAGE', 'pickle')
+    os.environ.setdefault('SERVO_ROLLOUT_STORAGE', 'pickle')
     asyncio.run(run(args))
 
 

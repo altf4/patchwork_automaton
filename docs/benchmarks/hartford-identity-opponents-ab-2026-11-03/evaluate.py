@@ -168,7 +168,7 @@ def input_manifest(launch):
 
 def load_results(root, planned):
     """Reject changed, duplicate, foreign or failed outcomes before resuming."""
-    from patchwork_automaton.rl.hartford_evaluation import validate_row
+    from servo.rl.hartford_evaluation import validate_row
     root = Path(root)
     failures = sorted((root / 'failures').glob('*.json'))
     if failures:
@@ -202,12 +202,12 @@ async def settle(awaitables):
 
 
 async def run(launch):
-    from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.neural.inference_processes import weights_digest
-    from patchwork_automaton.rl.hartford_evaluation import atomic_json, validate_row, summarize
-    from patchwork_automaton.rl.standard_selfplay_processes import StandardSelfplayCollector
+    from servo.baselines.standard_decks import HARTFORD_DECKS
+    from servo.neural.devices import configure_runtime, device_scope
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.neural.inference_processes import weights_digest
+    from servo.rl.hartford_evaluation import atomic_json, validate_row, summarize
+    from servo.rl.standard_selfplay_processes import StandardSelfplayCollector
 
     manifest = input_manifest(launch)
     config = manifest['config']
@@ -324,8 +324,8 @@ async def run(launch):
 
 def audit(launch):
     """Read-only final audit, after both training audits and a healthy guard exit."""
-    from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
-    from patchwork_automaton.rl.hartford_evaluation import summarize
+    from servo.baselines.standard_decks import HARTFORD_DECKS
+    from servo.rl.hartford_evaluation import summarize
     manifest = input_manifest(launch)
     root = Path(launch['evaluation']['output'])
     planned = schedule(manifest['config'], HARTFORD_DECKS, manifest['models']['control']['sha256'])

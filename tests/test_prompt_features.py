@@ -3,14 +3,14 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import unittest
-from patchwork_automaton.backends.xmage_prompts import prompt_metadata,prompt_source
+from servo.backends.xmage_prompts import prompt_metadata,prompt_source
 from test_neural import AVAILABLE
 
 
 class GameplayPromptTests(unittest.TestCase):
     def test_unpaid_cost_survives_source_click_but_not_next_priority(self):
         from types import SimpleNamespace
-        from patchwork_automaton.backends.xmage import XMageGame
+        from servo.backends.xmage import XMageGame
         source='00000000-0000-0000-0000-000000000001'
         game=XMageGame(SimpleNamespace(session_id='test'),'game')
         game._view=dict(myPlayerId='me',players=[dict(playerId='me',battlefield={source:dict(id=source,name='Sacred Foundry')})])
@@ -44,16 +44,16 @@ class GameplayPromptTests(unittest.TestCase):
 class FactualFeatureTests(unittest.TestCase):
     def test_fallback_source_is_mana_without_guessing_which_dual_ability(self):
         import numpy as np
-        from patchwork_automaton.neural.episodes import CastBoltEpisode
-        from patchwork_automaton.neural.features import Encoder,OPTION_KINDS,ROLES
+        from servo.neural.episodes import CastBoltEpisode
+        from servo.neural.features import Encoder,OPTION_KINDS,ROLES
         episode=CastBoltEpisode(np.random.default_rng(5),payment_only=True,heldout=True)
         encoded=Encoder().encode(episode.observation())
         index=next(i for i,o in enumerate(encoded.options) if o.id=='object:'+episode.land)
         self.assertEqual(encoded.arrays['candidates'][index,len(OPTION_KINDS)+ROLES.index('mana')],1)
     def test_hand_counts_are_identity_independent_and_do_not_expose_hidden_data(self):
         import numpy as np
-        from patchwork_automaton.neural.scenarios import sample
-        from patchwork_automaton.neural.features import hand_summary,numeric,TYPES
+        from servo.neural.scenarios import sample
+        from servo.neural.features import hand_summary,numeric,TYPES
         obs=sample('mulligan',np.random.default_rng(42)).observation
         hand=list(obs.objects.values())
         expected=sum((numeric(sum(t in o.properties['cardTypes'] for o in hand)) for t in TYPES),[])
@@ -67,8 +67,8 @@ class FactualFeatureTests(unittest.TestCase):
 
     def test_empty_history_preserves_nonzero_decision_memory(self):
         import numpy as np
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.policy import untrained_policy
+        from servo.neural.batching import example_batch
+        from servo.neural.policy import untrained_policy
         policy=untrained_policy(seed=30,width=16,memory_size=16,blocks=1)
         a=example_batch(16);a['advance_memory'][:]=0
         a['memory_in'][:]=.4

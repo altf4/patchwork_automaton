@@ -8,7 +8,7 @@ import struct
 import time
 
 from examples.idle_session import credentials
-from patchwork_automaton import (MTGOClient, Observation, PromptChoice,
+from servo import (MTGOClient, Observation, PromptChoice,
                                 CardChoice, GameMessage, StaleDecision)
 
 

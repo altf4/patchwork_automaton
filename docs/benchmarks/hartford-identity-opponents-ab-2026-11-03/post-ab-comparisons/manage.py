@@ -32,7 +32,7 @@ with (root/'run.lock').open('a') as lock:
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     shutil.copytree(previous['project'],project,ignore=shutil.ignore_patterns('.local','__pycache__'))
     (project/'.local').mkdir();(project/'.local/direct-standard').symlink_to(Path(previous['project'])/'.local/direct-standard',target_is_directory=True)
-    target=project/'src/patchwork_automaton/rl/standard_ppo.py';target.chmod(0o644);target.write_text(payload['handoff_source'])
+    target=project/'src/servo/rl/standard_ppo.py';target.chmod(0o644);target.write_text(payload['handoff_source'])
     (root/'evaluate.py').write_text(payload['evaluator'])
     source_hashes={str(path.relative_to(project)):sha(path) for path in project.rglob('*')
         if path.is_file() and '.local' not in path.relative_to(project).parts}
@@ -62,7 +62,7 @@ with (root/'run.lock').open('a') as lock:
     write(root/'config.json',config)
     sys.path.insert(0,str(root));sys.path.insert(0,str(project/'src'))
     import evaluate
-    from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS,STANDARD_DECKS
+    from servo.baselines.standard_decks import HARTFORD_DECKS,STANDARD_DECKS
     for panel in panels:
         rows=evaluate.schedule(panel,config,tuple(HARTFORD_DECKS if panel['kind']=='neural' else STANDARD_DECKS))
         if len(rows)!=10000:raise ValueError('Wrong schedule count')
@@ -154,7 +154,7 @@ def main():
         payload=dict(previous=previous,models=manifest['models'],original_files=manifest['files'],
             evaluator=(HERE/'evaluate.py').read_text(),
             audit_tools={'audit.py':(HERE/'audit.py').read_text()},
-            handoff_source=(REPO/'src/patchwork_automaton/rl/standard_ppo.py').read_text())
+            handoff_source=(REPO/'src/servo/rl/standard_ppo.py').read_text())
         launch=ssh(previous,PREPARE,payload)
         (HERE/'launch.json').write_text(json.dumps(launch,indent=2)+'\n')
         print(json.dumps({k:launch[k] for k in ('status','output','games','panels')},indent=2))

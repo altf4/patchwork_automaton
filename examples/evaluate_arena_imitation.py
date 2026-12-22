@@ -10,8 +10,8 @@ from pathlib import Path
 import time
 
 from examples.verify_hartford_imitation import schedule, validate_eval_row, write_once
-from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
-from patchwork_automaton.rl.hartford_evaluation import atomic_json, sha256, summarize, outcome_summary
+from servo.baselines.standard_decks import HARTFORD_DECKS
+from servo.rl.hartford_evaluation import atomic_json, sha256, summarize, outcome_summary
 
 
 def evaluation_schedule(seed, repeats, smoke=False):
@@ -23,11 +23,11 @@ def evaluation_schedule(seed, repeats, smoke=False):
 
 
 def runtime_pins():
-    from patchwork_automaton.backends.rustmage import load_binding, runtime_observation_schema, RUSTMAGE_REVISION
+    from servo.backends.rustmage import load_binding, runtime_observation_schema, RUSTMAGE_REVISION
     binding = load_binding()
     root = Path(binding.__file__).parents[1]
     library = Path(os.environ.get("RUSTMAGE_LIBRARY", root / "target/release/librustmage.so")).resolve()
-    return dict(revision=os.environ.get("PATCHWORK_RUSTMAGE_RUNTIME_REVISION", RUSTMAGE_REVISION),
+    return dict(revision=os.environ.get("SERVO_RUSTMAGE_RUNTIME_REVISION", RUSTMAGE_REVISION),
                 observation_schema=runtime_observation_schema(), library=str(library),
                 library_sha256=sha256(library), binding_sha256=sha256(Path(binding.__file__)),
                 schema_sha256=sha256(root / "data/observation-schema.txt"))
@@ -41,10 +41,10 @@ def evaluation_row(row):
 
 
 async def evaluate(args):
-    from patchwork_automaton.baselines.hartford import HartfordBaseline
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.neural.inference_processes import weights_digest
-    from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
+    from servo.baselines.hartford import HartfordBaseline
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.neural.inference_processes import weights_digest
+    from servo.rl.rustmage_processes import ProcessGameCollector
 
     policy = StandardPolicy.load(args.policy)
     model_digest = weights_digest(policy.model.get_weights())
@@ -54,9 +54,9 @@ async def evaluate(args):
         policy_sha256=sha256(args.policy), model_weights_sha256=model_digest,
         policy_manifest_sha256=sha256(args.policy.with_suffix(".manifest.json")),
         runtime=runtime_pins(), evaluator_sha256=sha256(Path(__file__)),
-        opponent="patchwork_automaton.baselines.hartford.HartfordBaseline",
+        opponent="servo.baselines.hartford.HartfordBaseline",
         baseline_source_sha256=sha256(Path(__import__(HartfordBaseline.__module__, fromlist=["x"]).__file__)),
-        decklist_sha256=sha256(Path(__file__).parents[1] / "src/patchwork_automaton/data/hartford-standard-decklists.json"),
+        decklist_sha256=sha256(Path(__file__).parents[1] / "src/servo/data/hartford-standard-decklists.json"),
         deck_ids=list(HARTFORD_DECKS), mode="greedy" if args.greedy else "sampled",
         temperature=args.temperature,
         games=len(expected), seed=args.seed, repeats=args.repeats, smoke=args.smoke,
@@ -151,7 +151,7 @@ def main():
     os.environ.setdefault("KERAS_BACKEND", "tensorflow")
     os.environ.setdefault("TF_NUM_INTRAOP_THREADS", "2")
     os.environ.setdefault("TF_NUM_INTEROP_THREADS", "2")
-    from patchwork_automaton.neural.devices import configure_runtime
+    from servo.neural.devices import configure_runtime
     configure_runtime("cpu", hide_gpu=True)
     asyncio.run(evaluate(args))
 

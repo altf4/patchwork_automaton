@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from evaluate import verify
-from patchwork_automaton.rl.hartford_evaluation import atomic_json
+from servo.rl.hartford_evaluation import atomic_json
 
 ROOT = Path(__file__).resolve().parent
 config = json.loads((ROOT / 'config.json').read_text())

@@ -11,10 +11,10 @@ from test_neural import AVAILABLE
 class AdvantageBaselineValidationTests(unittest.TestCase):
     def test_zero_normalization_and_surrogate_preserve_true_value_diagnostics(self):
         import numpy as np
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.experiment import TrajectoryWriter,read_trajectory
-        from patchwork_automaton.neural.training import Sample
-        from patchwork_automaton.neural.validation import training_normalization,GameValidator
+        from servo.neural.batching import example_batch
+        from servo.neural.experiment import TrajectoryWriter,read_trajectory
+        from servo.neural.training import Sample
+        from servo.neural.validation import training_normalization,GameValidator
         class Toy:
             memory_size=1
             feature_spec=dict(entities=1,semantics=1,context=1,candidates=1,history=1)
@@ -76,11 +76,11 @@ class AdvantageBaselineValidationTests(unittest.TestCase):
                 asyncio.run(run_experiment(args))
 
     def test_checkpoint_restores_zero_mode_and_legacy_defaults_to_critic(self):
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.experiment import make_trainer,save_checkpoint,load_checkpoint
-        from patchwork_automaton.neural.model import SeparateActorCritic
-        from patchwork_automaton.neural.rustmage_features import RustMageEncoder
-        from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
+        from servo.neural.batching import example_batch
+        from servo.neural.experiment import make_trainer,save_checkpoint,load_checkpoint
+        from servo.neural.model import SeparateActorCritic
+        from servo.neural.rustmage_features import RustMageEncoder
+        from servo.neural.rustmage_policy import RustMagePolicy
         encoder=RustMageEncoder()
         model=SeparateActorCritic(encoder.card_count,encoder.feature_spec,
             actor_width=8,actor_memory=4,actor_blocks=0,critic_width=8,critic_memory=4)

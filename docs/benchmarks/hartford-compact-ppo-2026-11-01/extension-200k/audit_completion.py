@@ -1,5 +1,5 @@
 import json,pathlib,subprocess,shlex
-BASE=pathlib.Path('/home/altf4/Code/mtgo-bot/patchwork_automaton/docs/benchmarks/hartford-compact-ppo-2026-11-01');d=json.loads((BASE/'launch.json').read_text())
+BASE=pathlib.Path(__file__).resolve().parents[1];d=json.loads((BASE/'launch.json').read_text())
 code=r'''
 import json,pathlib,sys,hashlib,collections,os,zipfile,io
 from datetime import datetime,timezone

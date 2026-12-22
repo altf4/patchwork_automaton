@@ -44,7 +44,7 @@ def configure(args):
         TF_NUM_INTRAOP_THREADS=str(args.intra), TF_NUM_INTEROP_THREADS=str(args.inter), OMP_NUM_THREADS='1',
         OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1', NUMEXPR_NUM_THREADS='1',
         TF_ENABLE_ONEDNN_OPTS='0', TF_CPP_MIN_LOG_LEVEL='2',
-        PATCHWORK_OBSERVATION_PIPELINE='python')
+        SERVO_OBSERVATION_PIPELINE='python')
     import tensorflow as tf
     tf.config.threading.set_intra_op_parallelism_threads(args.intra)
     tf.config.threading.set_inter_op_parallelism_threads(args.inter)
@@ -61,7 +61,7 @@ def configure(args):
 def pack_records(records, size):
     """Production padding and detached recurrent state; repeat real records only."""
     import numpy as np
-    from patchwork_automaton.neural.features import collate
+    from servo.neural.features import collate
     if not records or size < 1:
         raise ValueError('Need nonempty records and a positive batch size')
     selected = [records[index % len(records)] for index in range(size)]
@@ -74,7 +74,7 @@ def pack_records(records, size):
     returns = np.asarray(rewards, np.float32)
     # The fixture's terminal returns and behavior values are frozen. Normalize
     # once over the full fixture, exactly as a production rollout does.
-    from patchwork_automaton.neural.ppo import normalized_advantages
+    from servo.neural.ppo import normalized_advantages
     all_rewards = [reward for _, reward in records]
     all_values = [sample.value for sample, _ in records]
     choices = np.asarray([sample.arrays['candidate_mask'].sum() > 1 for sample, _ in records])
@@ -85,7 +85,7 @@ def pack_records(records, size):
 
 def select_records(descriptors, count, seed):
     """Uniform bounded-memory reservoir across complete saved games."""
-    from patchwork_automaton.neural.experiment import read_trajectory
+    from servo.neural.experiment import read_trajectory
     rng = random.Random(seed)
     selected, seen = [], 0
     for trajectory in descriptors:
@@ -112,7 +112,7 @@ def select_records(descriptors, count, seed):
 
 def source_hashes():
     root = Path(__file__).resolve().parents[1]
-    paths = [Path(__file__).resolve(), *sorted((root/'src/patchwork_automaton/neural').glob('*.py'))]
+    paths = [Path(__file__).resolve(), *sorted((root/'src/servo/neural').glob('*.py'))]
     return {str(path.relative_to(root)): digest(path) for path in paths}
 
 
@@ -137,7 +137,7 @@ def metadata(args, tf, available):
 
 def load_model(checkpoint, device):
     import tensorflow as tf
-    from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
+    from servo.neural.rustmage_policy import RustMagePolicy
     with tf.device(device):
         model = RustMagePolicy.load(checkpoint).model
     if not getattr(model, 'separate_value', False):
@@ -150,7 +150,7 @@ def load_model(checkpoint, device):
 
 
 def forward_function(model, device, tf):
-    from patchwork_automaton.neural.batching import example_batch, input_signature
+    from servo.neural.batching import example_batch, input_signature
     with tf.device(device):
         forward = tf.function(model.call,
             input_signature=[input_signature(example_batch(model.memory_size, model.feature_spec))],
@@ -240,9 +240,10 @@ def timed_trials(operation, restore, *, seconds, repeats, max_steps, warmups, fi
 
 def measure(args, tf, device, report):
     import numpy as np
-    from patchwork_automaton.neural.ppo import PPOTrainer
+    from servo.neural.ppo import PPOTrainer
+    from servo.neural.serialization import load_record
     with args.fixture.open('rb') as stream:
-        fixture = pickle.load(stream)
+        fixture = load_record(stream)
     if fixture.get('version') != 1 or digest(args.checkpoint) != fixture['checkpoint_sha256']:
         raise ValueError('Fixture format or checkpoint hash mismatch')
     current_sources = source_hashes()
@@ -381,8 +382,8 @@ def measure(args, tf, device, report):
 
 async def neural_games(args, tf, device, report):
     import numpy as np
-    from patchwork_automaton.neural.batching import InferenceBatcher, example_batch, input_signature, pack_requests
-    from patchwork_automaton.rl.rustmage_experiment import run_games
+    from servo.neural.batching import InferenceBatcher, example_batch, input_signature, pack_requests
+    from servo.rl.rustmage_experiment import run_games
     model, placements = load_model(args.checkpoint, device)
     original = [np.asarray(variable).copy() for variable in model.variables]
 

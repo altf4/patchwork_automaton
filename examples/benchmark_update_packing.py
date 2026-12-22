@@ -18,13 +18,13 @@ def run(args):
     import numpy as np
     import keras
     import tensorflow as tf
-    from patchwork_automaton.neural.devices import configure_runtime,device_scope
-    from patchwork_automaton.neural.experiment import load_checkpoint,read_trajectory
-    from patchwork_automaton.neural.features import collate
-    from patchwork_automaton.neural.packed_rollouts import NumericRollout,PolicyBatchCache
-    from patchwork_automaton.neural.rollout_cache import IndexedTrajectories,RolloutCache
-    from patchwork_automaton.neural.ppo import normalized_advantages
-    from patchwork_automaton.neural.batching import input_signature
+    from servo.neural.devices import configure_runtime,device_scope
+    from servo.neural.experiment import load_checkpoint,read_trajectory
+    from servo.neural.features import collate
+    from servo.neural.packed_rollouts import NumericRollout,PolicyBatchCache
+    from servo.neural.rollout_cache import IndexedTrajectories,RolloutCache
+    from servo.neural.ppo import normalized_advantages
+    from servo.neural.batching import input_signature
     from examples.benchmark_fused_gru import compare_arrays,graph_ops
     from examples.train_rustmage import array_digest
     import tempfile

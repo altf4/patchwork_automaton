@@ -1,7 +1,7 @@
 import unittest
 
-from patchwork_automaton.core import Handle, ObjectView
-from patchwork_automaton.semantics import (
+from servo.core import Handle, ObjectView
+from servo.semantics import (
     Ability, AbilityKind, CardSemantics, Color, Cost, CostKind, Coverage,
     Effect, EffectKind, INITIAL_CARDS, Keyword, ObjectFilter, Quantity,
     QuantityKind, Recipient, UNKNOWN_CARD, encode_card, lookup_visible,

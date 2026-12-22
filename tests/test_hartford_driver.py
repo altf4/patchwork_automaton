@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 from examples.train_hartford_ppo import (CHECKPOINT_FILES, atomic_json, checkpoint_hashes,
     collect_round, configuration, parser, read_collection, restore_history, run, settle_all)
-from patchwork_automaton.baselines.standard_decks import HARTFORD_DECKS
-from patchwork_automaton.rl.hartford_schedule import training_schedule, evaluation_game_count
+from servo.baselines.standard_decks import HARTFORD_DECKS
+from servo.rl.hartford_schedule import training_schedule, evaluation_game_count
 
 
 class Recorder:

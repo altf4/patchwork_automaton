@@ -2,8 +2,8 @@
 from collections import Counter, defaultdict
 import unittest
 
-from patchwork_automaton.rl.standard_ppo import schedule
-from patchwork_automaton.rl.standard_selfplay_schedule import (
+from servo.rl.standard_ppo import schedule
+from servo.rl.standard_selfplay_schedule import (
     assign_opponents, snapshot_round_for_round)
 
 

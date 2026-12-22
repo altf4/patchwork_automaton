@@ -282,7 +282,7 @@ def run(manifest):
                   'round-40':training/'checkpoints/round-0040/policy.keras'}
         confirmation={name:evaluate(manifest,path,output/f'confirmation-{name}.json',manifest['confirmation_seed'])
                       for name,path in policies.items()}
-        from patchwork_automaton.neural.rustmage_evaluation import paired_match_improvement
+        from servo.neural.rustmage_evaluation import paired_match_improvement
         comparison={name:paired_match_improvement(confirmation[base]['games'],confirmation[candidate]['games'])
                     for name,base,candidate in [('primary-40k-minus-4k','round-4','round-40'),
                        ('40k-minus-imitation','imitation','round-40'),('4k-minus-imitation','imitation','round-4')]}

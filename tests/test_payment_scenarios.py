@@ -1,7 +1,7 @@
 """Payment mechanics, truthful cancellation recovery and two legal Blaze targets."""
 import unittest
 from test_neural import AVAILABLE
-from patchwork_automaton.backends.xmage_choices import choices,encode_response
+from servo.backends.xmage_choices import choices,encode_response
 
 
 class PoolProtocolTests(unittest.TestCase):
@@ -22,9 +22,9 @@ class PoolProtocolTests(unittest.TestCase):
 class PaymentTests(unittest.TestCase):
     def test_teachers_execute_all_payment_branches_and_encode_each_step(self):
         import numpy as np
-        from patchwork_automaton.neural.curriculum import PAYMENT_TASKS,make_episode
-        from patchwork_automaton.neural.features import Encoder
-        from patchwork_automaton.core import Response
+        from servo.neural.curriculum import PAYMENT_TASKS,make_episode
+        from servo.neural.features import Encoder
+        from servo.core import Response
         branches=set()
         for heldout in (False,True):
             for task in PAYMENT_TASKS:
@@ -51,8 +51,8 @@ class PaymentTests(unittest.TestCase):
 
     def test_tapping_does_not_skip_the_manual_pool_step(self):
         import numpy as np
-        from patchwork_automaton.neural.payment_scenarios import PaymentEpisode
-        from patchwork_automaton.core import Response
+        from servo.neural.payment_scenarios import PaymentEpisode
+        from servo.core import Response
         for seed in range(15):
             episode=PaymentEpisode('tap_then_spend',np.random.default_rng(seed))
             while episode.stage!='payment' or not any(episode.pool.values()):
@@ -63,8 +63,8 @@ class PaymentTests(unittest.TestCase):
 
     def test_wrong_pool_color_makes_no_progress_but_can_recover(self):
         import numpy as np
-        from patchwork_automaton.neural.payment_scenarios import PaymentEpisode
-        from patchwork_automaton.core import Response
+        from servo.neural.payment_scenarios import PaymentEpisode
+        from servo.core import Response
         episode=next(e for seed in range(30) if (e:=PaymentEpisode('spend_pool',np.random.default_rng(seed))).spell_name=='Boros Charm')
         debt=dict(episode.debt);pool=dict(episode.pool)
         wrong='WHITE' if episode.wanted=='red' else 'RED'
@@ -76,8 +76,8 @@ class PaymentTests(unittest.TestCase):
 
     def test_cancel_returns_the_card_and_pass_ends_retry_sequence(self):
         import numpy as np
-        from patchwork_automaton.neural.payment_scenarios import PaymentEpisode
-        from patchwork_automaton.core import Response
+        from servo.neural.payment_scenarios import PaymentEpisode
+        from servo.core import Response
         episode=next(e for seed in range(30) if not (e:=PaymentEpisode('cancel_retry',np.random.default_rng(seed))).payable)
         if episode.stage=='payment':episode.step(Response('no'))
         for _ in range(3):
@@ -91,8 +91,8 @@ class PaymentTests(unittest.TestCase):
 
     def test_blaze_cancel_is_recoverable_and_wrong_creature_can_lose(self):
         import numpy as np
-        from patchwork_automaton.neural.payment_scenarios import PaymentEpisode
-        from patchwork_automaton.core import Response
+        from servo.neural.payment_scenarios import PaymentEpisode
+        from servo.core import Response
         episode=next(e for seed in range(30) if (e:=PaymentEpisode('blaze_targets',np.random.default_rng(seed))).blocker)
         episode.step(Response('object:'+episode.bolt));episode.step(Response('object:'+episode.other))
         self.assertIsNone(episode.step(Response('no')))
@@ -103,8 +103,8 @@ class PaymentTests(unittest.TestCase):
 
     def test_nonlethal_blaze_finishes_the_task_without_zeroing_life_or_killing_a_two_toughness_creature(self):
         import numpy as np
-        from patchwork_automaton.neural.payment_scenarios import PaymentEpisode
-        from patchwork_automaton.core import Response
+        from servo.neural.payment_scenarios import PaymentEpisode
+        from servo.core import Response
         episode=next(e for seed in range(30) if (e:=PaymentEpisode('blaze_targets',np.random.default_rng(seed))).completion)
         life=episode.enemy_life;count=len(episode.nuisance)
         while not episode.terminal:episode.step(Response(sorted(episode.oracle_options())[0]))
@@ -115,9 +115,9 @@ class PaymentTests(unittest.TestCase):
 
     def test_baseline_understands_the_new_pool_response(self):
         import numpy as np
-        from patchwork_automaton.neural.payment_scenarios import PaymentEpisode
-        from patchwork_automaton.baselines.modern_burn import BurnBaseline
-        from patchwork_automaton.core import Response
+        from servo.neural.payment_scenarios import PaymentEpisode
+        from servo.baselines.modern_burn import BurnBaseline
+        from servo.core import Response
         for seed in range(12):
             episode=PaymentEpisode('spend_pool',np.random.default_rng(seed))
             baseline=BurnBaseline()
@@ -128,8 +128,8 @@ class PaymentTests(unittest.TestCase):
 
     def test_pool_candidate_colors_are_numeric_and_reference_own_player(self):
         import numpy as np
-        from patchwork_automaton.neural.payment_scenarios import PaymentEpisode
-        from patchwork_automaton.neural.features import Encoder,ABILITY_ID_SLICE
+        from servo.neural.payment_scenarios import PaymentEpisode
+        from servo.neural.features import Encoder,ABILITY_ID_SLICE
         episode=next(e for seed in range(30) if (e:=PaymentEpisode('spend_pool',np.random.default_rng(seed))).spell_name=='Boros Charm')
         encoded=Encoder().encode(episode.observation())
         positions={o.id:i for i,o in enumerate(encoded.options)}

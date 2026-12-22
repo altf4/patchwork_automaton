@@ -10,8 +10,8 @@ class GradientCheckTests(unittest.TestCase):
         import keras
         import numpy as np
         import tensorflow as tf
-        from patchwork_automaton.neural.batching import example_batch
-        from patchwork_automaton.neural.ppo import PPOTrainer
+        from servo.neural.batching import example_batch
+        from servo.neural.ppo import PPOTrainer
 
         class TinyNetwork(keras.Model):
             memory_size = 2
@@ -78,7 +78,7 @@ class GradientCheckTests(unittest.TestCase):
     def test_empty_and_mixed_float_dtypes_have_one_assertion(self):
         import numpy as np
         import tensorflow as tf
-        from patchwork_automaton.neural.ppo import _assert_finite_gradients
+        from servo.neural.ppo import _assert_finite_gradients
         for dtype in (tf.float16, tf.bfloat16, tf.float32, tf.float64):
             with self.subTest(dtype=dtype.name):
                 self.assertTrue(bool(_assert_finite_gradients(
@@ -98,7 +98,7 @@ class GradientCheckTests(unittest.TestCase):
     def test_finite_updates_match_legacy_checks_weights_both_adams_and_rng(self):
         import numpy as np
         import tensorflow as tf
-        from patchwork_automaton.neural import ppo
+        from servo.neural import ppo
 
         def legacy(gradients, message):
             checked = [tf.debugging.assert_all_finite(g, message) for g in gradients]

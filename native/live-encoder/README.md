@@ -10,6 +10,6 @@ The build uses RustMage's resource guard and an offline Cargo cache.
 Set `RUSTMAGE_ROOT` if the engine checkout is outside `.local/rustmage`.
 
 Game workers load the library from `.local/live-encoder-target/release`.
-Set `PATCHWORK_NATIVE_ENCODER_LIBRARY` to use an explicit library path.
-Use `PATCHWORK_NATIVE_ENCODER=verify` to check each decision against the Python
-encoder or `PATCHWORK_NATIVE_ENCODER=python` to run the reference encoder alone.
+Set `SERVO_NATIVE_ENCODER_LIBRARY` to use an explicit library path.
+Use `SERVO_NATIVE_ENCODER=verify` to check each decision against the Python
+encoder or `SERVO_NATIVE_ENCODER=python` to run the reference encoder alone.

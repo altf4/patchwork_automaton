@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
-os.environ.setdefault('PATCHWORK_OBSERVATION_PIPELINE', 'python')
+os.environ.setdefault('SERVO_OBSERVATION_PIPELINE', 'python')
 os.environ.setdefault('KERAS_BACKEND', 'tensorflow')
 os.environ.setdefault('TF_ENABLE_ONEDNN_OPTS', '0')
 os.environ.setdefault('TF_NUM_INTRAOP_THREADS', '2')
@@ -37,16 +37,16 @@ def main():
 
     import numpy as np
     import tensorflow as tf
-    from patchwork_automaton.backends.rustmage import RustMageMatch, domain_action, _plain
-    from patchwork_automaton.baselines.standard import StandardAggro
-    from patchwork_automaton.baselines.standard_tactical import StandardTactical
-    from patchwork_automaton.baselines.standard_decks import standard_deck
-    from patchwork_automaton.neural.batching import example_batch, input_signature, pack_requests
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope
-    from patchwork_automaton.neural.rustmage_observation import learning_observation
-    from patchwork_automaton.neural.standard_inference import StandardInferencePolicy
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.replay.record import visible_snapshot
+    from servo.backends.rustmage import RustMageMatch, domain_action, _plain
+    from servo.baselines.standard import StandardAggro
+    from servo.baselines.standard_tactical import StandardTactical
+    from servo.baselines.standard_decks import standard_deck
+    from servo.neural.batching import example_batch, input_signature, pack_requests
+    from servo.neural.devices import configure_runtime, device_scope
+    from servo.neural.rustmage_observation import learning_observation
+    from servo.neural.standard_inference import StandardInferencePolicy
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.replay.record import visible_snapshot
 
     configure_runtime('cpu', hide_gpu=True)
     class Batcher:

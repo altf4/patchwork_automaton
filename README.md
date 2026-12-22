@@ -1,6 +1,6 @@
-# Patchwork Automaton
+# Servo
 
-Patchwork Automaton is an experimental AI player for *Magic: The Gathering*.
+Servo is an experimental AI player for *Magic: The Gathering*.
 The same bot plays a wide range of Standard decks, from aggressive decks
 that try to win in a few turns to control decks built for a long game.
 
@@ -16,7 +16,7 @@ cast a creature during combat and block. Even if the attack gets through,
 the attacker might be needed on defense next turn.
 
 Suppose the bot’s neural network proposes attacking. A
-[second network](src/patchwork_automaton/belief/shared/) uses clues like
+[second network](src/servo/belief/shared/) uses clues like
 the lands the opponent has played and the spells they’ve cast to estimate
 what might be in their deck and hand. It can only use information available
 to the player.
@@ -30,9 +30,16 @@ holding back has a clear advantage on average.
 
 ## The software behind the games
 
-The [Python library](src/patchwork_automaton/) gives scripted and learned
+The [Python library](src/servo/) gives scripted and learned
 players a common way to see the game and choose legal actions across Magic
 Online, XMage, and RustMage. The [Rust search player](native/belief-search/)
 uses RustMage for the simulations and games described here. The
 [training code](native/search-learner/) uses completed self-play games to
 update the networks.
+
+## Python setup
+
+From the repository root, run `python3 -m pip install -e .` and use
+`import servo`. Project-specific environment variables now use the
+`SERVO_` prefix. If you use [native playback](benchmarks/direct-standard/README.md),
+rebuild the libraries so their filenames match the Python loaders.

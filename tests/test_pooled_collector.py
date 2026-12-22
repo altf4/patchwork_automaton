@@ -9,8 +9,8 @@ import unittest
 
 import numpy as np
 
-from patchwork_automaton.neural.inference_processes import weights_digest
-from patchwork_automaton.neural.pooled_collector import PooledGameCollector, export_weights
+from servo.neural.inference_processes import weights_digest
+from servo.neural.pooled_collector import PooledGameCollector, export_weights
 
 
 class Model:
@@ -155,7 +155,7 @@ class PooledCollectorTests(unittest.TestCase):
 
     def test_real_exchange_producer_and_collector_agree_on_full_round_schema(self):
         from examples.produce_rustmage_rollouts import LaptopRolloutProducer
-        from patchwork_automaton.neural.rollout_exchange import RolloutExchange
+        from servo.neural.rollout_exchange import RolloutExchange
         exchange = RolloutExchange(self.config['exchange_root'])
         config = dict(self.config, grace_seconds=3.)
         pool = PooledGameCollector(self.inner, self.model, config=config, exchange=exchange)

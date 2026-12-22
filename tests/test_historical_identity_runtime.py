@@ -8,12 +8,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from patchwork_automaton.core import Handle, Option
-from patchwork_automaton.errors import UnsupportedInteraction
-from patchwork_automaton.neural.compact_identity import IdentityEncoder, VERSION as IDENTITY
-from patchwork_automaton.neural.rustmage_observation import learning_observation
-from patchwork_automaton.neural.standard_inference import StandardInferencePolicy
-from patchwork_automaton.hartford.historical_identity_runtime import (
+from servo.core import Handle, Option
+from servo.errors import UnsupportedInteraction
+from servo.neural.compact_identity import IdentityEncoder, VERSION as IDENTITY
+from servo.neural.rustmage_observation import learning_observation
+from servo.neural.standard_inference import StandardInferencePolicy
+from servo.hartford.historical_identity_runtime import (
     Runtime213IdentityEncoder, VERSION, MAX_CANDIDATES, contract,
 )
 
@@ -118,7 +118,7 @@ def test_worker_requires_explicit_projection_marker_and_receipt_describes_loss()
 
 
 def test_projection_marker_reaches_only_the_marked_selfplay_worker(monkeypatch):
-    from patchwork_automaton.rl import standard_selfplay_processes as processes
+    from servo.rl import standard_selfplay_processes as processes
     metadata = []
     monkeypatch.setattr(processes, 'InferenceProcessGroup', lambda *args, **kwargs: object())
     monkeypatch.setattr(processes, 'ProcessPoolExecutor',

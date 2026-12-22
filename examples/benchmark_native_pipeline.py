@@ -43,9 +43,9 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     output = args.output.resolve()
     sources = list((root/'native/observation-pipeline/src').glob('*.rs'))
-    sources += list((root/'src/patchwork_automaton/neural').glob('*.py'))
-    sources += list((root/'src/patchwork_automaton/rl').glob('rustmage*.py'))
-    sources += [root/'src/patchwork_automaton/backends/rustmage.py', root/'examples/train_rustmage.py', Path(__file__).resolve(),
+    sources += list((root/'src/servo/neural').glob('*.py'))
+    sources += list((root/'src/servo/rl').glob('rustmage*.py'))
+    sources += [root/'src/servo/backends/rustmage.py', root/'examples/train_rustmage.py', Path(__file__).resolve(),
                 root/'native/observation-pipeline/Cargo.toml', root/'native/observation-pipeline/Cargo.lock']
     hashes = {str(path.relative_to(root)): sha(path) for path in sources}
     env = dict(os.environ, CUDA_VISIBLE_DEVICES='-1', KERAS_BACKEND='tensorflow',
@@ -58,7 +58,7 @@ def main():
                   source_sha256=hashes,
                   library_sha256={name:sha(root/name) for name in (
                       '.local/rustmage/target/release/librustmage.so',
-                      '.local/observation-target/release/libpatchwork_observation_pipeline.so')},
+                      '.local/observation-target/release/libservo_observation_pipeline.so')},
                   runtime={k:env[k] for k in ('CUDA_VISIBLE_DEVICES','TF_NUM_INTRAOP_THREADS','TF_NUM_INTEROP_THREADS','TF_ENABLE_ONEDNN_OPTS')},
                   trials=[])
     atomic(output/'summary.json', report)

@@ -4,12 +4,12 @@ from dataclasses import replace
 import struct
 import unittest
 
-from patchwork_automaton import (CardSelection, ChoiceCatalog, DeckItem, Disconnected, GameEnded,
+from servo import (CardSelection, ChoiceCatalog, DeckItem, Disconnected, GameEnded,
     ManaChoice, MTGOClient, PlayerStops, PromptChoice, SelectorChoice, StaleDecision,
     Step, UnsupportedInteraction, YieldControl, YieldPreference)
-from patchwork_automaton.controls import stop_payload
-from patchwork_automaton.game import challenge_payload
-from patchwork_automaton.protocol import Cursor, ProtocolError, array
+from servo.controls import stop_payload
+from servo.game import challenge_payload
+from servo.protocol import Cursor, ProtocolError, array
 from test_client import Backend, state_packet
 import test_interactions as fixtures
 from test_interactions import ACTION, attrs, element, packet, prompt, targeted, thing, ui
@@ -207,7 +207,7 @@ class MechanicsTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(game.observation.unknown_elements)
 
     async def test_wildcard_creature_subtype_is_universal(self):
-        from patchwork_automaton.properties import PROPERTY_IDS
+        from servo.properties import PROPERTY_IDS
         catalog=ChoiceCatalog(definitions={1000:{'creature_types':('Elf',)}})
         game,_=await self.make_game(prompt(),thing(200,CREATURE_TYPEID0=PROPERTY_IDS['GROUPMATCH_WILDCARD']),catalog=catalog)
         self.assertEqual(game.observation.objects[200].properties['creature_types'],('*',))
@@ -267,7 +267,7 @@ class MechanicsTests(unittest.IsolatedAsyncioTestCase):
 
 class MalformedStateTests(unittest.TestCase):
     def test_new_state_families_reject_truncated_or_invalid_arrays(self):
-        from patchwork_automaton.state import State
+        from servo.state import State
         for kind,data in ((10,b'\1\2'),(10,bytes([1,1])+struct.pack('<IBII',0,3,1,1)),
                           (11,struct.pack('<i',-1)),(11,struct.pack('<iiB',1,4,1)+b'unterminated'),
                           (12,b'\0'+struct.pack('<I',1)+b'\0\0'),(12,b'\0'+struct.pack('<I',0xffffffff))):

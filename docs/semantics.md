@@ -1,6 +1,6 @@
 # Numerical card and ability semantics
 
-`patchwork_automaton.semantics` implements the initial parameterized annotation
+`servo.semantics` implements the initial parameterized annotation
 schema for a non-language policy. It has no TensorFlow dependency and does not
 execute effects, infer legality, or change backend observations/submissions.
 
@@ -11,7 +11,7 @@ destination and optional keyword/counter/template identity. Integers are enum
 IDs or numeric values; no prompt prose or card text enters encoded features.
 
 ```python
-from patchwork_automaton.semantics import lookup_visible, encode_card
+from servo.semantics import lookup_visible, encode_card
 
 # obj is an ObjectView from the acting seat's common Observation.
 features = encode_card(lookup_visible(obj))
@@ -70,7 +70,7 @@ properties with printed defaults and pretend they are verified current state.
 ## Burn review and coverage
 
 The reviewed source IDs, URLs, Oracle-text hashes, coverage and limitations are
-in [`burn-semantics-review.json`](../src/patchwork_automaton/data/burn-semantics-review.json).
+in [`burn-semantics-review.json`](../src/servo/data/burn-semantics-review.json).
 Fifteen of the 26 deck identities have complete base-feature coverage; eleven
 remain partial. Partial records still supply reviewed costs, effects, keywords
 and rule qualifiers. Keyword coverage refers to the supported `Keyword`

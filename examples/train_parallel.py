@@ -19,13 +19,13 @@ import shutil
 import time
 import numpy as np
 
-from patchwork_automaton.baselines.modern_burn import BurnBaseline, modern_burn_deck
-from patchwork_automaton.neural.policy import NeuralPolicy, untrained_policy
-from patchwork_automaton.neural.batching import BatchedPolicy, InferenceBatcher
-from patchwork_automaton.neural.experiment import (TrajectoryWriter, StreamingTrainer,
+from servo.baselines.modern_burn import BurnBaseline, modern_burn_deck
+from servo.neural.policy import NeuralPolicy, untrained_policy
+from servo.neural.batching import BatchedPolicy, InferenceBatcher
+from servo.neural.experiment import (TrajectoryWriter, StreamingTrainer,
     atomic_json, save_checkpoint, load_checkpoint, make_trainer)
-from patchwork_automaton.neural.training import terminal_reward
-from patchwork_automaton.rl import XMageSelfPlay, EpisodeEnd
+from servo.neural.training import terminal_reward
+from servo.rl import XMageSelfPlay, EpisodeEnd
 
 
 def thaw(value):

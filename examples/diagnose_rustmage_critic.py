@@ -17,10 +17,10 @@ from pathlib import Path
 import numpy as np
 import tensorflow as tf
 import keras
-from patchwork_automaton.neural.experiment import read_trajectory, make_trainer, atomic_json
-from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
-from patchwork_automaton.neural.features import collate
-from patchwork_automaton.neural.batching import input_signature, example_batch
+from servo.neural.experiment import read_trajectory, make_trainer, atomic_json
+from servo.neural.rustmage_policy import RustMagePolicy
+from servo.neural.features import collate
+from servo.neural.batching import input_signature, example_batch
 
 
 def run(args):

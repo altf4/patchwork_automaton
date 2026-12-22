@@ -13,10 +13,10 @@ import time
 
 from . import train_rustmage  # CPU environment before TensorFlow imports.
 import numpy as np
-from patchwork_automaton.neural.experiment import atomic_json, make_trainer
-from patchwork_automaton.neural.rustmage_policy import RustMagePolicy
-from patchwork_automaton.neural.validation import GameValidator, split_games, training_normalization
-from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
+from servo.neural.experiment import atomic_json, make_trainer
+from servo.neural.rustmage_policy import RustMagePolicy
+from servo.neural.validation import GameValidator, split_games, training_normalization
+from servo.rl.rustmage_processes import ProcessGameCollector
 
 
 def digest(path):
@@ -69,9 +69,9 @@ async def run(args):
                 reason='Baseline lacked combat damage assignment; entire group rerun after coverage fix'))
     result.setdefault('invocations',[]).append(dict(resume=args.resume,
         code_sha256={str(p):digest(p) for p in [Path(__file__),
-            Path('src/patchwork_automaton/baselines/foundations.py'),
-            Path('src/patchwork_automaton/neural/validation.py'),
-            Path('src/patchwork_automaton/rl/rustmage_experiment.py')]}))
+            Path('src/servo/baselines/foundations.py'),
+            Path('src/servo/neural/validation.py'),
+            Path('src/servo/rl/rustmage_experiment.py')]}))
     result['training_config']=report['config']
     result['library_sha256']=report.get('library_sha256')
     result['encoder']=report.get('encoder')

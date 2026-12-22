@@ -16,12 +16,12 @@ if AVAILABLE:
     import numpy as np
     import keras
     import tensorflow as tf
-    from patchwork_automaton.neural.features import Encoder, collate
-    from patchwork_automaton.neural.policy import NeuralPolicy, untrained_policy, digit_options, distribution_bounds
-    from patchwork_automaton.neural.history import History
-    from patchwork_automaton.semantics import INITIAL_CARDS
-from patchwork_automaton.core import (Handle, DecisionToken, Decision, Option, Observation, ObjectView, PlayerView)
-from patchwork_automaton.errors import StaleDecision
+    from servo.neural.features import Encoder, collate
+    from servo.neural.policy import NeuralPolicy, untrained_policy, digit_options, distribution_bounds
+    from servo.neural.history import History
+    from servo.semantics import INITIAL_CARDS
+from servo.core import (Handle, DecisionToken, Decision, Option, Observation, ObjectView, PlayerView)
+from servo.errors import StaleDecision
 
 
 def observation(generation=1):
@@ -157,6 +157,11 @@ class ModelTests(unittest.TestCase):
                                        np.asarray(loaded.model(self.batch)['logits']), atol=1.e-6)
             with self.assertRaises(ValueError):
                 NeuralPolicy.load(path, encoder=Encoder({}))
+
+    def test_saved_model_names_survive_the_package_rename(self):
+        model = type(self.policy.model)
+        self.assertIs(keras.saving.get_registered_object('patchwork>PolicyNetwork'), model)
+        self.assertEqual(keras.saving.get_registered_name(model), 'servo>PolicyNetwork')
 
     def test_actual_policy_selects_bounded_integer_and_distribution(self):
         policy = NeuralPolicy(self.policy.model, seed=5)

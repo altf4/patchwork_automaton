@@ -12,32 +12,13 @@ from pathlib import Path
 from unittest.mock import patch
 import numpy as np
 
-from patchwork_automaton.neural.batching import InferenceBatcher
-from patchwork_automaton.neural.standard_policy import StandardPolicy
-from patchwork_automaton.replay.experiment_d_training import configure_workers
-from patchwork_automaton.replay.native_playback import (
-    RustNativeEncoder,
-    _direct_projection,
-    _json_value,
-)
-from patchwork_automaton.rl.standard_imitation import play_standard_game
-from patchwork_automaton.belief.observer import RustMageObserver
-from patchwork_automaton.belief.shared.api import JointSampler
-from patchwork_automaton.belief.position import UnsupportedPosition
-from patchwork_automaton.rl import standard_imitation as driver
-from patchwork_automaton.belief.sampler import check_position
-from patchwork_automaton.belief.schema import digest
+from servo.belief.observer import RustMageObserver
+from servo.belief.shared.api import JointSampler
+from servo.belief.position import UnsupportedPosition
+from servo.belief.sampler import check_position
+from servo.belief.schema import digest
 
 from export import ACTORS
-
-
-def encode(value):
-    return (
-        json.dumps(
-            value, default=_json_value, ensure_ascii=False, allow_nan=False, separators=(',', ':')
-        )
-        + '\n'
-    )
 
 
 def reference(sampler, p):
@@ -66,6 +47,27 @@ def reference(sampler, p):
 
 
 async def main(args):
+    # Playback, including its environment variables, belongs to the archived
+    # match-v6 project. Only the belief reader comes from this checkout.
+    from patchwork_automaton.neural.batching import InferenceBatcher
+    from patchwork_automaton.neural.standard_policy import StandardPolicy
+    from patchwork_automaton.replay.experiment_d_training import configure_workers
+    from patchwork_automaton.replay.native_playback import (
+        RustNativeEncoder,
+        _direct_projection,
+        _json_value,
+    )
+    from patchwork_automaton.rl.standard_imitation import play_standard_game
+    from patchwork_automaton.rl import standard_imitation as driver
+
+    def encode(value):
+        return (
+            json.dumps(
+                value, default=_json_value, ensure_ascii=False, allow_nan=False, separators=(',', ':')
+            )
+            + '\n'
+        )
+
     os.environ.update(
         AUTOTAP_ARM='on', PATCHWORK_PAYMENT_MENU_ARM='native', PATCHWORK_STANDARD_PLAYBACK='direct'
     )

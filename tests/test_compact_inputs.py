@@ -1,7 +1,7 @@
 """The compact representation must reconstruct exact original tensor bytes."""
 import unittest
 import numpy as np
-from patchwork_automaton.neural.compact_inputs import compact_array,SparseInput
+from servo.neural.compact_inputs import compact_array,SparseInput
 
 
 class CompactInputTests(unittest.TestCase):

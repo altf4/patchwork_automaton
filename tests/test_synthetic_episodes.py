@@ -7,8 +7,8 @@ from test_neural import AVAILABLE
 class EpisodeTests(unittest.TestCase):
     def test_charm_counterfactual_changes_debt_not_card_or_board_identity(self):
         import numpy as np
-        from patchwork_automaton.neural.episodes import CastBoltEpisode
-        from patchwork_automaton.neural.features import Encoder
+        from servo.neural.episodes import CastBoltEpisode
+        from servo.neural.features import Encoder
         left=CastBoltEpisode(np.random.default_rng(12),payment_only=True,mana_color='red',charm=True)
         right=CastBoltEpisode(np.random.default_rng(12),payment_only=True,mana_color='white',charm=True)
         a=Encoder().encode(left.observation()).arrays;b=Encoder().encode(right.observation()).arrays
@@ -16,15 +16,15 @@ class EpisodeTests(unittest.TestCase):
         self.assertEqual(np.count_nonzero(a['context']!=b['context']),2)
     def test_charm_uses_the_actual_remaining_white_debt(self):
         import numpy as np
-        from patchwork_automaton.neural.episodes import CastBoltEpisode
-        from patchwork_automaton.backends.xmage_prompts import prompt_metadata
+        from servo.neural.episodes import CastBoltEpisode
+        from servo.backends.xmage_prompts import prompt_metadata
         episode=CastBoltEpisode(np.random.default_rng(3),payment_only=True,mana_color='white')
         self.assertEqual(prompt_metadata(episode.method,episode.data)['mana_cost']['white'],1)
         while not episode.terminal:episode.step(self.oracle_response(episode))
         self.assertEqual(episode.reward,1.)
         self.assertEqual(episode.enemy_life,8)
     def oracle_response(self,episode,*,target_self=False):
-        from patchwork_automaton.core import Response
+        from servo.core import Response
         stage=episode.stage
         if stage=='priority':
             option='no' if episode.unpayable else 'object:'+(episode.land if episode.land in episode.hand else episode.bolt)
@@ -36,9 +36,9 @@ class EpisodeTests(unittest.TestCase):
 
     def test_full_casts_and_payments_are_terminal_only_and_protocol_encodable(self):
         import numpy as np
-        from patchwork_automaton.neural.episodes import CastBoltEpisode
-        from patchwork_automaton.neural.features import Encoder
-        from patchwork_automaton.backends.xmage_prompts import prompt_metadata
+        from servo.neural.episodes import CastBoltEpisode
+        from servo.neural.features import Encoder
+        from servo.backends.xmage_prompts import prompt_metadata
         seen=set()
         for heldout in (False,True):
             for payment_only in (False,True):
@@ -61,8 +61,8 @@ class EpisodeTests(unittest.TestCase):
 
     def test_unpayable_pass_and_wrong_target_goals(self):
         import numpy as np
-        from patchwork_automaton.core import Response
-        from patchwork_automaton.neural.episodes import CastBoltEpisode
+        from servo.core import Response
+        from servo.neural.episodes import CastBoltEpisode
         for action,expected in [('pass',1.),('cast',-1.)]:
             episode=CastBoltEpisode(np.random.default_rng(3),unpayable=True)
             self.assertEqual(episode.step(Response('no' if action=='pass' else 'object:'+episode.bolt)),expected)
@@ -73,8 +73,8 @@ class EpisodeTests(unittest.TestCase):
 
     def test_wrong_color_cannot_resolve_and_unoffered_actions_are_rejected(self):
         import numpy as np
-        from patchwork_automaton.core import Response
-        from patchwork_automaton.neural.episodes import CastBoltEpisode
+        from servo.core import Response
+        from servo.neural.episodes import CastBoltEpisode
         episode=CastBoltEpisode(np.random.default_rng(5),heldout=True,payment_only=True)
         with self.assertRaises(ValueError):episode.step(Response('invented'))
         self.assertIsNone(episode.step(Response('object:'+episode.land)))

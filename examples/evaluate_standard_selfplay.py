@@ -14,14 +14,14 @@ import json
 import os
 from pathlib import Path
 
-os.environ.setdefault('PATCHWORK_OBSERVATION_PIPELINE', 'python')
+os.environ.setdefault('SERVO_OBSERVATION_PIPELINE', 'python')
 os.environ.setdefault('KERAS_BACKEND', 'tensorflow')
 os.environ.setdefault('TF_ENABLE_ONEDNN_OPTS', '0')
 os.environ.setdefault('TF_NUM_INTRAOP_THREADS', '2')
 os.environ.setdefault('TF_NUM_INTEROP_THREADS', '2')
 os.environ.setdefault('TF_CPP_MIN_LOG_LEVEL', '3')
 
-from patchwork_automaton.baselines.standard_decks import STANDARD_DECKS
+from servo.baselines.standard_decks import STANDARD_DECKS
 
 
 MODES = ('sampled', 'greedy')
@@ -139,14 +139,14 @@ def read_rows(path, jobs, deck, opponent):
 
 
 def manifest(args, checkpoint):
-    from patchwork_automaton.baselines import standard, standard_tactical
-    from patchwork_automaton.rl.standard_imitation import playback_mode
+    from servo.baselines import standard, standard_tactical
+    from servo.rl.standard_imitation import playback_mode
     source = Path(standard.__file__)
     tactical_source = Path(standard_tactical.__file__)
     mode = playback_mode()
     direct_hash = None
     if mode == 'direct':
-        from patchwork_automaton.neural.direct_standard import library_path
+        from servo.neural.direct_standard import library_path
         direct_hash = sha256(library_path())
     return dict(schema=1, checkpoint=str(checkpoint.resolve()), checkpoint_sha256=sha256(checkpoint),
                 label=args.label, opponent=args.opponent, games_per_cell=args.games_per_cell,
@@ -158,10 +158,10 @@ def manifest(args, checkpoint):
 
 
 async def run(args):
-    from patchwork_automaton.baselines.standard_tactical import StandardTactical
-    from patchwork_automaton.neural.devices import configure_runtime, device_scope
-    from patchwork_automaton.neural.standard_policy import StandardPolicy
-    from patchwork_automaton.rl.rustmage_processes import ProcessGameCollector
+    from servo.baselines.standard_tactical import StandardTactical
+    from servo.neural.devices import configure_runtime, device_scope
+    from servo.neural.standard_policy import StandardPolicy
+    from servo.rl.rustmage_processes import ProcessGameCollector
 
     checkpoint = args.checkpoint / 'policy.keras' if args.checkpoint.is_dir() else args.checkpoint
     if not checkpoint.is_file():
