@@ -9,9 +9,16 @@ use crate::{
 };
 use rustmage::ObjectRef;
 
+// A face-down exile marker is public. Its physical object reference may be private.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SlotKey {
+    Permanent(ObjectRef),
+    Exile(u64),
+}
+
 #[derive(Clone, Debug)]
 pub struct Slot {
-    pub key: ObjectRef,
+    pub key: SlotKey,
     pub kind: usize,
     pub origin: usize,
     pub known: Option<Id>,
@@ -50,7 +57,7 @@ pub struct Prediction {
 pub struct Allocation {
     pub deck: usize,
     pub hand: Vec<Id>,
-    pub faces: Vec<(ObjectRef, Id)>,
+    pub faces: Vec<(SlotKey, Id)>,
     pub rest: Vec<Id>,
 }
 pub struct Belief {

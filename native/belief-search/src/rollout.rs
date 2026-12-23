@@ -301,7 +301,7 @@ impl Line<'_> {
                 }
             }
             if let Some(names) = &mut self.names {
-                names.observe(&mut v);
+                names.observe(&mut v, &self.game);
             }
             match self
                 .pilot

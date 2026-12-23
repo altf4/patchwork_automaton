@@ -5,11 +5,10 @@ use crate::{
     bank::{Bank, Cache},
     payment::Span,
     reader::{Event, Id, Memory, Object},
-    sample::{Evidence, Slot},
+    sample::{Evidence, Slot, SlotKey},
 };
-use rustmage::{
-    Action, Card, FaceDownCause, LibraryDestination, ObjectRef, Observation, Player, Step, Zone,
-};
+use rustmage::{Action, Card, FaceDownCause, LibraryDestination, Observation, Player, Step, Zone};
+use rustmage_core::engine::SearchExile;
 use std::collections::HashMap;
 
 #[derive(Clone, Default)]
@@ -22,6 +21,33 @@ struct Order {
 }
 
 impl Order {
+    // Apply the successful moves to the old order before sync handles
+    // ordinary draws. A replacement can leave an earlier top card in place.
+    fn exile(
+        &mut self,
+        moves: &mut [(usize, u64)],
+        remaining: usize,
+        shuffle: u32,
+        known: &mut HashMap<u64, Card>,
+    ) -> Result<()> {
+        if moves.is_empty() || self.shuffle != shuffle || self.slots.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        moves.sort_unstable();
+        if self.slots.len().checked_sub(remaining) != Some(moves.len())
+            || moves.last().unwrap().0 >= self.slots.len()
+            || moves.windows(2).any(|pair| pair[0].0 == pair[1].0)
+        {
+            return Err("ambiguous_exile_order".into());
+        }
+        for &(offset, marker) in moves.iter().rev() {
+            if let Some(card) = self.slots.remove(offset) {
+                known.insert(marker, card);
+            }
+        }
+        Ok(())
+    }
+
     fn sync(&mut self, n: usize, shuffles: u32, opening: bool, top: Option<Card>) -> Result<()> {
         if self.shuffle != shuffles || opening && self.bottomed == 0 || self.slots.is_empty() {
             self.slots.clear();
@@ -97,7 +123,10 @@ pub struct Knowledge {
     mulls: [i32; 2],
     orders: [Order; 2],
     areas: [Vec<Id>; 10],
-    origins: HashMap<ObjectRef, usize>,
+    origins: HashMap<SlotKey, usize>,
+    exiles: Vec<SearchExile>,
+    // Remembering a card is independent of permission to look at it.
+    exile_cards: HashMap<u64, Card>,
 }
 
 fn clamp(n: i128) -> i32 {
@@ -138,6 +167,8 @@ impl Knowledge {
             orders: Default::default(),
             areas: Default::default(),
             origins: HashMap::new(),
+            exiles: Vec::new(),
+            exile_cards: HashMap::new(),
         }
     }
 
@@ -145,14 +176,20 @@ impl Knowledge {
         self.names = enabled.then(crate::naming::History::default);
         self
     }
-    pub fn observe(&mut self, v: &Observation, shuffles: [u32; 2], bank: &Bank) {
+    pub fn observe(
+        &mut self,
+        v: &Observation,
+        shuffles: [u32; 2],
+        bank: &Bank,
+        exiles: Result<Vec<SearchExile>>,
+    ) {
         if v.viewer == self.viewer
             && let Some(names) = &mut self.names
         {
             names.observe(v);
         }
         if self.broken.is_none()
-            && let Err(e) = self.record(v, shuffles, bank)
+            && let Err(e) = self.record(v, shuffles, bank, exiles)
         {
             self.broken = Some(e);
         }
@@ -265,7 +302,7 @@ impl Knowledge {
         {
             self.forecast_names(belief)
         } else {
-            Self::from_prompt(v, belief)
+            Self::from_prompt(v, belief, Ok(self.exiles.clone()))
         };
         let seen = self.names.as_ref().unwrap().against(self.viewer);
         crate::naming::filter(v, main, seen, &predictions);
@@ -286,9 +323,13 @@ impl Knowledge {
     /// A simulated opponent starts without its live counterpart's private
     /// history. Run the reader on its own current observation. The full
     /// prefix and cached belief of the searching seat must never be used.
-    pub fn from_prompt(v: &Observation, belief: &crate::sample::Belief) -> Vec<rustmage::CardName> {
+    pub fn from_prompt(
+        v: &Observation,
+        belief: &crate::sample::Belief,
+        exiles: Result<Vec<SearchExile>>,
+    ) -> Vec<rustmage::CardName> {
         let mut seat = Self::new(v.viewer);
-        if seat.read_view(v, [0; 2], &belief.bank).is_err() || seat.unsupported.is_some() {
+        if seat.read_view(v, [0; 2], &belief.bank, exiles).is_err() || seat.unsupported.is_some() {
             return Vec::new();
         }
         seat.forecast_names(belief)
@@ -334,21 +375,93 @@ impl Knowledge {
         &self.orders[self.viewer.index()].slots
     }
 
-    fn record(&mut self, v: &Observation, shuffles: [u32; 2], bank: &Bank) -> Result<()> {
+    pub fn exiles(&self) -> &[SearchExile] {
+        &self.exiles
+    }
+
+    pub fn own_exiles(&self) -> Vec<(u64, Option<Card>)> {
+        self.exiles
+            .iter()
+            .filter(|x| x.owner == self.viewer && x.visible.is_none())
+            .map(|x| (x.marker, self.exile_cards.get(&x.marker).copied()))
+            .collect()
+    }
+
+    fn sync_exiles(
+        &mut self,
+        v: &Observation,
+        shuffles: [u32; 2],
+        rows: Vec<SearchExile>,
+    ) -> Result<()> {
+        // Do not infer access from ownership. Only an exact reference
+        // explicitly visible to this viewer can supply a card from the arena.
+        let mut known = HashMap::new();
+        let mut moves = [vec![], vec![]];
+        for x in &rows {
+            if let Some(old) = self.exiles.iter().find(|old| old.marker == x.marker) {
+                if old.owner != x.owner {
+                    return Err("exile_owner_changed".into());
+                }
+                if let Some(&card) = self.exile_cards.get(&x.marker) {
+                    known.insert(x.marker, card);
+                }
+            } else {
+                moves[x.owner.index()].push((x.top_offset, x.marker));
+            }
+        }
+        for (i, batch) in moves.iter_mut().enumerate() {
+            self.orders[i].exile(batch, v.players[i].library_count, shuffles[i], &mut known)?;
+        }
+        for x in &rows {
+            if let Some(reference) = x.visible {
+                let obj = v
+                    .objects
+                    .iter()
+                    .find(|o| {
+                        o.reference == reference && o.zone == Zone::Exile && o.owner == x.owner
+                    })
+                    .ok_or("missing_visible_exile")?;
+                let card = rustmage::Game::search_front(obj.card);
+                if known.insert(x.marker, card).is_some_and(|c| c != card) {
+                    return Err("conflicting_exile_look".into());
+                }
+            }
+        }
+        self.exile_cards = known;
+        self.exiles = rows;
+        Ok(())
+    }
+
+    fn record(
+        &mut self,
+        v: &Observation,
+        shuffles: [u32; 2],
+        bank: &Bank,
+        exiles: Result<Vec<SearchExile>>,
+    ) -> Result<()> {
         if self.viewer != v.viewer || v.schema != 227 || v.revision != self.next {
             return Err("history_gap".into());
         }
         self.last_revision = v.revision;
         self.last_decision = v.decision;
         self.next += 1;
-        self.read_view(v, shuffles, bank)?;
-        if v.step != Step::Pregame && self.evidence.size() != self.initial {
+        self.read_view(v, shuffles, bank, exiles)?;
+        if self.unsupported.is_none()
+            && v.step != Step::Pregame
+            && self.evidence.size() != self.initial
+        {
             self.unsupported = Some("unaccounted_physical_card".into());
         }
         Ok(())
     }
 
-    fn read_view(&mut self, v: &Observation, shuffles: [u32; 2], bank: &Bank) -> Result<()> {
+    fn read_view(
+        &mut self,
+        v: &Observation,
+        shuffles: [u32; 2],
+        bank: &Bank,
+        exiles: Result<Vec<SearchExile>>,
+    ) -> Result<()> {
         self.unsupported = None;
         if v.player_control.is_some() {
             return Err("player_control".into());
@@ -360,6 +473,13 @@ impl Knowledge {
         }
         if opening && v.decision == "bottom" {
             self.bottom = v.actor.map(Player::index);
+        }
+        // Read old top offsets before Order::sync drains them. Unsupported
+        // effects still advance revision and library bookkeeping, but their
+        // private objects must not enter the public history as face-up cards.
+        match exiles {
+            Ok(rows) => self.sync_exiles(v, shuffles, rows)?,
+            Err(reason) => self.unsupported = Some(reason),
         }
         for (i, p) in v.players.iter().enumerate() {
             if p.library_count > 1000 || p.hand_count > 1000 {
@@ -383,7 +503,7 @@ impl Knowledge {
             }
             self.initial = a.hand_count + a.library_count;
         }
-        if opening {
+        if opening || self.unsupported.is_some() {
             return Ok(());
         }
         let mut now = [0; 37];
@@ -408,6 +528,13 @@ impl Knowledge {
         let mut areas: [Vec<Id>; 10] = Default::default();
         let mut refs = 0;
         for obj in &v.objects {
+            if obj.zone == Zone::Exile
+                && self.exiles.iter().any(|x| x.visible == Some(obj.reference))
+            {
+                // Represent every marked exile exactly once below, even if
+                // this seat also gets a private object in the observation.
+                continue;
+            }
             let controller = usize::from(obj.controller != foe);
             let owner = usize::from(obj.owner != foe);
             if obj.zone == Zone::Hand {
@@ -466,10 +593,11 @@ impl Knowledge {
                     if f.cause == FaceDownCause::OtherEffect {
                         self.unsupported = Some("unknown_face_rule".into());
                     }
-                    let origin = *self.origins.entry(f.object).or_insert(self.events.len());
+                    let key = SlotKey::Permanent(f.object);
+                    let origin = *self.origins.entry(key).or_insert(self.events.len());
                     if offset != 6 {
                         current.slots.push(Slot {
-                            key: f.object,
+                            key,
                             kind: if offset == 0 { 2 } else { 3 },
                             origin,
                             known: f.underlying.map(|c| bank.physical(c)),
@@ -525,6 +653,28 @@ impl Knowledge {
                 current.board.push(row);
             }
         }
+        for x in &self.exiles {
+            // The public reader sees only a face-down card in its owner's
+            // exile. Use a private known slot for the posterior when possible.
+            let seat = usize::from(x.owner != foe);
+            now[19 + seat] += 1;
+            areas[6 + seat].push(2);
+            current.board.push([2, (5 + seat) as i32, 0, 0, 0]);
+            if x.owner == foe {
+                let key = SlotKey::Exile(x.marker);
+                let known = self.exile_cards.get(&x.marker).copied();
+                if let Some(card) = known {
+                    self.seen.note(card);
+                }
+                current.slots.push(Slot {
+                    key,
+                    kind: 3,
+                    origin: *self.origins.entry(key).or_insert(self.events.len()),
+                    known: known.map(|card| bank.physical(card)),
+                    disguise: false,
+                });
+            }
+        }
         if refs != v.known_hand.len() {
             self.unsupported = Some("missing_known_hand".into());
         }
@@ -553,5 +703,77 @@ impl Knowledge {
         }
         self.evidence = current;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exile_uses_previous_library_knowledge_before_drain() {
+        let forest = Card::from_name("Forest").unwrap();
+        let island = Card::from_name("Island").unwrap();
+        let mut order = Order {
+            slots: vec![Some(forest), Some(island), None, Some(forest)],
+            shuffle: 1,
+            bottomed: 1,
+        };
+        let mut known = HashMap::new();
+        let mut partial = order.clone();
+        partial.exile(&mut [(1, 7)], 3, 1, &mut known).unwrap();
+        assert_eq!(known.remove(&7), Some(island));
+        partial.sync(3, 1, false, None).unwrap();
+        assert_eq!(partial.slots, [Some(forest), None, Some(forest)]);
+        assert!(order.exile(&mut [(1, 7)], 2, 1, &mut known).is_err());
+        order
+            .exile(&mut [(0, 3), (1, 4)], 2, 2, &mut known)
+            .unwrap();
+        assert!(known.is_empty());
+        order
+            .exile(&mut [(0, 3), (1, 4)], 2, 1, &mut known)
+            .unwrap();
+        assert_eq!(known[&3], forest);
+        assert_eq!(known[&4], island);
+        order.sync(2, 1, false, None).unwrap();
+        assert_eq!(order.slots, [None, Some(forest)]);
+    }
+
+    #[test]
+    fn remembered_exile_keeps_its_identity_without_granting_a_look() {
+        let owner = Player::P0;
+        let forest = Card::from_name("Forest").unwrap();
+        let island = Card::from_name("Island").unwrap();
+        let game = rustmage::Game::new(rustmage::Config {
+            decks: [vec![forest; 60], vec![island; 60]],
+            deck_rules: rustmage::DeckRules::Constructed,
+            starting_player: owner,
+            seed: 42,
+        })
+        .unwrap();
+        let v = game.observe(owner);
+        let marker = SearchExile {
+            marker: 7,
+            owner,
+            visible: None,
+            top_offset: 0,
+            viewers: 1 << owner.other().index(),
+            spend_any_mana: true,
+        };
+        let mut track = Knowledge::new(owner);
+        let n = v.players[0].library_count;
+        track.orders[0].slots = vec![None; n + 1];
+        track.orders[0].slots[0] = Some(forest);
+        track.sync_exiles(&v, [0; 2], vec![marker.clone()]).unwrap();
+        track.orders[0].sync(n, 0, false, None).unwrap();
+        assert_eq!(track.own_exiles(), [(7, Some(forest))]);
+        assert_eq!(track.exiles()[0].visible, None);
+
+        // A later shuffle invalidates the library order alone.
+        track.sync_exiles(&v, [1, 0], vec![marker]).unwrap();
+        assert_eq!(track.own_exiles(), [(7, Some(forest))]);
+        track.sync_exiles(&v, [1, 0], vec![]).unwrap();
+        assert!(track.own_exiles().is_empty());
+        assert!(track.exile_cards.is_empty());
     }
 }

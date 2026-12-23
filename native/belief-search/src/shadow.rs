@@ -62,7 +62,12 @@ pub fn run(dir: &Path, catalog: &Path, models: &Path, out: &Path) -> Result<()> 
         let mut attempts = 0;
         while let Some(actor) = g.actor() {
             let own = g.observe(hero);
-            tracker.observe(&own, g.search_shuffles(), &stack.belief.bank);
+            tracker.observe(
+                &own,
+                g.search_shuffles(),
+                &stack.belief.bank,
+                g.search_exiles(own.viewer),
+            );
             let other;
             let view = if actor == hero {
                 &own

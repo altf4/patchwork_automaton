@@ -112,7 +112,12 @@ pub fn run(req: Request<'_>) -> Result<()> {
         if own.revision > rev {
             return Err("passed target revision".into());
         }
-        history.observe(&own, live.search_shuffles(), &assets.belief.bank);
+        history.observe(
+            &own,
+            live.search_shuffles(),
+            &assets.belief.bank,
+            live.search_exiles(own.viewer),
+        );
         let other;
         let v = if actor == hero {
             &own

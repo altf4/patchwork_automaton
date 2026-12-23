@@ -223,7 +223,12 @@ impl<'a> Table<'a> {
                 &other
             };
             let shuffles = self.game.search_shuffles();
-            track.observe(v, shuffles, &a.assets.belief.bank);
+            track.observe(
+                v,
+                shuffles,
+                &a.assets.belief.bank,
+                self.game.search_exiles(v.viewer),
+            );
             a.player.observe_plan(v, shuffles);
         }
         let i = expected.index();

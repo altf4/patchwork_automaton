@@ -64,6 +64,22 @@ pub unsafe extern "C" fn rm_search_position(
     }
 }
 
+/// Return the viewer's exile slots as JSON. Supply one [marker, card]
+/// pair in Completion.exiled for each slot whose visible field is null.
+///
+/// # Safety
+/// The position must be live. Release the output with rm_string_free.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rm_search_exiles(position: *const SearchPosition) -> *mut c_char {
+    catch_unwind(|| {
+        let position = unsafe { position.as_ref() }?;
+        Some(output(serde_json::to_string(position.exiles()).ok()?))
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(std::ptr::null_mut())
+}
+
 /// # Safety
 /// Position must be live, completion a NUL-terminated JSON string and error
 /// writable. Use the normal rm_free for the new Session and rm_string_free

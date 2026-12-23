@@ -222,7 +222,7 @@ pub fn games(dir: &Path, fixtures: &Path, catalog: &Path, plan: &Path) -> Result
             turn_caps += 1;
             return Ok(());
         }
-        track.observe(&v, g.search_shuffles(), &b);
+        track.observe(&v, g.search_shuffles(), &b, g.search_exiles(v.viewer));
         if let Some(point) = refs.remove(&(f.game, v.revision)) {
             track.ready(&v)?;
             let mut seen = track.evidence.shown.clone();
@@ -382,6 +382,7 @@ pub fn engine() -> Result<()> {
         let completion = Completion {
             seats,
             concealed: Vec::new(),
+            exiled: Vec::new(),
             seed: 424242,
         };
         let mut bad = completion.clone();
@@ -617,7 +618,7 @@ pub fn worlds(dir: &Path, catalog: &Path, schedule: &Path, count: usize) -> Resu
         while let Some(actor) = g.actor() {
             let views = [g.observe(seat(0)), g.observe(seat(1))];
             for (k, v) in tracks.iter_mut().zip(&views) {
-                k.observe(v, g.search_shuffles(), &b.bank);
+                k.observe(v, g.search_shuffles(), &b.bank, g.search_exiles(v.viewer));
             }
             let v = &views[actor.index()];
             let m = match pilot.next(&mut g, v, &core.policy, &mut scratch, false, LIMIT)? {

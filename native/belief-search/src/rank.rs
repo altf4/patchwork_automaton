@@ -100,7 +100,12 @@ impl Ranker<'_> {
         let mut tried = 0;
         while let Some(actor) = g.actor() {
             let v = g.observe(hero);
-            tracker.observe(&v, g.search_shuffles(), &self.b.bank);
+            tracker.observe(
+                &v,
+                g.search_shuffles(),
+                &self.b.bank,
+                g.search_exiles(v.viewer),
+            );
             let other;
             let view = if actor == hero {
                 &v

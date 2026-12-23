@@ -52,11 +52,12 @@ install_if_changed "$source_dir/examples/play_game.rs" belief-search/examples/pl
 install_if_changed "$source_dir/examples/attack_audit.rs" belief-search/examples/attack_audit.rs
 install_if_changed "$source_dir/examples/attack_report.rs" belief-search/examples/attack_report.rs
 for file in "$source_dir"/src/*.rs; do install_if_changed "$file" "$dest/${file##*/}"; done
+install_if_changed "$source_dir/engine_search_exile.rs" crates/engine/src/engine_search_exile.rs
 install_if_changed "$source_dir/engine_hypothesis.rs" crates/engine/src/engine_hypothesis.rs
 install_if_changed "$source_dir/ffi_search.rs" src/ffi_search.rs
 (
     cd "$source_dir"
-    sha256sum Cargo.toml.in Cargo.lock engine.patch engine_hypothesis.rs ffi_search.rs src/*.rs examples/*.rs
+    sha256sum Cargo.toml.in Cargo.lock engine.patch engine_hypothesis.rs engine_search_exile.rs ffi_search.rs src/*.rs examples/*.rs
     cd "$runtime"
     sha256sum rustmage-source.patch libpatchwork_replay_converter.so
 ) > .belief-search-hashes

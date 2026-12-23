@@ -211,6 +211,16 @@ A plan takes precedence over the confidence shortcut. Training still records the
 
 The confidence check uses the policy probabilities after temperature scaling. A high probability measures how strongly the policy prefers a move. It does not estimate the chance of winning. The actor still samples once for reproducibility. If no plan applies and the top action meets the threshold, a search seat takes it even if the draw selected another action. Shadow keeps the original draw. Training records both the proposal and the selected action. The panel and training receipts report `confidence_skips` and `confidence_by_phase` separately from attempts and overrides. Skipped decisions keep their training proposals and game outcomes. There is no search estimate for an alternative at a skipped decision.
 
+### Face-down cards in exile
+
+After Vulcan Mind-Meld resolves, each player may look at and play cards from the other library. [Search projection](engine_search_exile.rs) assigns each successful exile a stable marker. The public reader sees the owner and a face-down card. Only a seat with permission to look receives the object reference. A player who already knew the top card can remember its identity without gaining permission to inspect it.
+
+Each world fills unseen exiles and the remaining library from the same inventory without replacement. The importer restores the look and play permissions on the simulated objects, including the spending rule. A card that changes zones loses its grant. Unresolved private choices and other face-down mechanics with unsupported links, counters or restrictions still fall back to the policy.
+
+Rust integrations can inspect `SearchPosition::exiles()`. The optional C interface exposes the same list as JSON through `rm_search_exiles`. Supply one `[marker, card]` pair in `Completion.exiled` for each entry with `visible == null`. The field defaults to an empty list for older JSON callers.
+
+The library test `vulcan_mind_meld_preserves_search_at_priority` checks both casters and both seats without model assets. The `vulcan_mind_meld` case in `cases` also checks sampled worlds, paired scores, repeat casts, permission cleanup and an unrelated private choice.
+
 ### Failed casts during resolution
 
 Some effects, including Chandra, Torch of Defiance’s first +1, can offer the same spell again after a failed payment rolls back. In live play and rollouts, Servo skips that exact cast only when RustMage reports the matching failed attempt and the player sees the same offer again. Other cards, faces and alternative casting costs remain available, as does finishing the effect. A change in visible state, such as available mana, or finishing the offer clears the restriction. Changing only how the player would pay after selecting the same cast does not reopen it.
