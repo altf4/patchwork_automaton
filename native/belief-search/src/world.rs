@@ -90,7 +90,10 @@ impl Own {
             Ok(())
         };
         for o in &v.objects {
-            if o.owner != v.viewer || o.token.is_some() {
+            if o.owner != v.viewer
+                || o.token.is_some()
+                || (o.zone == Zone::Command && o.emblem.is_some())
+            {
                 continue;
             }
             let front = if let Some(f) = v

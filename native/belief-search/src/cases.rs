@@ -210,7 +210,7 @@ impl Rig {
         let mut concealed = vec![];
         let mut hidden = faces.iter();
         for o in &v.objects {
-            if o.token.is_some() {
+            if o.token.is_some() || (o.zone == Zone::Command && o.emblem.is_some()) {
                 continue;
             }
             let side = &mut seats[o.owner.index()];
@@ -285,6 +285,154 @@ impl Rig {
             self.complete(v, basic, secret, faces)?,
         )
     }
+}
+
+fn search_with_emblems(
+    a: &Loaded,
+    f: &mut Rig,
+    v: &Observation,
+    action: &Action,
+) -> Result<Observation> {
+    let seat = v.viewer;
+    let i = seat.index();
+    f.track[i].ready(v)?;
+    if f.track[i].evidence.size() != 60 {
+        return Err("emblem counted as opposing card".into());
+    }
+    let Event::Choice(mut m) =
+        f.pilot
+            .next(&mut f.g, v, &a.core.policy, &mut f.scratch, false, LIMIT)?
+    else {
+        return Err("expected priority".into());
+    };
+    // Always score this action, even if the policy would pass.
+    m.base = m.find(action)?;
+    // Exercise both explicit fixture completions and sampled hidden cards.
+    f.world(v, if seat == P0 { "Mountain" } else { "Island" }, &[], &[])?;
+    let pos = f.g.search_position(seat, v.revision)?;
+    let worlds = crate::world::Worlds::new(&a.belief, &mut f.track[i], v, &f.decks[i], pos)?;
+    let simulated = worlds.build(42, false)?.observe(seat);
+    let cfg = crate::SearchConfig {
+        width: 2,
+        worlds: 1,
+        max_worlds: 1,
+        depth: 1,
+        tree_rounds: 1,
+        ..Default::default()
+    };
+    let search = crate::planner::Search {
+        core: &a.core,
+        models: &a.models,
+        cfg: &cfg,
+        seed: 42,
+        cancel: None,
+        trace: false,
+        reverse: false,
+    };
+    let report = search.run(
+        &worlds,
+        &f.pilot.simulation(seat, 0),
+        &m,
+        std::time::Instant::now(),
+    )?;
+    if report.estimate.choices.len() != 2 || report.estimate.worlds == 0 {
+        return Err(format!("incomplete emblem search for {seat:?}"));
+    }
+    Ok(simulated)
+}
+
+// Kaito is himself a Ninja on his controller's turn. Hold the land drop so
+// P0 can choose between playing it and passing. P1 can respond with Shock.
+fn kaito_emblems(a: &Loaded) -> Result<()> {
+    let name = "Kaito, Bane of Nightmares";
+    let mut f = Rig::deal(("Island", &["Swamp", name]), ("Mountain", &["Shock"]))?;
+    // Cast on turn 7, then activate +1 on our next two turns.
+    for n in 1..=2 {
+        let before = f.reach(
+            a,
+            |v| main(v, P0) && v.turn >= 7 + 2 * n,
+            |v| {
+                if !main(v, P0) {
+                    return None;
+                }
+                if v.turn < 7 {
+                    return play(v, "Swamp");
+                }
+                if v.turn == 7 && !v.actions.iter().any(|x| matches!(x, PlayLand { .. })) {
+                    return play(v, name);
+                }
+                None
+            },
+        )?;
+        let id = before
+            .objects
+            .iter()
+            .find(|o| o.zone == Zone::Battlefield && o.card == card(name))
+            .ok_or("missing Kaito")?
+            .id;
+        let plus = take(
+            &before,
+            |x| matches!(x, AnnounceActivate {card, ability: 0, ..} if *card == id),
+        )
+        .ok_or("missing +1")?;
+        f.apply(&before, plus)?;
+        let ours = f.reach(a, |v| main(v, P0), |_| None)?;
+        let check = |obs: &Observation| -> Result<()> {
+            for (old, new) in before.players.iter().zip(&obs.players) {
+                if old.hand_count != new.hand_count || old.library_count != new.library_count {
+                    return Err("emblem changed hidden zone counts".into());
+                }
+            }
+            let count = obs
+                .objects
+                .iter()
+                .filter(|o| o.zone == Zone::Command && o.emblem.is_some() && o.controller == P0)
+                .count();
+            let ninja = obs
+                .objects
+                .iter()
+                .find(|o| o.id == id)
+                .ok_or("lost Kaito")?;
+            if count != n as usize
+                || (ninja.power, ninja.toughness) != (3 + i128::from(n), 4 + i128::from(n))
+            {
+                return Err("incorrect stacked emblem effect".into());
+            }
+            Ok(())
+        };
+        check(&ours)?;
+        check(&search_with_emblems(a, &mut f, &ours, &Pass)?)?;
+        f.apply(&ours, Pass)?;
+        let v = f.see(a)?;
+        let cast = play(&v, "Shock").ok_or("missing Shock")?;
+        check(&v)?;
+        check(&search_with_emblems(a, &mut f, &v, &cast)?)?;
+        if n == 1 {
+            f.apply(&v, Pass)?;
+            continue;
+        }
+        let events = f.track.each_ref().map(|k| k.events.len());
+        f.apply(&v, cast)?;
+        let target = ChooseTarget {
+            target: Target::Player(P0),
+        };
+        let after = f.reach(
+            a,
+            |v| v.decision == "priority" && !v.stack.is_empty(),
+            |v| v.actions.contains(&target).then(|| target.clone()),
+        )?;
+        f.track[after.viewer.index()].ready(&after)?;
+        for (k, old) in f.track.iter().zip(events) {
+            if k.broken.is_some()
+                || k.unsupported.is_some()
+                || k.events.len() <= old
+                || k.evidence.size() != 60
+            {
+                return Err("lost track of spell after emblem".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn lethal_position(a: &Loaded) -> Result<(Rig, Observation)> {
@@ -996,7 +1144,7 @@ pub fn run(dir: &Path, models: &Path) -> Result<()> {
     let mut good = vec![];
     let mut failures = vec![];
     type Case = (&'static str, fn(&Loaded) -> Result<()>);
-    let tests: [Case; 23] = [
+    let tests: [Case; _] = [
         ("extrapolate_twice", |a| {
             let spell = "Extrapolate the Impossible";
             outside_decline(a, spell, "Swamp", &[spell, spell], 2)
@@ -1006,6 +1154,7 @@ pub fn run(dir: &Path, models: &Path) -> Result<()> {
             outside_decline(a, spell, "Island", &[spell, "Mountain"], 1)
         }),
         ("lethal", lethal),
+        ("kaito_emblems", kaito_emblems),
         ("search_for_lethal", search_lethal),
         ("attack_all", attack_all),
         ("attack_tax", attack_tax),
