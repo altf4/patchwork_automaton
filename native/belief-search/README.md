@@ -211,6 +211,10 @@ A plan takes precedence over the confidence shortcut. Training still records the
 
 The confidence check uses the policy probabilities after temperature scaling. A high probability measures how strongly the policy prefers a move. It does not estimate the chance of winning. The actor still samples once for reproducibility. If no plan applies and the top action meets the threshold, a search seat takes it even if the draw selected another action. Shadow keeps the original draw. Training records both the proposal and the selected action. The panel and training receipts report `confidence_skips` and `confidence_by_phase` separately from attempts and overrides. Skipped decisions keep their training proposals and game outcomes. There is no search estimate for an alternative at a skipped decision.
 
+### Failed casts during resolution
+
+Some effects, including Chandra, Torch of Defiance’s first +1, can offer the same spell again after a failed payment rolls back. In live play and rollouts, Servo skips that exact cast only when RustMage reports the matching failed attempt and the player sees the same offer again. Other cards, faces and alternative casting costs remain available, as does finishing the effect. A change in visible state, such as available mana, or finishing the offer clears the restriction. Changing only how the player would pay after selecting the same cast does not reopen it.
+
 ### Card-name choices
 
 With `player.search.shortlist_names` enabled, the policy keeps legal names from the acting seat's registered main, opposing cards it has seen, and up to 32 predicted opponent names. Your own names remain available for every effect, including effects that can benefit you. Each possible opposing list contributes its belief probability once per name, independent of copy count. The engine's original order and name restrictions still apply. The filter runs before menu deduplication and encoding on pure name menus with at least 1,024 actions. Mixed menus and empty intersections retain the original choices.
