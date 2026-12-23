@@ -217,7 +217,7 @@ pub fn games(dir: &Path, fixtures: &Path, catalog: &Path, plan: &Path) -> Result
         frames += 1;
         // The archived driver emits the turn-51 observation before its
         // turn-limit adjudication. Compare that final observation as well.
-        if v.turn > crate::play::MAX_TURN {
+        if v.turn > 50 {
             capped = true;
             turn_caps += 1;
             return Ok(());

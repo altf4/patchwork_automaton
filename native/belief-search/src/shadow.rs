@@ -231,6 +231,7 @@ pub fn run(dir: &Path, catalog: &Path, models: &Path, out: &Path) -> Result<()> 
                             revision: m.revision,
                             factored: false,
                             attack_all: None,
+                            expanded: false,
                         };
                         permuted.actions.reverse();
                         permuted.prior.reverse();

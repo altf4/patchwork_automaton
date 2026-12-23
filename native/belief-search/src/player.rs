@@ -10,7 +10,8 @@ use crate::{
     planner::{Config, Report, Search, Work},
     play::{Menu, Pilot, catch_engine},
     rng::stream,
-    world::Worlds,
+    tree::Plan,
+    world::{self, Root, Worlds},
 };
 use rustmage::{Action, Card, Game, Observation, Player, Zone};
 use serde::{Deserialize, Serialize};
@@ -39,13 +40,15 @@ impl Mode {
 #[derive(Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Gate {
-    All,
     #[default]
+    All,
     Tactical,
     Combat,
     Priority,
     Focus,
 }
+
+const DEFAULT_CONFIDENCE: f64 = 0.95;
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
@@ -59,6 +62,10 @@ pub struct Settings {
     pub per_turn: u32,
     pub max_prior: f64,
     pub max_pass_prior: f64,
+    /// Select the most probable action directly at or above this prior.
+    /// Archived profiles without the field retain their sampled behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence_threshold: Option<f64>,
     pub greedy_baseline: bool,
     pub trace: usize,
 }
@@ -67,13 +74,14 @@ impl Default for Settings {
         Self {
             mode: Mode::Policy,
             search: Config::default(),
-            gate: Gate::Tactical,
+            gate: Gate::All,
             seed: 0x706c616e,
             from_turn: 1,
             max_attempts: 0,
             per_turn: 0,
             max_prior: 1.,
             max_pass_prior: 1.,
+            confidence_threshold: Some(DEFAULT_CONFIDENCE),
             greedy_baseline: false,
             trace: 0,
         }
@@ -83,8 +91,30 @@ impl Settings {
     pub fn greedy(&self) -> bool {
         self.mode == Mode::Greedy || self.greedy_baseline
     }
+    pub(crate) fn expanded(&self) -> bool {
+        self.mode == Mode::Search && self.gate == Gate::All
+    }
+
+    /// Use the live self-play filters, keeping width, depth and world counts.
+    pub fn use_uncapped_search(&mut self) {
+        self.gate = Gate::All;
+        self.search.margin = 0.;
+        self.search.steps = 0;
+        self.from_turn = 1;
+        self.max_attempts = 0;
+        self.per_turn = 0;
+        self.max_prior = 1.;
+        self.max_pass_prior = 1.;
+        self.confidence_threshold = Some(DEFAULT_CONFIDENCE);
+    }
     pub fn validate(&self) -> Result<()> {
         self.search.validate()?;
+        if self
+            .confidence_threshold
+            .is_some_and(|t| !(0.5..=1.).contains(&t))
+        {
+            return Err("invalid_confidence_threshold".into());
+        }
         if !(0.0..=1.0).contains(&self.max_pass_prior) || self.greedy_baseline && !self.mode.plans()
         {
             return Err("invalid_baseline_config".into());
@@ -158,9 +188,19 @@ pub struct Stats {
     pub nonforced: u32,
     pub eligible: u32,
     pub qualifying: u32,
+    #[serde(default)]
+    pub confidence_skips: u32,
+    #[serde(default, skip_serializing_if = "no_reuse")]
+    pub plan_reuses: u32,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub confidence_by_phase: std::collections::BTreeMap<String, u32>,
     pub proposed: u32,
     pub changed: u32,
     pub attempts: Vec<Decision>,
+}
+
+fn no_reuse(n: &u32) -> bool {
+    *n == 0
 }
 
 /// Live inputs stay here until projection. Only the resulting sanitized
@@ -175,6 +215,9 @@ pub struct LiveDecision<'a> {
 pub struct PlayerSearch<'a> {
     pub stats: Stats,
     pub track: Knowledge,
+    pending: Option<(Root, Knowledge)>,
+    plan: Option<Plan>,
+    pub(crate) plan_pick: Option<usize>,
     cfg: &'a Settings,
     nonce: u64,
     turn: u32,
@@ -182,10 +225,11 @@ pub struct PlayerSearch<'a> {
     traced: usize,
     recorded_combat_turn: Option<u32>,
     pub(crate) retain_policy: Option<u64>,
+    pub(crate) confidence_pick: Option<usize>,
     watchdog: crate::deadline::Guard,
 }
 fn phase(v: &Observation) -> String {
-    if matches!(v.decision, "attackers" | "blockers") {
+    if v.decision != "priority" {
         v.decision.into()
     } else if !v.stack.is_empty() {
         "response".into()
@@ -201,15 +245,73 @@ impl<'a> PlayerSearch<'a> {
             cfg,
             track: Knowledge::new(viewer)
                 .with_names(cfg.search.shortlist_names && cfg.mode.plans()),
+            pending: None,
+            plan: None,
+            plan_pick: None,
             nonce: stream(cfg.seed, game_index),
             turn: 0,
             used: 0,
             traced: 0,
             recorded_combat_turn: None,
             retain_policy: None,
+            confidence_pick: None,
             watchdog: Default::default(),
         }
     }
+    pub(crate) fn observe_plan(&mut self, v: &Observation, shuffles: [u32; 2]) {
+        if self.plan.as_mut().is_some_and(|p| !p.observe(v, shuffles)) {
+            self.plan = None;
+        }
+    }
+
+    pub(crate) fn discard_plan(&mut self) {
+        self.plan = None;
+    }
+
+    /// Save only a redacted checkpoint and actions known to this seat.
+    /// The only opposing action that can start a prefix is a public pass.
+    pub(crate) fn begin_choice(&mut self, g: &Game, v: &Observation, action: &Action) {
+        self.pending = None;
+        let opposing = v.actor != Some(v.viewer);
+        if !self.cfg.expanded()
+            || opposing && *action != Action::Pass
+            || self.track.ready_for(v, opposing).is_err()
+        {
+            return;
+        }
+        let Ok(pos) = catch_engine(|| {
+            if opposing {
+                g.search_before_pass(v.viewer, v.revision)
+            } else {
+                g.search_position(v.viewer, v.revision)
+            }
+        }) else {
+            return;
+        };
+        let mut root = Root::from(pos);
+        root.base = Some(Arc::new(v.clone()));
+        root.commands.push(action.clone());
+        self.pending = Some((root, self.track.clone()));
+    }
+
+    pub(crate) fn extend_choice(&mut self, revision: u64, action: &Action) {
+        if let Some((root, _)) = &mut self.pending {
+            if root
+                .base
+                .as_ref()
+                .is_some_and(|v| v.revision + root.commands.len() as u64 == revision)
+            {
+                root.commands.push(action.clone());
+            } else {
+                self.pending = None;
+            }
+        }
+    }
+
+    pub(crate) fn end_choice(&mut self) {
+        self.pending = None;
+    }
+
     /// Record the baseline on the exact same position as the selected
     /// action. Count attempts that fell back in the denominator as well.
     pub fn record_choice(&mut self, v: &Observation, m: &Menu, j: usize) {
@@ -224,7 +326,7 @@ impl<'a> PlayerSearch<'a> {
         }
         let original = m.primitive(m.base).expect("validated proposal");
         let final_action = m.primitive(j).expect("submitted choice");
-        if j != m.base {
+        if j != m.base && self.confidence_pick.is_none() && self.plan_pick.is_none() {
             let kind = |i: usize, x: &Action| {
                 if m.is_all(i) {
                     "AttackAll".to_owned()
@@ -279,7 +381,7 @@ impl<'a> PlayerSearch<'a> {
     fn accepts(&mut self, v: &Observation, m: &Menu) -> bool {
         self.stats.nonforced += u32::from(m.meaningful());
         let base = m.primitive(m.base).expect("validated proposal");
-        if !m.eligible(v) || !candidates::meaningful(m) || payment::is_source(base) {
+        if !m.eligible(v) || !candidates::meaningful(m) || !m.expanded && payment::is_source(base) {
             return false;
         }
         self.stats.eligible += 1;
@@ -322,6 +424,45 @@ impl<'a> PlayerSearch<'a> {
             && (cfg.max_attempts == 0 || self.stats.attempts.len() < cfg.max_attempts as usize)
             && (cfg.per_turn == 0 || self.used < cfg.per_turn)
     }
+    // The policy draw is stochastic. Even if it sampled a rare alternative,
+    // follow the most likely action when its probability reaches the cutoff.
+    // Keep this deterministic in fast replays that cancel all other searches.
+    fn before_search(&mut self, v: &Observation, m: &Menu) -> Option<usize> {
+        self.confidence_pick = None;
+        self.plan_pick = None;
+        let accepted = self.accepts(v, m);
+        // Forced steps were already observed. Only meaningful decisions
+        // advance through a menu and an evaluated edge in the tree.
+        if m.meaningful()
+            && let Some(mut plan) = self.plan.take()
+        {
+            if accepted
+                && self.retain_policy != Some(m.revision)
+                && let Some(j) = plan.pick(m)
+                && let Ok(action) = m.primitive(j)
+                && crate::domains::legal(v, action)
+                && *action != Action::Concede
+            {
+                self.plan = Some(plan);
+                self.plan_pick = Some(j);
+                self.stats.plan_reuses += 1;
+                return Some(j);
+            }
+        }
+        if !accepted {
+            return Some(m.base);
+        }
+        let cutoff = self.cfg.confidence_threshold?;
+        let pick = m.prior.iter().position(|&p| p >= cutoff)?;
+        self.stats.confidence_skips += 1;
+        *self.stats.confidence_by_phase.entry(phase(v)).or_default() += 1;
+        if self.cfg.mode == Mode::Shadow || self.retain_policy == Some(m.revision) {
+            return Some(m.base);
+        }
+        self.confidence_pick = Some(pick);
+        Some(pick)
+    }
+
     /// The returned choice is valid only for this exact menu token. Pilot
     /// checks actor and revision immediately before dispatch.
     pub fn choose(
@@ -347,13 +488,19 @@ impl<'a> PlayerSearch<'a> {
         {
             return Err("stale_decision".into());
         }
-        if !self.accepts(v, m) {
-            return Ok(m.base);
+        if cancel.is_some_and(|f| f.load(Ordering::Relaxed))
+            || self.retain_policy == Some(v.revision)
+        {
+            self.discard_plan();
+        }
+        if let Some(pick) = self.before_search(v, m) {
+            return Ok(pick);
         }
         #[cfg(feature = "fleet")]
         let clock = crate::effort::before(v.viewer, v.revision, m, |cfg, repeat| {
             let mut trial = PlayerSearch::new(v.viewer, cfg, 0);
             trial.track = self.track.clone();
+            trial.pending = self.pending.clone();
             trial.nonce = if repeat {
                 stream(self.nonce, 0xe44806)
             } else {
@@ -395,12 +542,23 @@ impl<'a> PlayerSearch<'a> {
             if cancel.is_some_and(|f| f.load(Ordering::Relaxed)) {
                 return Err("search_cancelled".into());
             }
-            self.track.ready(v)?;
-            let pos = g.search_position(v.viewer, v.revision)?;
+            let (pos, track) = if world::direct(v) {
+                self.track.ready(v)?;
+                let mut root = Root::from(g.search_position(v.viewer, v.revision)?);
+                if m.expanded && self.cfg.search.tree_rounds > 0 {
+                    // Preserve live revision numbers, including attempt IDs,
+                    // for exact comparisons with the chosen continuation.
+                    root.base = Some(Arc::new(v.clone()));
+                }
+                (root, &mut self.track)
+            } else {
+                let (root, track) = self.pending.as_mut().ok_or("missing_announcement_root")?;
+                (root.clone(), track)
+            };
             let simulation = pilot.simulation(v.viewer, 0);
             let cfg = &self.cfg.search;
-            let r = if cfg.time_ms == 0 {
-                let worlds = Worlds::new(&loaded.belief, &mut self.track, v, main, pos)?;
+            let (r, tree) = if cfg.time_ms == 0 {
+                let worlds = Worlds::new(&loaded.belief, track, v, main, pos)?;
                 d.setup_us = start.elapsed().as_micros() as u64;
                 Search {
                     core: &loaded.core,
@@ -411,13 +569,13 @@ impl<'a> PlayerSearch<'a> {
                     trace,
                     reverse: false,
                 }
-                .run(&worlds, &simulation, m, start)?
+                .run_with_tree(&worlds, &simulation, m, start)?
             } else {
                 // Everything crossing this boundary is redacted, immutable
                 // or disposable. An abandoned worker has no way to apply a move.
                 let until = start + Duration::from_millis(cfg.time_ms);
                 let assets = Arc::clone(loaded);
-                let mut state = self.track.clone();
+                let mut state = track.clone();
                 let (view, menu, deck, options) =
                     (v.clone(), m.clone(), main.to_vec(), cfg.clone());
                 let (report, setup, memory, cache) =
@@ -433,18 +591,23 @@ impl<'a> PlayerSearch<'a> {
                             trace,
                             reverse: false,
                         }
-                        .run(&worlds, &simulation, &menu, start)?;
+                        .run_with_tree(
+                            &worlds,
+                            &simulation,
+                            &menu,
+                            start,
+                        )?;
                         Ok((report, setup, state.memory, state.cache))
                     })?;
                 d.setup_us = setup;
-                self.track.memory = memory;
-                self.track.cache = cache;
+                track.memory = memory;
+                track.cache = cache;
                 report
             };
             let proposed = m.primitive(r.index)?;
-            if payment::is_source(proposed)
+            if !m.expanded && payment::is_source(proposed)
                 || *proposed == Action::Concede
-                || !v.actions.contains(proposed)
+                || !crate::domains::legal(v, proposed)
             {
                 return Err("invalid_live_mapping".into());
             }
@@ -454,7 +617,7 @@ impl<'a> PlayerSearch<'a> {
             if cfg.time_ms > 0 && start.elapsed() >= Duration::from_millis(cfg.time_ms) {
                 return Err("search_timeout".into());
             }
-            Ok(r)
+            Ok((r, tree))
         });
         let mut pick = m.base;
         d.elapsed_us = start.elapsed().as_micros() as u64;
@@ -464,7 +627,7 @@ impl<'a> PlayerSearch<'a> {
         }
         match outcome {
             Err(e) => d.failure = Some(e),
-            Ok(r) => {
+            Ok((r, tree)) => {
                 let a = &r.estimate;
                 d.worlds = a.worlds;
                 d.width = a.choices.len();
@@ -476,6 +639,11 @@ impl<'a> PlayerSearch<'a> {
                 d.reversed = r.recheck.as_ref().map(|other| other.chosen != a.chosen);
                 if self.cfg.mode == Mode::Search && self.retain_policy != Some(m.revision) {
                     pick = r.index;
+                    if m.expanded
+                        && let Some(tree) = tree
+                    {
+                        self.plan = Plan::new(tree, a.chosen, v, g.search_shuffles());
+                    }
                 }
                 d.changed = pick != m.base;
                 self.stats.changed += u32::from(d.changed);
@@ -490,5 +658,295 @@ impl<'a> PlayerSearch<'a> {
         }
         self.stats.attempts.push(d);
         Ok(pick)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustmage::{Config as GameConfig, DeckRules};
+
+    fn priority() -> (Observation, Menu) {
+        let game = Game::new_with_proposal_affordability(GameConfig {
+            decks: [
+                vec![Card::from_name("Swamp").unwrap(); 60],
+                vec![Card::from_name("Island").unwrap(); 60],
+            ],
+            deck_rules: DeckRules::Constructed,
+            starting_player: Player::P0,
+            seed: 42,
+        })
+        .unwrap();
+        let mut v = game.observe(Player::P0);
+        v.decision = "priority";
+        v.step = rustmage::Step::Main1;
+        v.turn = 1;
+        v.actions = vec![Action::AnnounceCast { card: 3 }, Action::Pass];
+        let m = Menu {
+            actions: v.actions.clone(),
+            base: 0,
+            prior: vec![0.05, 0.95],
+            actor: v.viewer,
+            revision: v.revision,
+            factored: false,
+            attack_all: None,
+            expanded: false,
+        };
+        (v, m)
+    }
+
+    // Each planning visit gets its own continuation choices. The first
+    // action gets a single perfect result and otherwise loses. The other
+    // action has a higher mean and should win even against a 95% prior.
+    fn planned(rounds: usize, draw: bool) -> (Plan, Vec<Observation>, Menu) {
+        use crate::{history::Labels, rollout::Decisions, tree::Tree};
+        let (mut root, mut m) = priority();
+        root.actions[0] = Action::PlayLand {
+            card: root.objects[0].id,
+        };
+        m.actions = root.actions.clone();
+        m.expanded = true;
+        m.prior = vec![0.95, 0.05];
+        let mut forced = root.clone();
+        forced.revision += 1;
+        forced.actions = vec![Action::Pass];
+        let mut opponent = forced.clone();
+        opponent.revision += 1;
+        opponent.actor = Some(root.viewer.other());
+        opponent.actions.clear();
+        let mut first = root.clone();
+        first.revision += 3;
+        if draw {
+            first.players[0].cards_drawn_this_turn += 1;
+        }
+        m.revision = first.revision;
+        let mut next = first.clone();
+        next.revision += 1;
+        let views = vec![forced, opponent, first, next];
+        let labels = Labels::root(&root);
+        let mut tree = Tree::new(rounds);
+        for k in 0..rounds {
+            let mut path = tree.plan(2, &labels, 0.65);
+            for v in &views[..3] {
+                path.observe(v).unwrap();
+            }
+            let j = path.act(&views[2], &m).unwrap();
+            path.observe(&views[3]).unwrap();
+            let mut tail = m.clone();
+            tail.revision += 1;
+            let second = path.act(&views[3], &tail).unwrap();
+            path.backup(if j == 0 {
+                f64::from(k == 0)
+            } else if second == 0 {
+                0.8
+            } else {
+                0.7
+            });
+        }
+        (
+            Plan::new(Arc::new(tree), 2, &root, [0; 2]).unwrap(),
+            views,
+            m,
+        )
+    }
+
+    #[test]
+    fn winning_means_survive_forced_steps_and_override_confident_proposals() {
+        let (plan, views, mut m) = planned(32, false);
+        let cfg = Settings {
+            mode: Mode::Search,
+            ..Default::default()
+        };
+        let mut p = PlayerSearch::new(views[0].viewer, &cfg, 0);
+        p.plan = Some(plan);
+        p.observe_plan(&views[0], [0; 2]);
+        let mut forced = m.clone();
+        forced.revision = views[0].revision;
+        forced.actions = views[0].actions.clone();
+        forced.prior = vec![1.];
+        assert_eq!(p.before_search(&views[0], &forced), Some(0));
+        p.observe_plan(&views[1], [0; 2]);
+        p.observe_plan(&views[2], [0; 2]);
+        assert_eq!(p.before_search(&views[2], &m), Some(1));
+        p.observe_plan(&views[3], [0; 2]);
+        m.revision += 1;
+        // Indices in the live menu may change. Match the typed action.
+        m.actions.reverse();
+        assert_eq!(p.before_search(&views[3], &m), Some(1));
+        assert_eq!(p.stats.plan_reuses, 2);
+        assert_eq!(p.stats.confidence_skips, 0);
+        assert!(p.stats.attempts.is_empty());
+        assert_eq!(p.used, 0);
+    }
+
+    #[test]
+    fn a_single_visit_ends_the_plan_and_requests_search() {
+        let (plan, views, mut m) = planned(2, false);
+        let cfg = Settings {
+            mode: Mode::Search,
+            ..Default::default()
+        };
+        let mut p = PlayerSearch::new(views[0].viewer, &cfg, 0);
+        p.plan = Some(plan);
+        for v in &views[..3] {
+            p.observe_plan(v, [0; 2]);
+        }
+        m.prior = vec![0.55, 0.45];
+        assert_eq!(p.before_search(&views[2], &m), Some(0));
+        assert_eq!(p.stats.plan_reuses, 1);
+        p.observe_plan(&views[3], [0; 2]);
+        m.revision += 1;
+        assert_eq!(p.before_search(&views[3], &m), None);
+        assert!(p.plan.is_none());
+    }
+
+    #[test]
+    fn mismatches_and_new_information_invalidate_the_plan() {
+        for change in [
+            "gap",
+            "shuffle",
+            "opponent",
+            "new_fact",
+            "predicted_draw",
+            "menu",
+        ] {
+            let (plan, mut views, mut m) = planned(2, change == "predicted_draw");
+            let cfg = Settings {
+                mode: Mode::Search,
+                ..Default::default()
+            };
+            let mut p = PlayerSearch::new(views[0].viewer, &cfg, 0);
+            p.plan = Some(plan);
+            match change {
+                "gap" => views[0].revision += 1,
+                "opponent" => views[1].players[1].life -= 1,
+                // Outside the canonical frame, still visible to the seat.
+                "new_fact" => views[1].casting_prohibited = true,
+                "menu" => {
+                    m.actions[0] = Action::FinishBlockers;
+                    views[2].actions = m.actions.clone();
+                }
+                _ => (),
+            }
+            for v in &views[..3] {
+                p.observe_plan(v, [u32::from(change == "shuffle"), 0]);
+            }
+            m.prior = vec![0.55, 0.45];
+            assert_eq!(p.before_search(&views[2], &m), None, "{change}");
+            assert!(p.plan.is_none(), "{change}");
+            assert_eq!(p.stats.plan_reuses, 0);
+        }
+    }
+
+    #[test]
+    fn a_changed_filtered_menu_still_uses_the_confidence_rule() {
+        let (plan, views, mut m) = planned(2, false);
+        let cfg = Settings {
+            mode: Mode::Search,
+            ..Default::default()
+        };
+        let mut p = PlayerSearch::new(views[0].viewer, &cfg, 0);
+        p.plan = Some(plan);
+        for v in &views[..3] {
+            p.observe_plan(v, [0; 2]);
+        }
+        // The raw view matched. A different set of legal alternatives at
+        // dispatch must still prevent following the cached action.
+        let mut v = views[2].clone();
+        v.actions.push(Action::FinishBlockers);
+        m.actions.push(Action::FinishBlockers);
+        m.prior = vec![0.02, 0.97, 0.01];
+        assert_eq!(p.before_search(&v, &m), Some(1));
+        assert!(p.plan.is_none());
+        assert_eq!(p.stats.plan_reuses, 0);
+        assert_eq!(p.stats.confidence_skips, 1);
+    }
+
+    #[test]
+    fn uncapped_learner_can_search_the_first_turn_and_beyond_old_limits() {
+        let (v, mut m) = priority();
+        let mut cfg: Settings = serde_json::from_str(r#"{"mode":"search","gate":"focus","from_turn":3,"per_turn":8,"max_attempts":80,"max_pass_prior":0.98}"#).unwrap();
+        assert!(cfg.confidence_threshold.is_none());
+        assert!(
+            serde_json::to_value(&cfg)
+                .unwrap()
+                .get("confidence_threshold")
+                .is_none()
+        );
+        assert_eq!(
+            PlayerSearch::new(v.viewer, &cfg, 0).before_search(&v, &m),
+            Some(0)
+        );
+        cfg.use_uncapped_search();
+        assert_eq!(cfg.confidence_threshold, Some(0.95));
+        let mut player = PlayerSearch::new(v.viewer, &cfg, 0);
+        m.prior = vec![0.51, 0.49];
+        assert_eq!(player.before_search(&v, &m), None);
+        player.used = 8;
+        player.stats.attempts.resize_with(80, Decision::default);
+        assert_eq!(player.before_search(&v, &m), None);
+    }
+
+    #[test]
+    fn land_and_early_pass_use_the_same_cutoff() {
+        let (mut v, mut m) = priority();
+        let cfg = Settings {
+            mode: Mode::Search,
+            ..Default::default()
+        };
+        let mut p = PlayerSearch::new(v.viewer, &cfg, 0);
+        m.expanded = cfg.expanded();
+        m.prior = vec![0.51, 0.49];
+        v.actions[0] = Action::PlayLand { card: 3 };
+        m.actions = v.actions.clone();
+        assert_eq!(p.before_search(&v, &m), None);
+        v.actions[0] = Action::AnnounceCast { card: 3 };
+        m.actions = v.actions.clone();
+        m.base = 1;
+        for step in [rustmage::Step::Upkeep, rustmage::Step::Draw] {
+            v.step = step;
+            assert_eq!(p.before_search(&v, &m), None);
+        }
+        m.prior = vec![0.05, 0.95];
+        assert_eq!(p.before_search(&v, &m), Some(1));
+        assert_eq!(p.stats.confidence_by_phase["Draw"], 1);
+        let verdict =
+            crate::planner::decide(&cfg.search, &[0.51, 0.49], &[&[0.5], &[0.501]], 1).unwrap();
+        assert_eq!(verdict.chosen, 1);
+    }
+
+    #[test]
+    fn confidence_uses_top_action_including_pass_and_keeps_shadow_draw() {
+        let (v, mut m) = priority();
+        let mut cfg = Settings {
+            mode: Mode::Search,
+            gate: Gate::All,
+            ..Default::default()
+        };
+        let mut player = PlayerSearch::new(v.viewer, &cfg, 0);
+        assert_eq!(player.before_search(&v, &m), Some(1));
+        assert_eq!(player.confidence_pick, Some(1));
+        m.prior = vec![0.9501, 0.0499];
+        m.base = 1;
+        assert_eq!(player.before_search(&v, &m), Some(0));
+        assert_eq!(player.stats.confidence_skips, 2);
+        assert_eq!(player.used, 0);
+        assert!(player.stats.attempts.is_empty());
+        m.prior = vec![0.9499, 0.0501];
+        assert_eq!(player.before_search(&v, &m), None);
+        assert_eq!(player.confidence_pick, None);
+        drop(player);
+        cfg.confidence_threshold = Some(0.90);
+        assert_eq!(
+            PlayerSearch::new(v.viewer, &cfg, 0).before_search(&v, &m),
+            Some(0)
+        );
+        cfg.mode = Mode::Shadow;
+        assert_eq!(
+            PlayerSearch::new(v.viewer, &cfg, 0).before_search(&v, &m),
+            Some(1)
+        );
+        cfg.confidence_threshold = Some(f64::NAN);
+        assert!(cfg.validate().is_err());
     }
 }

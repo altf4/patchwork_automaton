@@ -6,14 +6,12 @@
   "player": {
     "mode": "search",
     "trace": 1,
-    "gate": "tactical",
-    "max_attempts": 3,
-    "from_turn": 3,
-    "per_turn": 1,
+    "confidence_threshold": 0.95,
+    "gate": "all",
     "search": {
       "shortlist_names": true,
       "attack_all": true,
-      "margin": 0.04,
+      "margin": 0.0,
       "tree_rounds": 3,
       "extra_per_action": 1
     }

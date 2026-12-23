@@ -5,17 +5,15 @@
   "schedule_seed": 108170435839348,
   "player": {
     "mode": "shadow",
-    "from_turn": 4,
-    "max_attempts": 3,
-    "per_turn": 1,
     "trace": 3,
+    "confidence_threshold": 0.95,
     "gate": "tactical",
     "search": {
       "shortlist_names": true,
       "worlds": 32,
       "max_worlds": 32,
       "verify_worlds": 32,
-      "margin": 0.04
+      "margin": 0.0
     }
   }
 }

@@ -25,14 +25,10 @@ fn main() -> Result<()> {
     let control = Settings::default();
     let mut player = Settings {
         mode: Mode::Search,
-        from_turn: 3,
-        max_attempts: 6,
-        per_turn: 2,
         ..Default::default()
     };
     player.search.tree_rounds = 3;
     player.search.extra_per_action = 1;
-    player.search.margin = 0.04;
     let config = Config {
         decks: [
             main_deck(

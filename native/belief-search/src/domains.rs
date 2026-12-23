@@ -1,5 +1,5 @@
 //! Bounded-memory traversal of exact numeric and special-payment domains.
-//! Routine spell payments are intercepted before this module is called.
+//! A legal domain can contain more actions than the concrete engine menu.
 use crate::{
     Result,
     actor::Scratch,
@@ -10,6 +10,37 @@ use rustmage::{Action, Mana, ManaPaymentDomain, Observation};
 use serde_json::{Value as V, json};
 
 const LIMIT: usize = 129;
+
+/// Verify a policy or search choice against the current public domain, even
+/// when RustMage emitted only a few concrete suggestions for that domain.
+pub(crate) fn legal(v: &Observation, action: &Action) -> bool {
+    if v.actions.contains(action) {
+        return true;
+    }
+    match *action {
+        Action::ChooseX { value } => v.x_choice.as_ref().is_some_and(|d| d.contains(value)),
+        Action::AllocateTargetAmount { amount } => v
+            .target_amount
+            .as_ref()
+            .is_some_and(|d| (d.minimum..=d.maximum).contains(&amount)),
+        Action::ChooseManaLotSpend { amount } => v
+            .mana_lot_spend
+            .as_ref()
+            .is_some_and(|d| d.contains(amount)),
+        Action::PayCosts { payment } => {
+            v.mana_payment.as_ref().is_some_and(|d| d.contains(payment))
+        }
+        Action::PayFaceUp { payment }
+        | Action::PayRoomUnlock { payment }
+        | Action::PayPlot { payment }
+        | Action::PayForetell { payment }
+        | Action::PayResolutionMana { payment } => v
+            .special_mana_payments
+            .iter()
+            .any(|d| d.action.action(payment) == *action && d.domain.contains(payment)),
+        _ => false,
+    }
+}
 enum Values {
     Intervals(Vec<(i128, i128)>),
     Exact(Vec<u32>),
@@ -271,9 +302,10 @@ pub fn expand(
     spell: bool,
     actions: &mut Vec<Action>,
     draw: &mut Draw,
+    expanded: bool,
 ) -> Result<bool> {
     let mut ds = domains(v, spell);
-    if ds.iter().any(Domain::large) {
+    if ds.iter().any(Domain::large) && !(expanded && crate::world::searchable(v)) {
         let mut q: Vec<V> = actions
             .iter()
             .map(|a| json!(a))
@@ -301,7 +333,14 @@ pub fn expand(
         match &d.values {
             Values::Intervals(r) => {
                 for &(lo, hi) in r {
-                    for n in lo..=hi {
+                    // Keep a scorable menu even for very large X. Retain the
+                    // engine's suggestions and include both legal endpoints.
+                    let span = hi - lo;
+                    let steps = span.min((LIMIT - 1) as i128);
+                    for i in 0..=steps {
+                        let n = lo
+                            + (span / steps.max(1)) * i
+                            + (span % steps.max(1)) * i / steps.max(1);
                         push(json!(n))?;
                     }
                 }

@@ -54,7 +54,7 @@ pub fn run(req: Request<'_>) -> Result<()> {
         out,
         steps,
     } = req;
-    if !(1..=60000).contains(&steps) || !(1..=16384).contains(&n) || !(1..=96).contains(&workers) {
+    if steps == 0 || !(1..=16384).contains(&n) || !(1..=96).contains(&workers) {
         return Err("invalid replay budget".into());
     }
     let protocol: Value = read(panel.join("protocol.json"))?;

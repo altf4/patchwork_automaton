@@ -265,6 +265,7 @@ mod tests {
                 },
                 FinishAttackers,
             ],
+            expanded: true,
             attack_all: Some(AttackAll { first: 0, ..plan }),
             actor: P0,
             revision: v.revision,
@@ -273,6 +274,10 @@ mod tests {
             factored: false,
         };
         assert_eq!(crate::candidates::top(&m, 3), [0, 3, 4]);
+        assert_eq!(
+            crate::candidates::within_steps(&m, 3, 0).unwrap(),
+            [0, 3, 4]
+        );
         assert_eq!(crate::candidates::top(&m, 2), [0, 3]);
         assert_eq!(
             crate::candidates::within_steps(&m, 3, 3).unwrap(),
@@ -281,6 +286,7 @@ mod tests {
         assert_eq!(m.primitive(0), m.primitive(4));
         assert!(!m.is_all(0) && m.is_all(4));
         m.base = 4;
+        assert_eq!(crate::candidates::within_steps(&m, 3, 0).unwrap()[0], 4);
         assert!(crate::candidates::within_steps(&m, 3, 3).is_err());
         assert_eq!(crate::candidates::top(&m, 3), [4, 3, 0]);
         let cfg = crate::Settings::default();

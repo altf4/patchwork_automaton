@@ -85,6 +85,25 @@ fn announcement(v: &Observation, x: &Value) -> Option<Value> {
     }
 }
 
+// A resolving spell can offer a cast again after RustMage rolls back a failed
+// attempt. Only compare offers seen by this seat. The revision and attempt
+// receipt advance on rollback even when every game choice is unchanged.
+#[derive(Clone)]
+struct ResolutionCasts {
+    offer: Vec<u8>,
+    pending: Option<(u64, Value)>,
+    failed: Vec<Value>,
+}
+
+impl ResolutionCasts {
+    fn key(v: &Observation) -> Vec<u8> {
+        let mut offer = v.clone();
+        offer.revision = 0;
+        offer.last_attempt_outcome = None;
+        serde_json::to_vec(&offer).expect("serializable cast offer")
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Priority {
     window: Option<(u32, Step)>,
@@ -94,6 +113,7 @@ pub struct Priority {
     last_failure: Option<u64>,
     resets: Vec<(u64, u32)>,
     origins: Vec<(u64, Value)>,
+    resolution: Option<Box<ResolutionCasts>>,
 }
 
 impl Priority {
@@ -103,10 +123,12 @@ impl Priority {
             holder: self.holder,
             failures: self.failures,
             failed: self.failed.clone(),
+            resolution: self.resolution.clone(),
             ..Default::default()
         }
     }
     pub fn clear(&mut self) {
+        self.resolution = None;
         self.failed.clear();
         self.failures = 0;
     }
@@ -120,6 +142,20 @@ impl Priority {
         if v.decision == "priority" && v.actor != self.holder {
             self.clear();
             self.holder = v.actor;
+        }
+        if v.decision == "resolution_casts"
+            && let Some(casts) = &mut self.resolution
+        {
+            if casts.offer != ResolutionCasts::key(v) {
+                self.resolution = None;
+            } else if let Some((id, action)) = casts.pending.take()
+                && let Some(last) = v.last_attempt_outcome
+                && last.player == v.viewer
+                && last.attempt_id == id
+                && last.outcome == AttemptOutcome::Failed
+            {
+                casts.failed.push(action);
+            }
         }
         if let Some(last) = v.last_attempt_outcome
             && last.player == v.viewer
@@ -144,6 +180,23 @@ impl Priority {
         }
     }
     pub fn record(&mut self, v: &Observation, x: &Value) {
+        if v.decision == "resolution_casts" {
+            if x["kind"] == "FinishResolutionCasts" {
+                self.resolution = None;
+            } else {
+                let casts = self.resolution.get_or_insert_with(|| {
+                    Box::new(ResolutionCasts {
+                        offer: ResolutionCasts::key(v),
+                        pending: None,
+                        failed: Vec::new(),
+                    })
+                });
+                // The ordinary announcement key merges different faces and
+                // alternative costs. Here only the exact failed action is spent.
+                casts.pending = Some((v.revision + 1, x.clone()));
+            }
+            return;
+        }
         if x["kind"] == "ResetCostSelection"
             && let Some(t) = &v.attempt
         {
@@ -164,6 +217,12 @@ impl Priority {
         }
     }
     pub fn filter(&self, v: &Observation, acts: &mut Vec<Action>) -> Result<()> {
+        if v.decision == "resolution_casts"
+            && let Some(casts) = &self.resolution
+            && acts.contains(&FinishResolutionCasts)
+        {
+            acts.retain(|x| *x == FinishResolutionCasts || !casts.failed.contains(&json!(x)));
+        }
         let priority = v.decision == "priority" && v.attempt.is_none();
         if priority && self.failures >= 5 {
             acts.retain(|a| *a == Pass);
@@ -380,5 +439,147 @@ impl Combat {
             self.waiting = Some(v.decision);
         }
         action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustmage::{Card, Config, DeckRules, Player::P0};
+
+    // Spend all four Mountains to cast Chandra. Her first +1 then offers
+    // Way of the Pyromancer from exile, with no mana left to pay for it.
+    fn chandra_offer() -> Game {
+        let land = Card::from_name("Mountain").unwrap();
+        let chandra = Card::from_name("Chandra, Torch of Defiance").unwrap();
+        let mut deck = vec![Card::from_name("Way of the Pyromancer").unwrap(); 11];
+        deck[..4].fill(land);
+        deck[4] = chandra;
+        let mut game = Game::new_with_proposal_affordability(Config {
+            decks: [deck, vec![land; 12]],
+            seed: 0,
+            starting_player: P0,
+            deck_rules: DeckRules::Freeform,
+        })
+        .unwrap();
+        for _ in 0..200 {
+            let actor = game.actor().unwrap();
+            let v = game.observe(actor);
+            if v.decision == "resolution_casts" {
+                assert_eq!(actor, P0);
+                return game;
+            }
+            let x = v
+                .actions
+                .iter()
+                .min_by_key(|a| match a {
+                    Keep | FinishOpeningHand | FinishAttackers | FinishBlockers => 0,
+                    PlayLand { .. } | PayCosts { .. } => 1,
+                    Activate { ability: 0, .. } => 2,
+                    AnnounceCast { card }
+                        if v.objects.iter().any(|o| o.id == *card && o.card == chandra) =>
+                    {
+                        3
+                    }
+                    Pass => 4,
+                    TapMana { .. } => 5,
+                    _ => 6,
+                })
+                .unwrap()
+                .clone();
+            game.apply(actor, x).unwrap();
+        }
+        panic!("never got a resolution offer");
+    }
+
+    fn failed_cast() -> (Game, Priority, Action) {
+        let mut g = chandra_offer();
+        let mut priority = Priority::default();
+        let offer = g.observe(P0);
+        let cast = offer
+            .actions
+            .iter()
+            .find(|a| matches!(a, CastExiledDuringResolution { .. }))
+            .unwrap()
+            .clone();
+        for x in [cast.clone(), EndManaWindow, SubmitAttempt] {
+            let v = g.observe(P0);
+            priority.observe(&v);
+            priority.record(&v, &json!(x));
+            g.apply(P0, x).unwrap();
+        }
+        let v = g.observe(P0);
+        assert_eq!(v.decision, "resolution_casts");
+        assert_eq!(
+            v.last_attempt_outcome.unwrap().outcome,
+            AttemptOutcome::Failed
+        );
+        assert!(v.actions.contains(&cast));
+        (g, priority, cast)
+    }
+
+    #[test]
+    fn chandra_cannot_repeat_a_failed_cast_in_the_same_offer() {
+        let (mut g, mut priority, _) = failed_cast();
+        let v = g.observe(P0);
+        priority.observe(&v);
+        let mut actions = v.actions.clone();
+        actions.retain(|a| *a != Concede); // Same menu as the pilot.
+        priority.filter(&v, &mut actions).unwrap();
+        assert_eq!(actions, [FinishResolutionCasts]);
+        g.apply(P0, FinishResolutionCasts).unwrap();
+        assert_eq!(g.observe(P0).decision, "priority");
+    }
+
+    #[test]
+    fn only_the_failed_cast_is_removed_in_live_and_sampled_play() {
+        let (g, mut priority, cast) = failed_cast();
+        let v = g.observe(P0);
+        let CastExiledDuringResolution { object, face } = cast.clone() else {
+            unreachable!()
+        };
+        let free = CastFreeDuringResolution { object, face };
+        let mut other = object;
+        other.card += 1;
+        let other_cast = CastExiledDuringResolution {
+            object: other,
+            face,
+        };
+        priority.observe(&v);
+        for guard in [&priority, &priority.at_root()] {
+            let mut actions = vec![
+                cast.clone(),
+                free.clone(),
+                other_cast.clone(),
+                FinishResolutionCasts,
+            ];
+            guard.filter(&v, &mut actions).unwrap();
+            assert_eq!(
+                actions,
+                [free.clone(), other_cast.clone(), FinishResolutionCasts]
+            );
+        }
+        priority.record(&v, &json!(FinishResolutionCasts));
+        let mut actions = v.actions.clone();
+        priority.filter(&v, &mut actions).unwrap();
+        assert!(actions.contains(&cast));
+    }
+
+    #[test]
+    fn a_new_mana_pool_or_unrelated_receipt_keeps_the_cast() {
+        let (g, priority, cast) = failed_cast();
+        let mut more_mana = g.observe(P0);
+        more_mana.players[P0.index()].mana[3] += 1;
+        let mut unrelated = g.observe(P0);
+        unrelated.last_attempt_outcome.as_mut().unwrap().attempt_id += 1;
+        let mut completed = g.observe(P0);
+        completed.last_attempt_outcome.as_mut().unwrap().outcome = AttemptOutcome::Completed;
+        for v in [more_mana, unrelated, completed] {
+            let mut guard = priority.clone();
+            guard.observe(&v);
+            let mut actions = v.actions.clone();
+            guard.filter(&v, &mut actions).unwrap();
+            assert!(actions.contains(&cast));
+        }
     }
 }

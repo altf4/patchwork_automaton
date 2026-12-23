@@ -124,6 +124,8 @@ pub fn summarize(games: &[GameRow], deals: &[Deal], seconds: f64) -> Result<Valu
     let mut nonforced = 0;
     let mut eligible = 0;
     let mut qualifying = 0;
+    let mut confidence_skips = 0;
+    let mut confidence_by_phase = BTreeMap::<&str, u64>::new();
     let mut peak = 0;
     for (g, d) in games.iter().zip(deals) {
         if let Some(e) = &g.reason {
@@ -143,6 +145,10 @@ pub fn summarize(games: &[GameRow], deals: &[Deal], seconds: f64) -> Result<Valu
         nonforced += g.player.nonforced;
         eligible += g.player.eligible;
         qualifying += g.player.qualifying;
+        confidence_skips += g.player.confidence_skips;
+        for (phase, count) in &g.player.confidence_by_phase {
+            *confidence_by_phase.entry(phase).or_default() += u64::from(*count);
+        }
         peak = peak.max(g.peak_kib);
         for k in [
             format!("seat_{}", d.learner_seat),
@@ -251,6 +257,8 @@ pub fn summarize(games: &[GameRow], deals: &[Deal], seconds: f64) -> Result<Valu
         "all_natural_deals":complete.len(),"all_natural_block_score_and_95pct":if complete.is_empty(){Value::Null}else{json!(interval(&complete,42))},
         "open_attacks":open,"changes_by_kind":changes_by_kind,
         "changed_games":games_changed,"nonforced":nonforced,"eligible":eligible,"qualifying":qualifying,
+        "plan_reuses":games.iter().map(|g| u64::from(g.player.plan_reuses)).sum::<u64>(),
+        "confidence_skips":confidence_skips,"confidence_by_phase":confidence_by_phase,
         "coverage":frac("completed"),"fraction_changed":frac("changed"),"search":all,
         "strata":by,"work_completed":totals,"elapsed_seconds":seconds,
         "games_per_hour":n*3600./seconds,"branches_per_second":total("lines")/seconds,

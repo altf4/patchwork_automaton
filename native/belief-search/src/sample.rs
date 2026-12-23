@@ -76,8 +76,6 @@ impl Belief {
         v: &Evidence,
     ) -> Result<Prediction> {
         if v.hand < v.known_hand.len()
-            || v.hand + v.slots.len() > 16
-            || v.board.len() > 96
             || v.library < v.known_library.len()
             || v.known_library
                 .iter()

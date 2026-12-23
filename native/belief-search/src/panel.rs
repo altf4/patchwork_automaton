@@ -9,7 +9,7 @@ use crate::{
     live::{Seat, Table, Transition},
     memory::peak,
     net::{Weights, json as read},
-    play::{LIMIT, Stats, catch_engine},
+    play::{Stats, catch_engine},
     player::Settings,
     policy::Policy,
     schedule::{Catalog, Deal, seat},
@@ -404,8 +404,8 @@ pub(crate) fn write_protocol(
     .map_err(io)?;
     let protocol = json!({
         "format":1,"temperature":0.5,"selection":cfg.player.mode,"baseline_selection":if cfg.player.greedy(){"greedy"}else{"sampled"},"opponent_selection":other_mode,
-        "player":primary,"opponent":other,"values":values,"control":{"autotap":"atomic","failure_budget":5,"resets":3,"combat_retries":2,
-        "turn_limit":crate::play::MAX_TURN,"step_limit":LIMIT},"config":cfg,"rules":"91a7111f4d2557fb9a7f92c8d194b979c158ba67","schema":227,
+        "player":primary,"opponent":other,"values":values,"control":{"autotap":if cfg.player.expanded() {"policy"} else {"atomic"},"failure_budget":5,"resets":3,"combat_retries":2,
+        "turn_limit":null,"step_limit":null},"config":cfg,"rules":"91a7111f4d2557fb9a7f92c8d194b979c158ba67","schema":227,
         "schedule":digest(&out.join("schedule.json"))?,"catalog":digest(catalog)?,"binary":binary,"source":source,
         "policy":sets.recipe(),"analysis":"all deals, unfinished=0.5, 5000 deal bootstraps seed 42"
     });

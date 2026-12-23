@@ -16,8 +16,8 @@ use rustmage::{Action, Game, Observation, Player};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
-pub const LIMIT: u32 = 6000;
-pub const MAX_TURN: u32 = 50;
+/// No additional primitive budget. Finite callers still supply their own bound.
+pub const LIMIT: u32 = u32::MAX;
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Stats {
@@ -45,6 +45,7 @@ pub struct Pilot {
     pub stats: Stats,
     pending_attack: Option<PendingAttack>,
     pub(crate) attack_all: [bool; 2],
+    pub expanded: [bool; 2],
 }
 #[derive(Clone)]
 pub struct Menu {
@@ -56,6 +57,7 @@ pub struct Menu {
     pub factored: bool,
     /// One extra policy slot after the engine actions, if the entire draft is legal.
     pub attack_all: Option<AttackAll>,
+    pub expanded: bool,
 }
 pub enum Event {
     Paid(Span),
@@ -86,10 +88,14 @@ impl Menu {
     pub fn eligible(&self, v: &Observation) -> bool {
         self.actions.len() > 1
             && !self.factored
-            && matches!(v.decision, "priority" | "attackers" | "blockers")
-            && v.attempt.is_none()
-            && v.announcing.is_none()
-            && self.actions.iter().all(|a| v.actions.contains(a))
+            && if self.expanded {
+                crate::world::searchable(v) && self.actions.iter().all(|a| domains::legal(v, a))
+            } else {
+                matches!(v.decision, "priority" | "attackers" | "blockers")
+                    && v.attempt.is_none()
+                    && v.announcing.is_none()
+                    && self.actions.iter().all(|a| v.actions.contains(a))
+            }
     }
     /// Resolve by the complete typed action, never by a foreign ordinal.
     pub fn find(&self, action: &Action) -> Result<usize> {
@@ -147,6 +153,7 @@ impl Pilot {
             stats: Stats::default(),
             pending_attack: None,
             attack_all: [false; 2],
+            expanded: [false; 2],
         }
     }
     /// The other controller starts fresh. There are no real opponent
@@ -155,6 +162,7 @@ impl Pilot {
         let mut pilot = Self::new(seed);
         // Both simulated players use the searching seat's action space.
         pilot.attack_all = [self.attack_all[hero.index()]; 2];
+        pilot.expanded = [self.expanded[hero.index()]; 2];
         let own = &self.seats[hero.index()];
         let shadow = &mut pilot.seats[hero.index()];
         shadow.priority = own.priority.at_root();
@@ -207,7 +215,6 @@ impl Pilot {
         if greedy && pending.is_some() {
             return Err("greedy_training_policy".into());
         }
-        let remaining = remaining.min(LIMIT.saturating_sub(self.stats.steps));
         let mut event = self.prepare_recorded(
             g,
             v,
@@ -269,11 +276,8 @@ impl Pilot {
             return Err("stale_decision".into());
         }
         self.stats.turns = v.turn;
-        if v.turn > MAX_TURN {
-            return Err("turn_limit".into());
-        }
-        // The caller computes the remaining primitive budget, including
-        // the hard game limit for live play or a per-line cutoff in search.
+        // A finite limit, when requested, applies only to this rollout.
+        let expanded = self.expanded[v.viewer.index()];
         let left = remaining;
         if left == 0 {
             return Err("step_limit".into());
@@ -282,7 +286,7 @@ impl Pilot {
         p.priority.observe(v);
         p.combat.observe(v)?;
         p.payment.observe(v);
-        if let Some(span) = p.payment.advance(g, v, left)? {
+        if !expanded && let Some(span) = p.payment.advance(g, v, left)? {
             self.stats.steps += span.steps;
             if span.native {
                 self.stats.taps += 1;
@@ -292,7 +296,7 @@ impl Pilot {
             }
             return Ok(Event::Paid(span));
         }
-        let spell = p.payment.owns(v);
+        let spell = !expanded && p.payment.owns(v);
         let mut actions = v
             .actions
             .iter()
@@ -319,7 +323,7 @@ impl Pilot {
             greedy,
             pending,
         };
-        let factored = domains::expand(v, spell, &mut actions, &mut draw)?;
+        let factored = domains::expand(v, spell, &mut actions, &mut draw, expanded)?;
         if actions.is_empty() {
             return Err(if v.actions.iter().all(|a| *a == Action::Concede) {
                 "native_empty_menu"
@@ -355,6 +359,7 @@ impl Pilot {
             revision: v.revision,
             factored,
             attack_all,
+            expanded,
         };
         if menu.meaningful() {
             self.stats.decisions += 1
@@ -365,20 +370,18 @@ impl Pilot {
     }
 
     pub fn start_line(&mut self, g: &mut Game, v: &Observation, a: &Action) -> Result<()> {
-        let legal = v
-            .actions
-            .iter()
-            .find(|x| *x == a)
-            .ok_or("root_mapping")?
-            .clone();
+        if !domains::legal(v, a) {
+            return Err("root_mapping".into());
+        }
         let menu = Menu {
-            actions: vec![legal],
+            actions: vec![a.clone()],
             base: 0,
             prior: vec![1.],
             actor: v.viewer,
             revision: v.revision,
             factored: false,
             attack_all: None,
+            expanded: self.expanded[v.viewer.index()],
         };
         self.submit(g, v, &menu, a)
     }
@@ -418,7 +421,7 @@ impl Pilot {
         {
             pending.guard_dispatch = Some(a.clone());
         }
-        if p.payment.owns(v) && payment::funding(v, &a) {
+        if !self.expanded[m.actor.index()] && p.payment.owns(v) && payment::funding(v, &a) {
             return Err("manual_spell_payment".into());
         }
         if a == Action::Pass && v.decision == "priority" {

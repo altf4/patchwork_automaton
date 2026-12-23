@@ -7,7 +7,7 @@ use crate::{
     assets::Core,
     candidates,
     history::Labels,
-    play::{LIMIT, Menu, Pilot},
+    play::{Menu, Pilot},
     policy::Batch,
     rng::stream,
     rollout::{self, Budget, Flat, Horizon, Line, Models},
@@ -67,7 +67,7 @@ impl Default for Config {
             max_worlds: 8,
             depth: 8,
             horizon: Horizon::Fixed,
-            steps: 400,
+            steps: 0,
             model: Kind::Sampled,
             time_ms: 0,
             uniform: false,
@@ -92,8 +92,6 @@ impl Config {
             || !(self.worlds..=128).contains(&self.max_worlds)
             || self.verify_worlds > 128
             || self.depth > 512
-            || self.steps == 0
-            || self.steps > LIMIT
             || self.time_ms > 3600000
             || self.tree_rounds > 64
             || self.extra_per_action > 64
@@ -304,6 +302,19 @@ impl Search<'_> {
         menu: &Menu,
         start: Instant,
     ) -> Result<Report> {
+        self.run_with_tree(worlds, pilot, menu, start)
+            .map(|(report, _)| report)
+    }
+
+    /// Keep only the selected arm. Scoring and verification use frozen trees,
+    /// so their policy fallbacks never become additional planning visits.
+    pub fn run_with_tree(
+        &self,
+        worlds: &Worlds,
+        pilot: &Pilot,
+        menu: &Menu,
+        start: Instant,
+    ) -> Result<(Report, Option<Arc<Tree>>)> {
         self.cfg.validate()?;
         let c = self.cfg;
         let budget = Budget {
@@ -323,7 +334,7 @@ impl Search<'_> {
         {
             return Err("invalid_root_menu".into());
         }
-        if crate::payment::is_source(menu.primitive(menu.base)?) {
+        if !menu.expanded && crate::payment::is_source(menu.primitive(menu.base)?) {
             return Err("baseline_mana_source".into());
         }
         // A live group can exceed the smaller per-line step budget. Keep
@@ -339,7 +350,15 @@ impl Search<'_> {
         let trees = if c.tree_rounds == 0 {
             vec![]
         } else {
-            ids.iter().map(|_| Arc::new(Tree::default())).collect()
+            // Every extra planning visit could in principle select one arm.
+            let max_visits = if menu.expanded {
+                c.tree_rounds + c.extra_per_action * ids.len()
+            } else {
+                0
+            };
+            ids.iter()
+                .map(|_| Arc::new(Tree::new(max_visits)))
+                .collect()
         };
         let mut s = Session {
             search: self,
@@ -387,13 +406,17 @@ impl Search<'_> {
         work.nodes = s.trees.iter().map(|t| t.len() as u32).sum();
         work.add_batch(&s.batch);
         budget.check()?;
-        Ok(Report {
-            omitted_mass,
-            estimate,
-            recheck,
-            index,
-            work,
-        })
+        let chosen = s.trees.get(estimate.chosen).cloned();
+        Ok((
+            Report {
+                omitted_mass,
+                estimate,
+                recheck,
+                index,
+                work,
+            },
+            chosen,
+        ))
     }
 }
 
