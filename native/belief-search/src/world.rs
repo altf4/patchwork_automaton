@@ -4,7 +4,7 @@ use crate::{
     Result,
     knowledge::Knowledge,
     rng::{Rng, stream},
-    sample::{Belief, Prediction},
+    sample::{Belief, Prediction, SlotKey},
 };
 use rustmage::{Action, Card, Game, Observation, Player, Zone};
 use rustmage_core::engine::{Completion, SearchPosition, SeatCompletion};
@@ -75,10 +75,13 @@ struct Own {
     main: Vec<Card>,
     hand: Vec<Card>,
     unknown: Vec<Card>,
+    // The top-first library is followed by the concealed exile slots.
+    fixed: Vec<Option<Card>>,
+    markers: Vec<u64>,
 }
 
 impl Own {
-    fn from_view(v: &Observation, main: &[Card], slots: &[Option<Card>]) -> Result<Self> {
+    fn from_view(v: &Observation, main: &[Card], track: &Knowledge) -> Result<Self> {
         let mut remaining = main.to_vec();
         let mut hand = vec![];
         let mut remove = |card: Card| -> Result<()> {
@@ -110,11 +113,23 @@ impl Own {
             }
             remove(front)?;
         }
-        for &c in slots.iter().flatten() {
+        let slots = track.own_slots();
+        let mut fixed = slots.to_vec();
+        let mut markers = Vec::new();
+        for (marker, known) in track.own_exiles() {
+            markers.push(marker);
+            fixed.push(known);
+        }
+        for &c in fixed.iter().flatten() {
             remove(c)?;
         }
+        if !markers.is_empty() {
+            // Registration order must not identify a concealed exile, even
+            // with a fixed sampling seed and otherwise identical observations.
+            remaining.sort_unstable();
+        }
         let seat = &v.players[v.viewer.index()];
-        if remaining.len() != slots.iter().filter(|s| s.is_none()).count()
+        if remaining.len() != fixed.iter().filter(|s| s.is_none()).count()
             || seat.hand_count != hand.len()
             || seat.library_count != slots.len()
         {
@@ -124,6 +139,8 @@ impl Own {
             main: main.to_vec(),
             hand,
             unknown: remaining,
+            fixed,
+            markers,
         })
     }
 }
@@ -161,7 +178,10 @@ impl<'a> Worlds<'a> {
         let opposing_pass =
             base.actor != Some(v.viewer) && root.commands.first() == Some(&Action::Pass);
         track.ready_for(base, opposing_pass)?;
-        let own = Own::from_view(base, main, track.own_slots())?;
+        if track.exiles() != root.position.exiles() {
+            return Err("stale exile knowledge".into());
+        }
+        let own = Own::from_view(base, main, track)?;
         let prediction = belief.forecast(
             &mut track.memory,
             &mut track.cache,
@@ -235,31 +255,54 @@ impl<'a> Worlds<'a> {
                 .map(|id| bank.card(id))
                 .collect::<Result<_>>()?,
         };
+        // Draw library and concealed exiles from one residual multiset.
+        let mut library = fill(
+            self.own.unknown.clone(),
+            &self.own.fixed,
+            &mut Rng::seeded(stream(seed, 3).into()),
+        )?;
+        let mut exiled: Vec<_> = self
+            .own
+            .markers
+            .iter()
+            .copied()
+            .zip(library.drain(self.track.own_slots().len()..))
+            .collect();
         let own = SeatCompletion {
             main: self.own.main.clone(),
             hand: self.own.hand.clone(),
-            library: fill(
-                self.own.unknown.clone(),
-                self.track.own_slots(),
-                &mut Rng::seeded(stream(seed, 3).into()),
-            )?,
+            library,
         };
         let seats = if self.track.viewer == Player::P0 {
             [own, opponent]
         } else {
             [opponent, own]
         };
-        let concealed = guess
-            .faces
-            .into_iter()
-            // A legitimately known face is already part of the witness.
-            // Only replace unknown shells, never a disclosed identity.
-            .filter(|(key, _)| v.slots.iter().any(|s| s.key == *key && s.known.is_none()))
-            .map(|(key, id)| Ok((key, bank.card(id)?)))
-            .collect::<Result<Vec<_>>>()?;
+        let mut concealed = Vec::new();
+        for (key, id) in guess.faces {
+            match key {
+                SlotKey::Permanent(reference) => {
+                    if v.slots.iter().any(|s| s.key == key && s.known.is_none()) {
+                        concealed.push((reference, bank.card(id)?));
+                    }
+                }
+                SlotKey::Exile(marker) => {
+                    // A remembered card can still lack a visible object.
+                    if self
+                        .track
+                        .exiles()
+                        .iter()
+                        .any(|s| s.marker == marker && s.visible.is_none())
+                    {
+                        exiled.push((marker, bank.card(id)?));
+                    }
+                }
+            }
+        }
         let draw = Completion {
             seats,
             concealed,
+            exiled,
             seed: stream(seed, 4),
         };
         let game = if self.root.base.is_some() {
@@ -281,7 +324,7 @@ pub struct LineNames<'a> {
 }
 
 impl LineNames<'_> {
-    pub fn observe(&mut self, v: &mut Observation) {
+    pub fn observe(&mut self, v: &mut Observation, game: &Game) {
         self.history.observe(v);
         if !crate::naming::large(v) {
             return;
@@ -300,7 +343,7 @@ impl LineNames<'_> {
                 .iter()
                 .filter_map(|&(id, _)| bank.card(id).ok())
                 .collect();
-            let predicted = Knowledge::from_prompt(v, w.belief);
+            let predicted = Knowledge::from_prompt(v, w.belief, game.search_exiles(v.viewer));
             crate::naming::filter(v, &main, seen, &predicted);
         }
     }

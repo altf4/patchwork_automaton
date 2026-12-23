@@ -22,6 +22,9 @@ pub struct SeatCompletion {
 pub struct Completion {
     pub seats: [SeatCompletion; 2],
     pub concealed: Vec<(ObjectRef, Card)>,
+    /// Exactly one assignment per exile marker absent from this seat's observation.
+    #[serde(default)]
+    pub exiled: Vec<(u64, Card)>,
     pub seed: u64,
 }
 
@@ -36,7 +39,14 @@ pub struct SearchPosition {
     top: [Option<RevealedLibraryCard>; 2],
     visible: Vec<(CardId, Object)>,
     unknown: BTreeSet<ObjectRef>,
+    exiles: Vec<SearchExile>,
     public_extent: usize,
+}
+
+impl SearchPosition {
+    pub fn exiles(&self) -> &[SearchExile] {
+        &self.exiles
+    }
 }
 
 // Deliberately exhaustive. New fields must be classified when updating the
@@ -263,6 +273,13 @@ impl Game {
         let hand = std::array::from_fn(|i| v.players[i].hand_count);
         let library_len = std::array::from_fn(|i| v.players[i].library_count);
         let mut size = std::array::from_fn(|i| hand[i] + library_len[i]);
+        let exiles = self.search_exiles(viewer)?;
+        for slot in &exiles {
+            // Privately visible exiles are already included in v.objects.
+            if slot.visible.is_none() {
+                size[slot.owner.index()] += 1;
+            }
+        }
         let mut visible = Vec::with_capacity(v.objects.len());
         let mut board = BTreeSet::new();
         for obj in &v.objects {
@@ -515,7 +532,7 @@ impl Game {
             ability_target_sources: shared_index(&s.ability_target_sources),
             attachment_sources: index(&s.attachment_sources),
             exile_links: s.exile_links.clone(),
-            exile_permissions: s.exile_permissions.clone(),
+            exile_permissions: v.exile_permissions.clone().into(),
             hand_play_bans: s.hand_play_bans.clone(),
             borrowed_links: s.borrowed_links.clone(),
             graveyard_borrowing: s.graveyard_borrowing.clone(),
@@ -616,6 +633,7 @@ impl Game {
             top,
             visible,
             unknown,
+            exiles,
         })
     }
 
@@ -657,6 +675,7 @@ impl Game {
         let Completion {
             seats,
             concealed,
+            exiled,
             seed,
         } = c;
         let total = pos.size[0] + pos.size[1];
@@ -755,6 +774,16 @@ impl Game {
         }
         // Reserve public/privately known top incarnations before assigning
         // unknown ids. Id permutation is independent of the play RNG.
+        let mut exile_faces = BTreeMap::new();
+        for (marker, card) in exiled {
+            if Self::search_front(card) != card {
+                return Err("invalid face-down exile face".into());
+            }
+            if exile_faces.insert(marker, card).is_some() {
+                return Err("duplicate exile assignment".into());
+            }
+        }
+        let mut exile_refs = BTreeMap::new();
         let mut random = Rng(seed ^ 0x8bc1_fa2b_feb7_caa5);
         for seat in SEATS {
             let i = seat.index();
@@ -779,6 +808,25 @@ impl Game {
             random.shuffle(&mut available);
             // Synthetic generations are outside the live decision budget, so
             // retired references cannot accidentally reattach to a new card.
+            for slot in pos
+                .exiles
+                .iter()
+                .filter(|x| x.owner == seat && x.visible.is_none())
+            {
+                let card = exile_faces
+                    .remove(&slot.marker)
+                    .ok_or("missing exile assignment")?;
+                let j = available.pop().ok_or("too many exiled cards")?;
+                let object = private_object(card, seat, Zone::Exile, 1 << 20);
+                exile_refs.insert(
+                    slot.marker,
+                    ObjectRef {
+                        card: j as CardId,
+                        generation: object.generation,
+                    },
+                );
+                objects[j] = Some(object);
+            }
             for &card in &hands[i] {
                 let j = available.pop().ok_or("too many hand cards")?;
                 objects[j] = Some(private_object(card, seat, Zone::Hand, 1 << 20));
@@ -835,7 +883,14 @@ impl Game {
                 })
             })
             .collect();
+        if !exile_faces.is_empty() {
+            return Err("unexpected exile assignment".into());
+        }
         let mut game = Self { state, revision: 0 };
+        game.restore_search_exiles(&pos.exiles, &exile_refs)?;
+        if game.search_exiles(pos.viewer)? != pos.exiles {
+            return Err("exile projection differs".into());
+        }
         for seat in SEATS {
             let i = seat.index();
             if let Some(k) = pos.top[i]

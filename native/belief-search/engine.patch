@@ -1,15 +1,16 @@
 --- a/crates/engine/src/engine.rs
 +++ b/crates/engine/src/engine.rs
-@@ -1,3 +1,8 @@
+@@ -1,3 +1,9 @@
 +#[doc(hidden)]
 +#[path = "engine_hypothesis.rs"]
 +mod hypothesis;
++pub use linked_choices::search_exile::SearchExile;
 +pub use hypothesis::{Completion, SearchPosition, SeatCompletion};
 +
  #[doc(hidden)]
  #[path = "engine_creature_type_tokens.rs"]
  pub mod creature_type_tokens;
-@@ -3472,6 +3477,8 @@
+@@ -3472,6 +3478,8 @@
  #[cfg_attr(feature = "test-support", rustmage_test_access::fixture)]
  #[derive(Clone, Debug, PartialEq, Eq)]
  struct State {
@@ -18,7 +19,7 @@
      proposal_affordability: bool,
      outside_game: Option<Box<OutsideGameState>>,
      library_top: Option<Box<library_top::LibraryTopState>>,
-@@ -4974,6 +4981,8 @@
+@@ -4974,6 +4982,8 @@
          let mut game = Self {
              revision: 0,
              state: State {
@@ -27,7 +28,7 @@
                  proposal_affordability: false,
                  outside_game: outside.map(|value| {
                      Box::new(OutsideGameState {
-@@ -10430,6 +10439,7 @@
+@@ -10430,6 +10440,7 @@
      /// CR 701.24a randomizes cards; a transient noncard keeps its object
      /// position until the next state-based action removes it.
      fn shuffle_library_cards(&mut self, p: Player) {
@@ -90,21 +91,51 @@
  #[cfg(feature = "test-support")]
 --- a/crates/engine/src/engine_linked_choices.rs
 +++ b/crates/engine/src/engine_linked_choices.rs
-@@ -134,6 +134,35 @@
+@@ -2,6 +2,9 @@
+ use super::*;
+ use crate::PermanentType;
+ use std::collections::BTreeMap;
++
++#[path = "engine_search_exile.rs"]
++pub(super) mod search_exile;
+ 
+ #[cfg_attr(feature = "test-support", rustmage_test_access::fixture)]
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+@@ -96,6 +99,8 @@
+ #[cfg_attr(feature = "test-support", rustmage_test_access::fixture)]
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ struct HiddenExile {
++    search_top_offset: Option<usize>,
++    public_marker: u64,
+     viewers: u8,
+     /// Only hideaway extends look permission to future controllers of the source.
+     hideaway_source: Option<ObjectRef>,
+@@ -131,9 +136,46 @@
+     pub null_cast_links: Vec<NullCastLink>,
+     pub secret_creature_types: Vec<creature_type_tokens::SecretCreatureType>,
+     hidden: BTreeMap<ObjectRef, HiddenExile>,
++    last_public_exile_marker: u64,
  }
  #[cfg_attr(feature = "test-support", rustmage_test_access::fixture)]
  impl ChoiceState {
++    pub(super) fn note_exiled_top(&mut self, object: ObjectRef, offset: Option<usize>) {
++        if let Some(hidden) = self.hidden.get_mut(&object) {
++            hidden.search_top_offset = offset;
++        }
++    }
++
 +    pub(super) fn for_search(&self) -> Result<Self, String> {
 +        if self.hand.is_some() || self.hand_library_search.is_some()
 +            || self.zone_search.is_some() || self.library_cast.is_some()
 +            || self.deployment.is_some() || self.piles.is_some()
 +            || self.keep_types.is_some() || self.sacrifice.is_some()
-+            || self.legendary_search.is_some() || !self.hidden.is_empty()
++            || self.legendary_search.is_some()
 +            || !self.secret_creature_types.is_empty()
 +        {
-+            return Err("private search, hidden exile or secret choice".into());
++            return Err("unresolved private search or secret choice".into());
 +        }
 +        Ok(Self {
++            last_public_exile_marker: self.last_public_exile_marker,
 +            links: self.links.clone(),
 +            evidence_links: self.evidence_links.clone(),
 +            craft_links: self.craft_links.clone(),
@@ -126,6 +157,33 @@
      // Suspended interactions may own packets; the remaining bookkeeping owns only references.
      #[cfg(feature = "test-support")]
      pub(super) fn has_opaque_interaction(&self) -> bool {
+@@ -554,17 +596,15 @@
+             let controller = self.state.objects[source.card as usize].controller;
+             viewers |= 1 << controller.index();
+         }
+-        self.state
+-            .linked_choices
+-            .get_or_insert_default()
+-            .hidden
+-            .insert(
+-                object,
+-                HiddenExile {
+-                    viewers,
+-                    hideaway_source,
+-                },
+-            );
++        let data = self.state.linked_choices.get_or_insert_default();
++        // Opaque handles follow successful moves, never the order of arena IDs.
++        data.last_public_exile_marker += 1;
++        data.hidden.insert(object, HiddenExile {
++            public_marker: data.last_public_exile_marker,
++            search_top_offset: None,
++            viewers,
++            hideaway_source,
++        });
+     }
+     pub(super) fn remember_hideaway_controller(&mut self, source: ObjectRef, player: Player) {
+         if let Some(data) = self
 --- a/src/ffi.rs
 +++ b/src/ffi.rs
 @@ -1,5 +1,8 @@
@@ -137,3 +195,37 @@
  use crate::Player;
  use crate::protocol::{AutoTapRequest, Request, Session, SessionConfig};
  use serde::de::DeserializeOwned;
+--- a/crates/engine/src/engine_cast_route_costs.rs
++++ b/crates/engine/src/engine_cast_route_costs.rs
+@@ -356,6 +356,8 @@
+                     continue;
+                 }
+                 self.grant_face_down_exile_play(event.after, &beneficiaries, spend_any_mana);
++                let offset = ids.iter().position(|&id| id == event.before.reference.card);
++                self.state.linked_choices.get_or_insert_default().note_exiled_top(event.after, offset);
+             }
+             self.finish_zone_events(&events, &[]);
+         }
+--- a/crates/engine/src/engine_exile.rs
++++ b/crates/engine/src/engine_exile.rs
+@@ -35,6 +35,20 @@
+     /// put a land played via this permission onto the battlefield tapped.
+     #[serde(skip_serializing_if = "Option::is_none")]
+     pub play_surcharge: Option<std::num::NonZeroU32>,
++}
++impl ExilePlayPermission {
++    pub(super) fn simple_search_grant(&self) -> bool {
++        self.source.is_none()
++            && self.expiry == ExilePlayExpiry::WhileExiled
++            && !self.cast_only
++            && !self.exile_on_graveyard
++            && !self.life_instead_of_mana
++            && !self.without_paying_mana_cost
++            && !self.airbend
++            && !self.waterbend
++            && self.requires_subtype.is_none()
++            && self.play_surcharge.is_none()
++    }
+ }
+ /// Deadline boundaries refer to actual turns, never to skipped turn candidates.
+ #[cfg_attr(feature = "test-support", rustmage_test_access::fixture)]

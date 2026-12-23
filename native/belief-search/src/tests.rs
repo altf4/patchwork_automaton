@@ -155,3 +155,109 @@ fn control_opponent_is_explicit_and_exclusive() {
     cfg.opponent = Some("assets30".into());
     assert!(cfg.validate().is_err());
 }
+
+#[test]
+fn vulcan_mind_meld_preserves_search_at_priority() {
+    use rustmage::{Action::*, AutoTapOptions, Card, Config, DeckRules, Game, Step, Target, Zone};
+
+    let island = Card::from_name("Island").unwrap();
+    let meld = Card::from_name("Vulcan Mind-Meld").unwrap();
+    for caster in [Player::P0, Player::P1] {
+        let opponent = caster.other();
+        // Any seven contain both the spell and an Island, with five cards
+        // left in each library. No fixture-only state or shuffle is needed.
+        let mut decks = [vec![island; 12], vec![island; 12]];
+        decks[caster.index()][..6].fill(meld);
+        let mut game = Game::new_with_proposal_affordability(Config {
+            decks,
+            seed: 42,
+            starting_player: caster,
+            deck_rules: DeckRules::Freeform,
+        })
+        .unwrap();
+
+        for resolved in [false, true] {
+            if resolved {
+                let cast = game
+                    .legal_actions()
+                    .into_iter()
+                    .find(|a| matches!(a, AnnounceCast { .. }))
+                    .unwrap();
+                game.apply(caster, cast).unwrap();
+            }
+            // Reach the same empty-stack priority after playing the land
+            // and again after targeting, paying for and resolving the spell.
+            for _ in 0..32 {
+                let actor = game.actor().unwrap();
+                let v = game.observe(actor);
+                if v.decision == "priority"
+                    && v.step == Step::Main1
+                    && v.stack.is_empty()
+                    && v.objects.iter().any(|o| o.zone == Zone::Battlefield)
+                {
+                    break;
+                }
+                if v.decision == "pay_costs" {
+                    let attempt = v.attempt.as_ref().unwrap().attempt_id;
+                    let paid = game
+                        .auto_pay_mana(actor, v.revision, attempt, &AutoTapOptions::default())
+                        .unwrap();
+                    assert!(!paid.actions.is_empty());
+                    continue;
+                }
+                let action = [
+                    Keep,
+                    FinishOpeningHand,
+                    ChooseTarget {
+                        target: Target::Player(opponent),
+                    },
+                    FinishTargets,
+                ]
+                .into_iter()
+                .find(|a| v.actions.contains(a))
+                .or_else(|| {
+                    v.actions
+                        .iter()
+                        .find(|a| matches!(a, PlayLand { .. }))
+                        .cloned()
+                })
+                .unwrap_or(Pass);
+                game.apply(actor, action).unwrap();
+            }
+
+            // Pass on a clone so checking the nonactive player leaves the
+            // original caster free to announce Mind-Meld at this priority.
+            let mut branch = game.clone();
+            for actor in [caster, opponent] {
+                assert_eq!(branch.actor(), Some(actor));
+                let v = branch.observe(actor);
+                assert_eq!(v.decision, "priority");
+                assert_eq!(v.step, Step::Main1);
+                assert!(v.stack.is_empty());
+                let saved = branch.snapshot();
+                let result = branch.search_position(actor, v.revision);
+                assert_eq!(branch.snapshot(), saved);
+                assert_eq!(branch.revision(), v.revision);
+                let position = result
+                    .unwrap_or_else(|e| panic!("{caster:?} {actor:?} resolved={resolved}: {e}"));
+                assert_eq!(position.exiles().len(), if resolved { 3 } else { 0 });
+                if resolved {
+                    for row in position.exiles() {
+                        assert_eq!(row.visible.is_some(), row.owner != actor);
+                    }
+                    assert_eq!(
+                        position
+                            .exiles()
+                            .iter()
+                            .filter(|x| x.owner == caster)
+                            .count(),
+                        1
+                    );
+                }
+                if actor == caster {
+                    branch.apply(caster, Pass).unwrap();
+                }
+            }
+        }
+    }
+}

@@ -11,7 +11,7 @@ use crate::{
     net::Weights,
     reader::Memory,
     rng::{Rng, stream},
-    sample::{Belief, Evidence, Slot},
+    sample::{Belief, Evidence, Slot, SlotKey},
 };
 use data::{Prefix, Shard};
 use rustmage::{Card, Game, ObjectRef, Zone};
@@ -88,17 +88,33 @@ impl Samples {
         main.sort_unstable();
         hand.sort_unstable();
         let mut hidden = vec![];
+        let mut exiles = None;
         for s in &v.slots {
-            let c = view
-                .face_down_permanents
-                .iter()
-                .chain(&view.face_down_spells)
-                .find(|f| f.object == s.key)
-                .and_then(|f| f.underlying);
-            let Some(card) = c else {
+            let id = match s.key {
+                SlotKey::Permanent(object) => view
+                    .face_down_permanents
+                    .iter()
+                    .chain(&view.face_down_spells)
+                    .find(|f| f.object == object)
+                    .and_then(|f| f.underlying)
+                    .map(|card| b.physical(card)),
+                // The owner may have no look rights. A known identity from the
+                // observing seat already supplies a label in that case.
+                SlotKey::Exile(marker) => s.known.or_else(|| {
+                    let rows = exiles
+                        .get_or_insert_with(|| g.search_exiles(foe).ok())
+                        .as_ref()?;
+                    let object = rows.iter().find(|x| x.marker == marker)?.visible?;
+                    view.objects
+                        .iter()
+                        .find(|o| o.zone == Zone::Exile && o.owner == foe && o.reference == object)
+                        .map(|o| b.physical(o.card))
+                }),
+            };
+            let Some(id) = id else {
                 return self.skip("unlabelled_hidden");
             };
-            hidden.push(b.physical(card));
+            hidden.push(id);
         }
         let sample = Prefix {
             events: k.events.as_flattened().to_vec(),
@@ -145,9 +161,13 @@ fn evaluate(reader: &Belief, x: &Prefix, seed: u64, uniform: bool) -> Result<[f6
             .iter()
             .enumerate()
             .map(|(i, &(kind, origin, known, disguise))| Slot {
-                key: ObjectRef {
-                    card: i as u32,
-                    generation: 1,
+                key: if kind == 3 {
+                    SlotKey::Exile(i as u64)
+                } else {
+                    SlotKey::Permanent(ObjectRef {
+                        card: i as u32,
+                        generation: 1,
+                    })
                 },
                 kind,
                 origin,

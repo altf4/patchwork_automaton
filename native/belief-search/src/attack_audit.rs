@@ -789,13 +789,17 @@ fn replay(
         hash.write_u64(revision);
         hash.write_usize(i);
         let mut v = g.observe(p);
-        players[i]
-            .track
-            .observe(&v, g.search_shuffles(), &assets.belief.bank);
+        players[i].track.observe(
+            &v,
+            g.search_shuffles(),
+            &assets.belief.bank,
+            g.search_exiles(v.viewer),
+        );
         players[1 - i].track.observe(
             &g.observe(p.other()),
             g.search_shuffles(),
             &assets.belief.bank,
+            g.search_exiles(p.other()),
         );
         for (_, w) in &mut actual {
             if v.turn <= w.turn + 1 {

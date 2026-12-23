@@ -215,7 +215,7 @@ pub struct LiveDecision<'a> {
 pub struct PlayerSearch<'a> {
     pub stats: Stats,
     pub track: Knowledge,
-    pending: Option<(Root, Knowledge)>,
+    pending: Option<Result<(Root, Knowledge)>>,
     plan: Option<Plan>,
     pub(crate) plan_pick: Option<usize>,
     cfg: &'a Settings,
@@ -279,23 +279,24 @@ impl<'a> PlayerSearch<'a> {
         {
             return;
         }
-        let Ok(pos) = catch_engine(|| {
+        let pos = catch_engine(|| {
             if opposing {
                 g.search_before_pass(v.viewer, v.revision)
             } else {
                 g.search_position(v.viewer, v.revision)
             }
-        }) else {
-            return;
-        };
-        let mut root = Root::from(pos);
-        root.base = Some(Arc::new(v.clone()));
-        root.commands.push(action.clone());
-        self.pending = Some((root, self.track.clone()));
+        });
+        // A rejected projection is distinct from never having a legal origin.
+        self.pending = Some(pos.map(|pos| {
+            let mut root = Root::from(pos);
+            root.base = Some(Arc::new(v.clone()));
+            root.commands.push(action.clone());
+            (root, self.track.clone())
+        }));
     }
 
     pub(crate) fn extend_choice(&mut self, revision: u64, action: &Action) {
-        if let Some((root, _)) = &mut self.pending {
+        if let Some(Ok((root, _))) = &mut self.pending {
             if root
                 .base
                 .as_ref()
@@ -552,7 +553,12 @@ impl<'a> PlayerSearch<'a> {
                 }
                 (root, &mut self.track)
             } else {
-                let (root, track) = self.pending.as_mut().ok_or("missing_announcement_root")?;
+                let (root, track) = self
+                    .pending
+                    .as_mut()
+                    .ok_or("missing_announcement_root")?
+                    .as_mut()
+                    .map_err(|e| e.clone())?;
                 (root.clone(), track)
             };
             let simulation = pilot.simulation(v.viewer, 0);

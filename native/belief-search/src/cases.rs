@@ -21,6 +21,9 @@ use rustmage_core::engine::{Completion, SeatCompletion};
 use serde_json::json;
 use std::path::Path;
 
+#[path = "exile_cases.rs"]
+mod exile_cases;
+
 fn card(name: &str) -> Card {
     Card::from_name(name).expect("pinned test card")
 }
@@ -130,6 +133,7 @@ impl Rig {
                     &self.g.observe(k.viewer),
                     self.g.search_shuffles(),
                     &assets.belief.bank,
+                    self.g.search_exiles(k.viewer),
                 );
             }
             self.seen = Some(self.g.revision());
@@ -276,6 +280,7 @@ impl Rig {
         Ok(Completion {
             seats,
             concealed,
+            exiled: vec![],
             seed: 319,
         })
     }
@@ -1155,6 +1160,7 @@ pub fn run(dir: &Path, models: &Path) -> Result<()> {
         }),
         ("lethal", lethal),
         ("kaito_emblems", kaito_emblems),
+        ("vulcan_mind_meld", exile_cases::run),
         ("search_for_lethal", search_lethal),
         ("attack_all", attack_all),
         ("attack_tax", attack_tax),
@@ -1756,7 +1762,12 @@ fn spyglass(a: &std::sync::Arc<Loaded>) -> Result<()> {
     // fallback. The dispatched choice must match the filtered policy draw.
     let mut prompt = f.g.observe(P0);
     let mut track = Knowledge::new(P0).with_names(true);
-    track.observe(&prompt, f.g.search_shuffles(), &a.belief.bank);
+    track.observe(
+        &prompt,
+        f.g.search_shuffles(),
+        &a.belief.bank,
+        f.g.search_exiles(prompt.viewer),
+    );
     track.shortlist(&mut prompt, &f.decks[0], &a.belief);
     let Event::Choice(m) = Pilot::new(123).next(
         &mut f.g,
