@@ -229,20 +229,24 @@ impl Game {
         let mut visible = Vec::with_capacity(v.objects.len());
         let mut board = BTreeSet::new();
         for obj in &v.objects {
-            if obj.phased_out
-                || !matches!(
-                    obj.zone,
-                    Zone::Battlefield | Zone::Stack | Zone::Hand | Zone::Graveyard | Zone::Exile
-                )
-            {
-                return Err("unsupported zone or phased permanent".into());
-            }
             // Only use ids which passed the engine's per-seat visibility test.
             let o = &s.objects[obj.id as usize];
-            if o.is_spell_copy() || o.card.is_meld_face() || o.card.is_emblem() {
+            let supported = match obj.zone {
+                Zone::Command => o.card.is_emblem(),
+                Zone::Battlefield | Zone::Stack | Zone::Hand | Zone::Graveyard | Zone::Exile => {
+                    !o.card.is_emblem()
+                }
+                _ => false,
+            };
+            if obj.phased_out || !supported {
+                return Err("unsupported zone or phased permanent".into());
+            }
+            if o.is_spell_copy() || o.card.is_meld_face() {
                 return Err("unsupported generated spell or meld".into());
             }
-            if o.zone != Zone::Hand && !o.is_token() {
+            // Keep public emblems and their ability sources at their original ids.
+            // Only physical cards contribute to the registered deck size.
+            if o.zone != Zone::Hand && o.is_card() {
                 size[obj.owner.index()] += 1;
             }
             if o.zone != Zone::Hand {
@@ -661,7 +665,7 @@ impl Game {
         };
         for (id, o) in &pos.visible {
             let j = *id as usize;
-            if objects[j].is_some() || (j < total && (o.is_token() || owner(j) != o.owner)) {
+            if objects[j].is_some() || (j < total && (!o.is_card() || owner(j) != o.owner)) {
                 return Err("inconsistent public object slot".into());
             }
             if o.zone == Zone::Hand {
