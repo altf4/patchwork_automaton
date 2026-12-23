@@ -71,9 +71,16 @@ impl Budget<'_> {
         Self {
             depth: 0,
             horizon: Horizon::Terminal,
-            steps: LIMIT,
+            steps: 0,
             deadline: None,
             cancelled: None,
+        }
+    }
+    fn remaining(&self, used: u32) -> u32 {
+        if self.steps == 0 {
+            LIMIT
+        } else {
+            self.steps.saturating_sub(used)
         }
     }
     pub fn check(&self) -> Result<()> {
@@ -263,9 +270,6 @@ impl Line<'_> {
             if let Some(watch) = &mut self.audit {
                 watch.observe(&v);
             }
-            if v.turn > crate::play::MAX_TURN {
-                return Err("rollout_turn_limit".into());
-            }
             if trace && actor == self.hero {
                 self.response(&v);
             }
@@ -275,7 +279,7 @@ impl Line<'_> {
                 }
                 return Ok(Stop::Reached(Some(v)));
             }
-            let remaining = b.steps.saturating_sub(self.pilot.stats.steps);
+            let remaining = b.remaining(self.pilot.stats.steps);
             if remaining == 0 {
                 return Err("rollout_step_limit".into());
             }
@@ -399,5 +403,20 @@ pub fn batch<C: Decisions>(
             lines[i].pilot.select(&mut m, &y, false)?;
             lines[i].dispatch(&mut controllers[i], &v, &m)?;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_an_explicit_finite_budget_stops_a_long_rollout() {
+        let mut b = Budget::terminal();
+        b.steps = crate::SearchConfig::default().steps;
+        assert_eq!(b.remaining(401), LIMIT);
+        assert_eq!(b.remaining(6001), LIMIT);
+        b.steps = 400;
+        assert_eq!(b.remaining(399), 1);
+        assert_eq!(b.remaining(400), 0);
     }
 }

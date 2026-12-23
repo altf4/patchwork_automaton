@@ -295,12 +295,22 @@ impl Knowledge {
     }
 
     pub fn ready(&self, v: &Observation) -> Result<()> {
+        self.ready_for(v, false)
+    }
+
+    pub(crate) fn ready_for(&self, v: &Observation, opposing_pass: bool) -> Result<()> {
+        let actor = if opposing_pass {
+            self.viewer.other()
+        } else {
+            self.viewer
+        };
         if let Some(e) = self.broken.as_ref().or(self.unsupported.as_ref()) {
             return Err(e.clone());
         }
         if self.events.is_empty()
             || v.viewer != self.viewer
-            || v.actor != Some(self.viewer)
+            || v.actor != Some(actor)
+            || opposing_pass && v.decision != "priority"
             || v.revision != self.last_revision
             || v.revision + 1 != self.next
             || !matches!(v.decision, "priority" | "attackers" | "blockers")
@@ -530,9 +540,6 @@ impl Knowledge {
             || self.evidence.board != current.board
             || self.areas != areas
         {
-            if self.events.len() >= 1024 {
-                return Err("history_limit".into());
-            }
             for (j, area) in areas.iter().enumerate() {
                 now[27 + j] = first_new(&self.areas[j], area);
             }

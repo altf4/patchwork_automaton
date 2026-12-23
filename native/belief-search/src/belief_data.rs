@@ -38,12 +38,9 @@ impl Prefix {
     pub fn valid(&self) -> bool {
         if self.events.len() < 37
             || self.events.len() % 37 != 0
-            || self.events.len() > 1024 * 37
             || self.state()[5] != self.hand.len() as i32
             || self.state()[7] < 0
             || self.size() != self.main.len()
-            || self.board.len() > 96
-            || self.hand.len() + self.faces.len() > 16
             || self.hidden.len() != self.faces.len()
             || !self.main.is_sorted()
             || self.known_library.iter().enumerate().any(|(j, &(p, _))| {

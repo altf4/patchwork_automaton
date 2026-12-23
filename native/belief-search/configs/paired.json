@@ -5,15 +5,13 @@
   "schedule_seed": 110386937344049,
   "player": {
     "mode": "search",
-    "from_turn": 4,
-    "max_attempts": 12,
-    "per_turn": 2,
-    "gate": "tactical",
+    "confidence_threshold": 0.95,
+    "gate": "all",
     "search": {
       "shortlist_names": true,
       "attack_all": true,
       "width": 4,
-      "margin": 0.04,
+      "margin": 0.0,
       "worlds": 12,
       "max_worlds": 12
     }

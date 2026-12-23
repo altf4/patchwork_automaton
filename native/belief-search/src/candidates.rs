@@ -11,7 +11,7 @@ pub fn within_steps(m: &Menu, n: usize, steps: u32) -> crate::Result<Vec<usize>>
     let fits = m
         .attack_all
         .as_ref()
-        .is_none_or(|plan| plan.cards.len() < steps as usize);
+        .is_none_or(|plan| steps == 0 || plan.cards.len() < steps as usize);
     if !fits && m.is_all(m.base) {
         return Err("rollout_step_limit".into());
     }
@@ -37,7 +37,11 @@ fn shortlist(m: &Menu, n: usize, include_all: bool) -> Vec<usize> {
         ids.push(m.actions.len());
     }
     let mut ranked: Vec<_> = (0..m.actions.len())
-        .filter(|i| !ids.contains(i) && strategic(&m.actions[*i]))
+        .filter(|i| {
+            !ids.contains(i)
+                && (strategic(&m.actions[*i])
+                    || m.expanded && crate::payment::is_source(&m.actions[*i]))
+        })
         .collect();
     let cmp = |&i: &usize, &j: &usize| {
         m.prior[j].total_cmp(&m.prior[i]).then_with(|| {
@@ -68,6 +72,7 @@ pub fn best(q: &[f64], prior: &[f64]) -> usize {
 
 pub fn meaningful(m: &Menu) -> bool {
     m.factored
+        || m.expanded && m.actions.len() > 1
         || m.actions
             .iter()
             .filter(|x| !crate::payment::is_source(x))

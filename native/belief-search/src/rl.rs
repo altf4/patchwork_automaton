@@ -48,9 +48,11 @@ fn learner_profile(control: &Path) -> Result<Protocol> {
     if cfg.player.mode != Mode::Search || cfg.player.greedy() {
         return Err("expected sampled Control search".into());
     }
-    // New self-play and learner evaluations inherit the search budget.
-    // The run receipt records this change. Control opponents still load
-    // their original settings through Control::load.
+    // The released Control uses paired rollouts only. Two planning rounds
+    // let a repeated node compare alternatives before independent scoring.
+    // Control opponents still use their archived settings.
+    cfg.player.use_uncapped_search();
+    cfg.player.search.tree_rounds = 2;
     cfg.player.search.shortlist_names = true;
     cfg.player.search.attack_all = true;
     Ok(cfg)
@@ -171,11 +173,18 @@ pub(crate) fn game(
         for a in st.attempts.iter().filter_map(|a| a.failure.as_ref()) {
             *errors.entry(a).or_insert(0usize) += 1;
         }
-        let mut row = json!({"attempts":st.attempts.len(),"completed":st.attempts.iter().filter(|a|a.failure.is_none()).count(),"overrides":st.changed,"nonforced":st.nonforced,"errors":errors,"open_attacks":st.open_attacks});
-        if let Some(counts) = &st.attack_all {
-            row["attack_all"] = json!(counts);
+        let mut seat_stats = json!({"attempts":st.attempts.len(),"completed":st.attempts.iter().filter(|a|a.failure.is_none()).count(),"overrides":st.changed,"nonforced":st.nonforced,"errors":errors,"open_attacks":st.open_attacks});
+        if st.plan_reuses != 0 {
+            seat_stats["plan_reuses"] = json!(st.plan_reuses);
         }
-        stats.push(row);
+        if st.confidence_skips != 0 {
+            seat_stats["confidence_skips"] = json!(st.confidence_skips);
+            seat_stats["confidence_by_phase"] = json!(st.confidence_by_phase);
+        }
+        if let Some(counts) = &st.attack_all {
+            seat_stats["attack_all"] = json!(counts);
+        }
+        stats.push(seat_stats);
     }
     let (probe, controller, _) = t.finish(seat(d.learner_seat));
     trace
@@ -977,7 +986,7 @@ impl Run {
         }
         let protocol = json!({"format":1,"experiment":"belief-search-rl-v7","schema":227,"seed":42,"workers":self.workers,"pilot":self.pilot,
             "control":self.control,"base_model":digest(&self.control.join("base-model.json"))?,"catalog":digest(&cat)?,
-            "player":cfg.player,"real_seats":"both search","autotap":"atomic","temperature":0.5,"selection":"sampled",
+            "player":cfg.player,"real_seats":"both search","autotap":"policy","temperature":0.5,"selection":"sampled",
             "engine":digest(&std::env::current_exe().map_err(io)?)?,"learner":digest(&self.learner)?,
             "initial_reader":initial_reader,"reader_data":"self_play",
             "rounds":if self.pilot{2}else{125},"completed_per_round":if self.pilot{40}else{800},

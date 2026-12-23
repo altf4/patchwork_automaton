@@ -1331,6 +1331,7 @@ mod tests {
             revision: v.revision,
             factored: false,
             attack_all: None,
+            expanded: false,
         };
         let watch = Watch::new(
             Player::P0,

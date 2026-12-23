@@ -107,6 +107,9 @@ impl<'a> Table<'a> {
                 .is_some_and(|(_, cfg)| cfg.mode == Mode::Search && cfg.search.attack_all)
         });
         let policies = seats.each_ref().map(|s| s.policy);
+        pilot.expanded = seats
+            .each_ref()
+            .map(|s| s.search.is_some_and(|(_, cfg)| cfg.expanded()));
         let mut mains = mains.into_iter();
         let agents = std::array::from_fn(|i| {
             let own = mains.next().unwrap();
@@ -219,7 +222,9 @@ impl<'a> Table<'a> {
                 other = self.game.observe(track.viewer);
                 &other
             };
-            track.observe(v, self.game.search_shuffles(), &a.assets.belief.bank);
+            let shuffles = self.game.search_shuffles();
+            track.observe(v, shuffles, &a.assets.belief.bank);
+            a.player.observe_plan(v, shuffles);
         }
         let i = expected.index();
         // Shadow must dispatch the original policy draw for parity. Its
@@ -244,6 +249,7 @@ impl<'a> Table<'a> {
             Event::Paid(span) => {
                 for a in self.agents.iter_mut().flatten().filter(|a| a.mode.plans()) {
                     a.player.track.paid(span, real.revision);
+                    a.player.discard_plan();
                 }
                 Ok(Transition::Paid {
                     steps: span.steps,
@@ -276,11 +282,16 @@ impl<'a> Table<'a> {
                         a.assets,
                         cancel,
                     )?;
-                    if a.mode.plans() {
-                        a.player.track.own_action(&real, menu.primitive(j)?);
-                    }
                 }
                 let x = menu.primitive(j)?;
+                // Keep the pre-action handle local to the host until dispatch.
+                // Ordinary priority changes need no projection or history copy.
+                let public_pass = real.decision == "priority" && x == &Action::Pass;
+                let origin = (crate::world::direct(&real)
+                    && (menu.expanded || public_pass && self.pilot.expanded[1 - i])
+                    && (real.decision == "priority"
+                        || matches!(x, Action::FinishAttackers | Action::FinishBlockers)))
+                .then(|| self.game.clone());
                 self.pilot.submit_recorded(
                     &mut self.game,
                     &real,
@@ -288,10 +299,45 @@ impl<'a> Table<'a> {
                     j,
                     trace.as_deref_mut().map(|t| &mut t.pending),
                 )?;
+                if self.game.search_needs_origin() {
+                    if self.game.actor() == Some(expected) {
+                        if let Some(a) = &mut self.agents[i] {
+                            if let Some(before) = &origin {
+                                a.player.begin_choice(before, &real, x);
+                            } else if menu.expanded {
+                                a.player.extend_choice(revision, x);
+                            }
+                        }
+                    } else if public_pass
+                        && self.pilot.expanded[1 - i]
+                        && let (Some(before), Some(other)) = (&origin, &mut self.agents[1 - i])
+                    {
+                        let view = before.observe(expected.other());
+                        other.player.begin_choice(before, &view, x);
+                    }
+                } else {
+                    for a in self.agents.iter_mut().flatten() {
+                        a.player.end_choice();
+                    }
+                }
                 if let Some(a) = &mut self.agents[i] {
+                    if a.mode.plans() {
+                        a.player.track.own_action(&real, x);
+                    }
+                    // The combat recovery guard may turn an unavailable
+                    // finish into a cancellation. The plan no longer applies.
+                    if x == &Action::FinishAttackers && !real.actions.contains(x) {
+                        a.player.discard_plan();
+                    }
                     a.player.record_choice(&real, &menu, j);
                     if let Some(t) = trace {
-                        t.commit(&menu, j, a.player.stats.attempts.last())?;
+                        t.commit(
+                            &menu,
+                            j,
+                            a.player.stats.attempts.last(),
+                            a.player.confidence_pick,
+                            a.player.plan_pick,
+                        )?;
                     }
                 }
                 Ok(Transition::Played(x.clone()))

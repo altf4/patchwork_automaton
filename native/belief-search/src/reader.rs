@@ -114,7 +114,7 @@ impl Reader {
         })
     }
     pub fn advance(&self, m: &mut Memory, events: &[Event]) -> Result<()> {
-        if events.is_empty() || events.len() > 1024 || events.len() < m.history.len() {
+        if events.is_empty() || events.len() < m.history.len() {
             return Err("unsupported_prefix".into());
         }
         let mut high = m.history.last().copied().unwrap_or([0.; 192]);

@@ -59,6 +59,7 @@ fn candidate_contract_includes_baseline_and_pass() {
         revision: 42,
         factored: false,
         attack_all: None,
+        expanded: false,
     };
     assert_eq!(candidates::top(&m, 3), [3, 1, 0]);
     assert_eq!(candidates::top(&m, 2), [3, 1]);
@@ -109,7 +110,7 @@ fn puct_visits_all_retained_edges() {
 fn policy_is_default_and_invalid_limits_are_rejected() {
     let mut cfg = Settings::default();
     assert!(matches!(cfg.mode, Mode::Policy));
-    assert!(matches!(cfg.gate, Gate::Tactical));
+    assert!(matches!(cfg.gate, Gate::All));
     assert!(cfg.validate().is_ok());
     assert!(serde_json::from_str::<Settings>(r#"{"automatic_payment":false}"#).is_err());
     assert!(serde_json::from_str::<Settings>(r#"{"search":{"tree_rouns":4}}"#).is_err());

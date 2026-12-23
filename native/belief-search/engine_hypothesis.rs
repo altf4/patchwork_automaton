@@ -26,6 +26,7 @@ pub struct Completion {
 }
 
 pub struct SearchPosition {
+    revision: u64,
     viewer: Player,
     public: State,
     witness: Vec<u8>,
@@ -173,9 +174,45 @@ impl Game {
             .collect()
     }
 
+    /// The host needs an earlier position only while the importer cannot
+    /// construct the next decision directly (e.g. a spell is being cast).
+    pub fn search_needs_origin(&self) -> bool {
+        self.actor().is_some()
+            && (!matches!(
+                self.state.pending,
+                Pending::Priority | Pending::Attackers | Pending::Blockers
+            ) || self.state.announcing.is_some()
+                || self.state.cast_rollback.is_some())
+    }
+
     pub fn search_position(&self, viewer: Player, revision: u64) -> Result<SearchPosition, String> {
+        if self.actor() != Some(viewer) {
+            return Err("stale decision or wrong actor".into());
+        }
+        self.project_search_position(viewer, revision)
+    }
+
+    /// A public priority pass can open a choice for the other seat. Project
+    /// that seat's own view before the pass, never the passer's private view.
+    pub fn search_before_pass(
+        &self,
+        viewer: Player,
+        revision: u64,
+    ) -> Result<SearchPosition, String> {
+        if self.actor() != Some(viewer.other()) || !matches!(self.state.pending, Pending::Priority)
+        {
+            return Err("expected opposing priority".into());
+        }
+        self.project_search_position(viewer, revision)
+    }
+
+    fn project_search_position(
+        &self,
+        viewer: Player,
+        revision: u64,
+    ) -> Result<SearchPosition, String> {
         let s = &self.state;
-        if self.revision != revision || self.actor() != Some(viewer) {
+        if self.revision != revision {
             return Err("stale decision or wrong actor".into());
         }
         if !matches!(
@@ -564,6 +601,7 @@ impl Game {
             }
         }
         Ok(SearchPosition {
+            revision,
             public_extent,
             viewer,
             public,
@@ -575,6 +613,40 @@ impl Game {
             visible,
             unknown,
         })
+    }
+
+    /// Continue a verified redacted position through the viewer's commands.
+    /// Never copy the live rollback stack, which contains both private zones.
+    /// Preserve the revision so the rules generate the same attempt IDs.
+    pub fn resume_hypothesis(
+        pos: &SearchPosition,
+        c: Completion,
+        commands: &[Action],
+        expected: &Observation,
+    ) -> Result<Self, String> {
+        if expected.viewer != pos.viewer
+            || expected.actor != Some(pos.viewer)
+            || pos.revision.checked_add(commands.len() as u64) != Some(expected.revision)
+        {
+            return Err("stale pending decision".into());
+        }
+        let mut game = Self::from_hypothesis(pos, c)?;
+        game.revision = pos.revision;
+        for x in commands {
+            let actor = game.actor().ok_or("early terminal in announcement")?;
+            // A public pass can resolve our spell and prompt us for a choice.
+            if actor != pos.viewer
+                && (*x != Action::Pass || !matches!(game.state.pending, Pending::Priority))
+            {
+                return Err("private opposing command".into());
+            }
+            game.apply(actor, x.clone())
+                .map_err(|_| "announcement replay failed")?;
+        }
+        if witness(&game.observe(pos.viewer))? != witness(expected)? {
+            return Err("pending decision projection differs".into());
+        }
+        Ok(game)
     }
 
     pub fn from_hypothesis(pos: &SearchPosition, c: Completion) -> Result<Self, String> {

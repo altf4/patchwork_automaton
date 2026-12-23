@@ -58,9 +58,6 @@ impl Samples {
         if state[0] < 1 {
             return Ok(());
         }
-        if v.slots.len() + v.hand > 16 || v.board.len() > 96 {
-            return self.skip("unrepresentable");
-        }
         let st = if !v.slots.is_empty() {
             4
         } else {

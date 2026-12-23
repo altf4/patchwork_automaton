@@ -451,7 +451,7 @@ fn attack_all(a: &Loaded) -> Result<()> {
         changed: m.base != all,
         ..Default::default()
     };
-    trace.commit(&m, all, Some(&attempt))?;
+    trace.commit(&m, all, Some(&attempt), None, None)?;
     for expected in [
         Attack {
             card: plan.cards[1],
@@ -476,7 +476,7 @@ fn attack_all(a: &Loaded) -> Result<()> {
         }
         f.pilot
             .submit_recorded(&mut f.g, &v, &one, 0, Some(&mut trace.pending))?;
-        trace.commit(&one, 0, None)?;
+        trace.commit(&one, 0, None, None, None)?;
     }
     if f.pilot.attacking_all()
         || f.pilot.probe() != probe
@@ -814,6 +814,7 @@ fn reveal(a: &Loaded) -> Result<()> {
         base: 0,
         factored: false,
         attack_all: None,
+        expanded: false,
     };
     for reveal in [false, true] {
         let mut tree = Tree::default();
@@ -995,7 +996,7 @@ pub fn run(dir: &Path, models: &Path) -> Result<()> {
     let mut good = vec![];
     let mut failures = vec![];
     type Case = (&'static str, fn(&Loaded) -> Result<()>);
-    let tests: [Case; 21] = [
+    let tests: [Case; 23] = [
         ("extrapolate_twice", |a| {
             let spell = "Extrapolate the Impossible";
             outside_decline(a, spell, "Swamp", &[spell, spell], 2)
@@ -1023,6 +1024,8 @@ pub fn run(dir: &Path, models: &Path) -> Result<()> {
         ("reused_token_slots", tokens),
         ("retired_stack_source", retired_source),
         ("unfinished_outcomes", unfinished),
+        ("large_inventory", large_inventory),
+        ("long_game", long_game),
     ];
     for (name, test) in tests {
         match crate::play::catch_engine(|| test(&a)) {
@@ -1033,6 +1036,27 @@ pub fn run(dir: &Path, models: &Path) -> Result<()> {
     match crate::play::catch_engine(|| spyglass(&a)) {
         Ok(()) => good.push("spyglass_both_decks"),
         Err(e) => failures.push(format!("spyglass_both_decks: {e}")),
+    }
+    for (name, land, spell, prompt) in [
+        (
+            "target_and_payment",
+            "Mountain",
+            "Lightning Strike",
+            "targets",
+        ),
+        ("modal_spell", "Forest", "Pick Your Poison", "spell_mode"),
+        ("spell_x", "Forest", "Nature's Rhythm", "x"),
+        (
+            "target_after_pass",
+            "Mountain",
+            "Viashino Pyromancer",
+            "trigger",
+        ),
+    ] {
+        match crate::play::catch_engine(|| spell_choices(&a, land, spell, prompt)) {
+            Ok(()) => good.push(name),
+            Err(e) => failures.push(format!("{name}: {e}")),
+        }
     }
     match crate::play::catch_engine(|| both_seats(&a)) {
         Ok(()) => good.push("live_both_seats"),
@@ -1608,12 +1632,155 @@ fn spyglass(a: &std::sync::Arc<Loaded>) -> Result<()> {
     }
 }
 
+fn long_game(a: &Loaded) -> Result<()> {
+    let mut f = Rig::deal(("Forest", &[]), ("Island", &[]))?;
+    f.pilot.stats.steps = 6000;
+    let v = f.reach(a, |v| v.turn > 50 && main(v, P0), |_| None)?;
+    f.track[0].ready(&v)?;
+    let pos = f.g.search_position(P0, v.revision)?;
+    let worlds = crate::world::Worlds::new(&a.belief, &mut f.track[0], &v, &f.decks[0], pos)?;
+    worlds.build(42, false)?;
+    Ok(())
+}
+
+// Exercise the reader independently of the engine's opening hand size.
+fn large_inventory(a: &Loaded) -> Result<()> {
+    let mut f = Rig::deal(("Forest", &[]), ("Island", &[]))?;
+    f.reach(a, |v| main(v, P0), |_| None)?;
+    let k = &mut f.track[0];
+    let e = &mut k.evidence;
+    e.board.resize(171, [3, 9, 0, 1, 1]);
+    e.hand = 17;
+    e.library = 43;
+    let pred = a
+        .belief
+        .forecast(&mut k.memory, &mut k.cache, &k.events, e)?;
+    let draw = a
+        .belief
+        .draw(&pred, e, &k.memory, &mut crate::rng::Rng::seeded(42), false)?;
+    if draw.hand.len() != 17 || draw.rest.len() != 43 {
+        return Err("large inventory lost cards".into());
+    }
+    Ok(())
+}
+
+fn spell_choices(a: &std::sync::Arc<Loaded>, land: &str, spell: &str, prompt: &str) -> Result<()> {
+    use crate::{
+        Mode, Settings,
+        player::{LiveDecision, PlayerSearch},
+    };
+    // Force comparisons even if a fixture gives one action over 95%.
+    let cfg = Settings {
+        mode: Mode::Search,
+        confidence_threshold: None,
+        search: crate::SearchConfig {
+            width: 2,
+            worlds: 1,
+            max_worlds: 1,
+            depth: 1,
+            tree_rounds: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut f = Rig::deal((land, &[spell]), ("Island", &[]))?;
+    let mut p = PlayerSearch::new(P0, &cfg, 0);
+    let triggered = prompt == "trigger";
+    if triggered {
+        let v = f.reach(
+            a,
+            |v| v.viewer == P1 && v.decision == "priority" && !v.stack.is_empty(),
+            |v| main(v, P0).then(|| play(v, spell)).flatten(),
+        )?;
+        p.track = f.track[0].clone();
+        p.begin_choice(&f.g, &f.g.observe(P0), &Pass);
+        f.apply(&v, Pass)?;
+    } else {
+        let v = f.reach(
+            a,
+            |v| main(v, P0) && v.turn >= 7 && play(v, spell).is_some(),
+            |_| None,
+        )?;
+        p.track = f.track[0].clone();
+        let cast = play(&v, spell).unwrap();
+        p.begin_choice(&f.g, &v, &cast);
+        f.apply(&v, cast)?;
+    }
+    if !f.g.search_needs_origin() {
+        return Err("expected pending choice".into());
+    }
+    f.pilot.expanded = [true; 2];
+    let mut compared = vec![];
+    for _ in 0..16 {
+        let v = f.see(a)?;
+        if v.decision == "priority" {
+            break;
+        }
+        let Event::Choice(m) =
+            f.pilot
+                .next(&mut f.g, &v, &a.core.policy, &mut f.scratch, false, LIMIT)?
+        else {
+            return Err("automatic payment in search".into());
+        };
+        if m.meaningful() && crate::world::searchable(&v) {
+            p.track = f.track[0].clone();
+            p.choose(
+                LiveDecision {
+                    game: &f.g,
+                    view: &v,
+                    menu: &m,
+                    pilot: &f.pilot,
+                },
+                &f.decks[0],
+                a,
+                None,
+            )?;
+            let d = p
+                .stats
+                .attempts
+                .last()
+                .filter(|d| d.revision == v.revision)
+                .ok_or_else(|| format!("{} skipped {:?}", v.decision, m.actions))?;
+            if let Some(e) = &d.failure {
+                return Err(format!("{}: {e}", v.decision));
+            }
+            compared.push(v.decision);
+            if triggered && v.decision == "targets"
+                || compared.contains(&prompt)
+                    && (prompt != "targets" || compared.contains(&"pay_costs"))
+            {
+                return Ok(());
+            }
+        }
+        let next = m
+            .actions
+            .iter()
+            .find(|x| {
+                matches!(
+                    x,
+                    ChooseTarget {
+                        target: Target::Player(P1)
+                    } | TapMana { .. }
+                        | PayCosts { .. }
+                )
+            })
+            .unwrap_or(&m.actions[0])
+            .clone();
+        p.extend_choice(v.revision, &next);
+        f.apply(&v, next)?;
+    }
+    Err(format!("expected {prompt}, compared {compared:?}"))
+}
+
 fn both_seats(a: &std::sync::Arc<Loaded>) -> Result<()> {
     use crate::{Gate, Mode, Seat, Settings, Table, Transition};
     use std::sync::atomic::AtomicBool;
     let cfg = Settings {
         mode: Mode::Shadow,
         gate: Gate::All,
+        // Exercise both cancellation and a completed comparison per seat.
+        // The fixture often gives almost all the probability to one action.
+        confidence_threshold: None,
         max_attempts: 5,
         search: crate::SearchConfig {
             worlds: 2,
@@ -1632,6 +1799,67 @@ fn both_seats(a: &std::sync::Arc<Loaded>) -> Result<()> {
         starting_player: P0,
         deck_rules: DeckRules::Constructed,
     };
+    // Run ordinary policy inference and training recording through the
+    // confidence shortcut before testing cancellation on the same seed.
+    let mut learner = cfg.clone();
+    learner.mode = Mode::Search;
+    learner.use_uncapped_search();
+    learner.search.tree_rounds = 2;
+    // The low-spell control decks often spend four turns on confident
+    // passes. Give the learner an actual casting and payment sequence.
+    let mut opening = make();
+    opening.decks[0] = main_deck(
+        "Mountain",
+        &[
+            "Lightning Strike",
+            "Burst Lightning",
+            "Charming Scoundrel",
+            "Viashino Pyromancer",
+            "Heartfire Hero",
+            "Fanatical Firebrand",
+            "Goblin Boarders",
+            "Scorching Dragonfire",
+        ],
+    );
+    let mut training = Table::new(
+        opening,
+        [Seat::configured(a, &learner), Seat::configured(a, &learner)],
+        1457,
+        0,
+    )?;
+    let mut trace = crate::trace_rl::Trace::default();
+    let mut skipped = false;
+    let mut reused = false;
+    while let Some(p) = training.actor() {
+        if training.controller().turns > 4 {
+            break;
+        }
+        let rev = training.revision();
+        let old = training.stats(p).unwrap();
+        let before = (old.confidence_skips, old.plan_reuses, trace.decisions());
+        training.step_training(p, rev, &mut trace)?;
+        let stats = training.stats(p).unwrap();
+        let confident = stats.confidence_skips > before.0;
+        let planned = stats.plan_reuses > before.1;
+        if confident || planned {
+            if confident && planned
+                || stats.attempts.iter().any(|d| d.revision == rev)
+                || trace.decisions() != before.2 + 1
+            {
+                return Err("shortcut counted twice or missing training draw".into());
+            }
+            skipped |= confident;
+            reused |= planned;
+            if skipped && reused {
+                break;
+            }
+        }
+    }
+    if !skipped || !reused {
+        return Err(format!(
+            "live shortcut coverage: confidence={skipped}, plan={reused}"
+        ));
+    }
     let mut table = Table::new(
         make(),
         [Seat::configured(a, &cfg), Seat::configured(a, &cfg)],

@@ -116,6 +116,10 @@ struct Audit<'a> {
     menu: &'a Menu,
     proposal: usize,
     selected: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confidence_pick: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_pick: Option<usize>,
     dispatch: &'a Action,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     conditional_menus: &'a Vec<Vec<Value>>,
@@ -140,6 +144,8 @@ impl Trace {
         menu: &Menu,
         selected: usize,
         latest: Option<&Decision>,
+        confidence_pick: Option<usize>,
+        plan_pick: Option<usize>,
     ) -> Result<()> {
         let p = &self.pending;
         if p.count == 0 {
@@ -157,7 +163,17 @@ impl Trace {
             return Err("inconsistent trajectory decision".into());
         }
         let attempt = latest.filter(|d| d.revision == menu.revision);
-        let changed = menu.base != selected;
+        // Keep the sampled PPO proposal and record the confidence rule
+        // separately. A deterministic policy choice is not a search attempt.
+        if confidence_pick.is_some_and(|i| i != selected || attempt.is_some()) {
+            return Err("inconsistent confidence choice".into());
+        }
+        if plan_pick
+            .is_some_and(|i| i != selected || attempt.is_some() || confidence_pick.is_some())
+        {
+            return Err("inconsistent plan choice".into());
+        }
+        let changed = menu.base != selected && confidence_pick.is_none() && plan_pick.is_none();
         if attempt.is_some_and(|d| d.failure.is_none() && d.changed) != changed {
             return Err("inconsistent search override".into());
         }
@@ -170,6 +186,8 @@ impl Trace {
             menu,
             proposal: menu.base,
             selected,
+            confidence_pick,
+            plan_pick,
             dispatch: p
                 .guard_dispatch
                 .as_ref()
@@ -298,6 +316,7 @@ mod tests {
             revision: 10,
             factored: false,
             attack_all: None,
+            expanded: false,
         }
     }
 
@@ -324,7 +343,7 @@ mod tests {
             revision: 10,
             ..Decision::default()
         };
-        t.commit(&m, 1, Some(&attempt)).unwrap();
+        t.commit(&m, 1, Some(&attempt), None, None).unwrap();
         let mut b = vec![];
         t.write(&mut b, -1).unwrap();
         assert_eq!(&b[..8], b"BSPPO001");
@@ -353,7 +372,45 @@ mod tests {
             cursor += 4 * len;
         }
         assert_eq!(cursor, b.len());
-        assert!(t.commit(&m, 1, Some(&attempt)).is_err());
+        assert!(t.commit(&m, 1, Some(&attempt), None, None).is_err());
+    }
+
+    #[test]
+    fn confidence_pick_preserves_proposal_without_counting_a_search() {
+        let mut m = menu();
+        m.prior = vec![0.05, 0.95];
+        let mut t = Trace::default();
+        t.begin().factor(&record(), 0, &m.prior, None).unwrap();
+        assert!(t.commit(&m, 1, None, Some(0), None).is_err());
+        t.commit(&m, 1, None, Some(1), None).unwrap();
+        let mut b = vec![];
+        t.write(&mut b, 1).unwrap();
+        assert_eq!(word(&b, 20), 0);
+        let pos = 36 + word(&b, 32);
+        let audit: Value = serde_json::from_slice(&b[36..pos]).unwrap();
+        assert_eq!(audit["proposal"], 0);
+        assert_eq!(audit["confidence_pick"], 1);
+        assert_eq!(audit["dispatch"], json!(&m.actions[1]));
+        assert_eq!(word(&b, pos + 4), 0);
+    }
+
+    #[test]
+    fn plan_pick_preserves_proposal_and_is_neither_search_nor_confidence() {
+        let m = menu();
+        let mut t = Trace::default();
+        t.begin().factor(&record(), 0, &m.prior, None).unwrap();
+        assert!(t.commit(&m, 1, None, Some(1), Some(1)).is_err());
+        t.commit(&m, 1, None, None, Some(1)).unwrap();
+        let mut b = vec![];
+        t.write(&mut b, 1).unwrap();
+        assert_eq!(word(&b, 20), 0);
+        let pos = 36 + word(&b, 32);
+        let audit: Value = serde_json::from_slice(&b[36..pos]).unwrap();
+        assert_eq!(audit["proposal"], 0);
+        assert_eq!(audit["plan_pick"], 1);
+        assert!(audit.get("confidence_pick").is_none());
+        assert_eq!(audit["dispatch"], json!(&m.actions[1]));
+        assert_eq!(word(&b, pos + 4), 0);
     }
 
     #[test]
@@ -363,7 +420,7 @@ mod tests {
         m.actions.truncate(1);
         m.prior = vec![1.];
         t.begin();
-        t.commit(&m, 0, None).unwrap();
+        t.commit(&m, 0, None, None, None).unwrap();
         assert_eq!(t.decisions(), 0);
         m.revision += 1;
         m.factored = true;
@@ -373,7 +430,7 @@ mod tests {
             p.factor(&record(), k, &[0.25, 0.75], Some(&choices))
                 .unwrap();
         }
-        t.commit(&m, 0, None).unwrap();
+        t.commit(&m, 0, None, None, None).unwrap();
         assert_eq!(t.decisions(), 1);
         let mut b = vec![];
         t.write(&mut b, 0).unwrap();
@@ -386,7 +443,7 @@ mod tests {
         let mut t = Trace::default();
         let mut m = menu();
         t.begin().factor(&record(), 0, &m.prior, None).unwrap();
-        assert!(t.commit(&m, 1, None).is_err());
+        assert!(t.commit(&m, 1, None, None, None).is_err());
         m.revision += 1;
         let p = t.begin();
         assert!(p.factor(&record(), 1, &[1., 0.], None).is_err());

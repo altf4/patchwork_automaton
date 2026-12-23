@@ -6,8 +6,70 @@ use crate::{
     rng::{Rng, stream},
     sample::{Belief, Prediction},
 };
-use rustmage::{Card, Game, Observation, Player, Zone};
+use rustmage::{Action, Card, Game, Observation, Player, Zone};
 use rustmage_core::engine::{Completion, SearchPosition, SeatCompletion};
+use std::sync::Arc;
+
+/// A normal search starts immediately. A choice during an announcement
+/// starts at its last stable position with only the viewer's command prefix or a public priority pass.
+#[derive(Clone)]
+pub(crate) struct Root {
+    position: Arc<SearchPosition>,
+    pub base: Option<Arc<Observation>>,
+    pub commands: Vec<Action>,
+}
+
+impl From<SearchPosition> for Root {
+    fn from(position: SearchPosition) -> Self {
+        Self {
+            position: Arc::new(position),
+            base: None,
+            commands: vec![],
+        }
+    }
+}
+
+pub(crate) fn direct(v: &Observation) -> bool {
+    matches!(v.decision, "priority" | "attackers" | "blockers")
+        && v.attempt.is_none()
+        && v.announcing.is_none()
+}
+
+pub(crate) fn searchable(v: &Observation) -> bool {
+    direct(v)
+        || matches!(
+            v.decision,
+            "targets"
+                | "target_amount"
+                | "retarget"
+                | "target_library"
+                | "target_counter_removal"
+                | "target_existing_counter_kind_to_put"
+                | "spell_mode"
+                | "x"
+                | "resolution_x"
+                | "plot_x"
+                | "cast_costs"
+                | "spell_cost"
+                | "activation_cost"
+                | "pay_costs"
+                | "mana_choice"
+                | "mana_lot_spend"
+                | "mana_rollback"
+                | "resolution_mana"
+                | "attack_payment"
+                | "block_payment"
+                | "face_up_payment"
+                | "plot_payment"
+                | "foretell_payment"
+                | "room_unlock_payment"
+                | "convoke"
+                | "improvise"
+                | "delve"
+                | "waterbend"
+                | "creature_tap_payment"
+        )
+}
 
 struct Own {
     main: Vec<Card>,
@@ -78,7 +140,7 @@ pub struct Worlds<'a> {
     belief: &'a Belief,
     track: &'a Knowledge,
     view: Observation,
-    root: SearchPosition,
+    root: Root,
     pub prediction: Prediction,
     names: std::sync::OnceLock<Vec<rustmage::CardName>>,
     own: Own,
@@ -89,21 +151,24 @@ impl<'a> Worlds<'a> {
         track: &'a mut Knowledge,
         v: &'a Observation,
         main: &[Card],
-        root: SearchPosition,
+        root: impl Into<Root>,
     ) -> Result<Self> {
-        track.ready(v)?;
-        let own = Own::from_view(v, main, track.own_slots())?;
+        let root = root.into();
+        let base = root.base.as_deref().unwrap_or(v);
+        let opposing_pass =
+            base.actor != Some(v.viewer) && root.commands.first() == Some(&Action::Pass);
+        track.ready_for(base, opposing_pass)?;
+        let own = Own::from_view(base, main, track.own_slots())?;
         let prediction = belief.forecast(
             &mut track.memory,
             &mut track.cache,
             &track.events,
             &track.evidence,
         )?;
-        // Game::from_hypothesis checks the complete root observation,
-        // including the menu, on every import. Retain a single copy at
-        // the new game's revision rather than recomputing it per world.
         let mut view = v.clone();
-        view.revision = 0;
+        if root.base.is_none() {
+            view.revision = 0;
+        }
         Ok(Self {
             belief,
             track,
@@ -189,15 +254,17 @@ impl<'a> Worlds<'a> {
             .filter(|(key, _)| v.slots.iter().any(|s| s.key == *key && s.known.is_none()))
             .map(|(key, id)| Ok((key, bank.card(id)?)))
             .collect::<Result<Vec<_>>>()?;
-        Game::from_hypothesis(
-            &self.root,
-            Completion {
-                seats,
-                concealed,
-                seed: stream(seed, 4),
-            },
-        )
-        .map(|game| (game, guess.deck))
+        let draw = Completion {
+            seats,
+            concealed,
+            seed: stream(seed, 4),
+        };
+        let game = if self.root.base.is_some() {
+            Game::resume_hypothesis(&self.root.position, draw, &self.root.commands, &self.view)?
+        } else {
+            Game::from_hypothesis(&self.root.position, draw)?
+        };
+        Ok((game, guess.deck))
     }
 }
 
