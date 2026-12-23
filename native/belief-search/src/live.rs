@@ -101,6 +101,11 @@ impl<'a> Table<'a> {
                 cfg.validate()?;
             }
         }
+        let mut pilot = Pilot::new(policy_seed);
+        pilot.attack_all = seats.each_ref().map(|s| {
+            s.search
+                .is_some_and(|(_, cfg)| cfg.mode == Mode::Search && cfg.search.attack_all)
+        });
         let policies = seats.each_ref().map(|s| s.policy);
         let mut mains = mains.into_iter();
         let agents = std::array::from_fn(|i| {
@@ -115,7 +120,7 @@ impl<'a> Table<'a> {
         });
         Ok(Self {
             game,
-            pilot: Pilot::new(policy_seed),
+            pilot,
             scratch: Scratch::default(),
             policies,
             agents,
@@ -245,7 +250,7 @@ impl<'a> Table<'a> {
                     native: span.native,
                 })
             }
-            Event::Choice(mut menu) => {
+            Event::Choice(menu) => {
                 if let Some(t) = &mut trace {
                     let a = self.agents[i].as_ref().ok_or("missing_training_player")?;
                     let opponent = self.agents[1 - i]
@@ -272,17 +277,15 @@ impl<'a> Table<'a> {
                         cancel,
                     )?;
                     if a.mode.plans() {
-                        a.player
-                            .track
-                            .own_action(&real, menu.actions.get(j).ok_or("bad_dispatch")?);
+                        a.player.track.own_action(&real, menu.primitive(j)?);
                     }
                 }
-                let x = menu.actions.get(j).ok_or("bad_dispatch")?;
+                let x = menu.primitive(j)?;
                 self.pilot.submit_recorded(
                     &mut self.game,
                     &real,
                     &menu,
-                    x,
+                    j,
                     trace.as_deref_mut().map(|t| &mut t.pending),
                 )?;
                 if let Some(a) = &mut self.agents[i] {
@@ -291,7 +294,7 @@ impl<'a> Table<'a> {
                         t.commit(&menu, j, a.player.stats.attempts.last())?;
                     }
                 }
-                Ok(Transition::Played(menu.actions.swap_remove(j)))
+                Ok(Transition::Played(x.clone()))
             }
         }
     }

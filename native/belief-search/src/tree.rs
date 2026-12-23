@@ -56,7 +56,12 @@ struct Node {
 impl Node {
     fn new(menu: &Menu, ordered: &[usize]) -> Self {
         let mut order: Vec<_> = (0..ordered.len())
-            .filter(|&j| !crate::payment::is_source(&menu.actions[ordered[j]]))
+            .filter(|&j| {
+                !menu
+                    .actions
+                    .get(ordered[j])
+                    .is_some_and(crate::payment::is_source)
+            })
             .collect();
         order.sort_by(|&i, &j| menu.prior[ordered[j]].total_cmp(&menu.prior[ordered[i]]));
         let edges = order
@@ -186,7 +191,7 @@ impl<'a> Path<'a> {
         }
     }
     fn pick(&mut self, m: &Menu) -> Option<usize> {
-        if m.factored || m.actions.len() > 128 {
+        if m.factored || m.len() > 128 {
             self.head = None;
             return None;
         }
@@ -196,6 +201,9 @@ impl<'a> Path<'a> {
             .enumerate()
             .map(|(i, a)| self.labels.action(a).map(|key| (key, i)))
             .collect::<Option<_>>()?;
+        if m.attack_all.is_some() {
+            options.push((br#"{"kind":"AttackAll"}"#.to_vec(), m.actions.len()));
+        }
         options.sort_unstable();
         if options.windows(2).any(|w| w[0].0 == w[1].0) {
             return None;

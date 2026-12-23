@@ -95,9 +95,25 @@ impl Pending {
     }
 }
 
+fn serialize_menu<S: serde::Serializer>(
+    m: &Menu,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
+    let mut seq = serializer.serialize_seq(Some(m.len()))?;
+    for action in &m.actions {
+        seq.serialize_element(action)?;
+    }
+    if let Some(plan) = &m.attack_all {
+        seq.serialize_element(&serde_json::json!({"kind":"AttackAll","cards":plan.cards}))?;
+    }
+    seq.end()
+}
+
 #[derive(Serialize)]
 struct Audit<'a> {
-    menu: &'a [Action],
+    #[serde(serialize_with = "serialize_menu")]
+    menu: &'a Menu,
     proposal: usize,
     selected: usize,
     dispatch: &'a Action,
@@ -127,14 +143,14 @@ impl Trace {
     ) -> Result<()> {
         let p = &self.pending;
         if p.count == 0 {
-            if menu.actions.len() > 1 {
+            if menu.len() > 1 {
                 return Err("missing training proposal".into());
             }
             return Ok(());
         }
         if self.last_revision.is_some_and(|last| last >= menu.revision)
-            || menu.base >= menu.actions.len()
-            || selected >= menu.actions.len()
+            || menu.base >= menu.len()
+            || selected >= menu.len()
             || (menu.factored && p.menus.len() != p.count as usize)
             || (!menu.factored && (p.count != 1 || !p.menus.is_empty()))
         {
@@ -151,10 +167,13 @@ impl Trace {
             | (u32::from(menu.factored) << 3)
             | (u32::from(p.guard_dispatch.is_some()) << 4);
         let audit = Audit {
-            menu: &menu.actions,
+            menu,
             proposal: menu.base,
             selected,
-            dispatch: p.guard_dispatch.as_ref().unwrap_or(&menu.actions[selected]),
+            dispatch: p
+                .guard_dispatch
+                .as_ref()
+                .unwrap_or(menu.primitive(selected)?),
             conditional_menus: &p.menus,
             failure: attempt.and_then(|d| d.failure.as_deref()),
         };
@@ -278,6 +297,7 @@ mod tests {
             actor: Player::P1,
             revision: 10,
             factored: false,
+            attack_all: None,
         }
     }
 

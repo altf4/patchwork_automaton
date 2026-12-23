@@ -1,6 +1,10 @@
 use super::*;
 
 fn synthetic() -> Data {
+    sample(false)
+}
+
+fn sample(groups: bool) -> Data {
     let mut bytes = b"BSPPO001".to_vec();
     let push = |out: &mut Vec<u8>, x: i32| out.extend_from_slice(&x.to_le_bytes());
     push(&mut bytes, 1);
@@ -17,7 +21,7 @@ fn synthetic() -> Data {
             }
             let f = |x: f32| x.to_bits() as i32;
             let roles = vec![1, 0, 0, 2, 0, 0, 0, 0, 0][..3 * m as usize].to_vec();
-            let arrays = [
+            let mut arrays = [
                 vec![0, 0, 1, 2],
                 vec![1, 2],
                 vec![f(1.), f(1.)],
@@ -38,6 +42,15 @@ fn synthetic() -> Data {
                 vec![],
                 vec![2, 0, 0, 0],
             ];
+            if groups && m == 3 {
+                arrays[3] = vec![0, 1, 2, 2];
+                arrays[4].pop();
+                arrays[5].pop();
+                arrays[11].extend([2, 0, 2, 1]);
+                arrays[12].extend([f(0.5), f(0.5)]);
+                let count = if seat == 0 { 2 } else { 143 };
+                arrays[18].extend([crate::actor::ATTACK_ALL_TAG, count, 0, 1]);
+            }
             for arr in arrays {
                 push(&mut bytes, arr.len() as i32);
                 for v in arr {
@@ -51,9 +64,7 @@ fn synthetic() -> Data {
     d
 }
 
-#[test]
-fn full_sparse_actor_and_conditional_probabilities() {
-    let dev = Device::Cpu;
+fn synthetic_model(dev: Device) -> Model {
     let mut w = Model::new();
     // Each table uses a single active channel. h1 = 2 + (3 + 1), h2 = 3,
     // global = 1 + mean(h1,h2). The second move has a weighted reference.
@@ -89,6 +100,13 @@ fn full_sparse_actor_and_conditional_probabilities() {
         w.insert(format!("{name}.0"), a.set_requires_grad(true));
         w.insert(format!("{name}.1"), Tensor::zeros([d], (Kind::Float, dev)));
     }
+    w
+}
+
+#[test]
+fn full_sparse_actor_and_conditional_probabilities() {
+    let dev = Device::Cpu;
+    let w = synthetic_model(dev);
     let data = synthetic();
     let batch = Batch::new(&data, &[1, 0], dev);
     assert_eq!(
@@ -195,4 +213,68 @@ fn replay_adapter_unpacks_sparse_and_fractional_graph_arrays() {
     assert_eq!(rec.i(3), [0, 1, 2, 3]);
     assert_eq!(rec.f(5), [1., 1., 1.]);
     assert_eq!(rec.i(9), data.graphs[1].i(9));
+}
+
+#[test]
+fn group_features_match_native_replay_and_receive_policy_gradients() {
+    use crate::net::{ATTACK_ALL_KEY, ATTACK_ALL_LEN};
+    let mut w = synthetic_model(Device::Cpu);
+    let data = sample(true);
+    let order = [1, 0];
+    let batch = Batch::new(&data, &order, Device::Cpu);
+    // Mixer includes two different group sizes and an untagged factor.
+    // The legacy checkpoint and a zeroed head must score identically.
+    let scalar = |w: &Model| {
+        let mut table = w
+            .iter()
+            .map(|(name, t)| {
+                (
+                    name.clone(),
+                    (
+                        t.size().into_iter().map(|n| n as usize).collect(),
+                        Vec::<f32>::try_from(t.view([-1])).unwrap(),
+                    ),
+                )
+            })
+            .collect::<crate::net::Weights>();
+        let actor = crate::actor::Actor::load(&mut table).unwrap();
+        replay::replay(&actor, &data, &order, false).unwrap()
+    };
+    let initial = scalar(&w);
+    let mut head = [0f32; ATTACK_ALL_LEN];
+    for learned in [false, true] {
+        if learned {
+            head[0] = 0.05;
+            head[32] = -0.25;
+            head[64] = 0.125;
+            head[65] = 0.4;
+        }
+        w.insert(
+            ATTACK_ALL_KEY.to_owned(),
+            Tensor::from_slice(&head).set_requires_grad(true),
+        );
+        let native = scalar(&w);
+        let logits = batch.logits(&w);
+        let trained = Vec::<f32>::try_from(&logits).unwrap();
+        assert_eq!(native.len(), 8);
+        for (i, (a, b)) in native.iter().zip(trained).enumerate() {
+            assert!((a - b).abs() < 2e-6, "score {i}: {a} vs {b}");
+            if !learned || !matches!(i, 2 | 7) {
+                assert_eq!(*a, initial[i])
+            }
+        }
+        if learned {
+            assert!(native[2] > native[7])
+        } else {
+            assert!((crate::rng::normalize(&native[0..3], 0.5)[2] - 0.05).abs() < 1e-6);
+        }
+        batch
+            .chosen(&batch.logp_from(&logits))
+            .sum(Kind::Float)
+            .backward();
+        let grad = w[ATTACK_ALL_KEY].grad();
+        for i in [0, 32, 64, 65] {
+            assert!(grad.double_value(&[i]).abs() > 1e-5);
+        }
+    }
 }

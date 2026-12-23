@@ -58,6 +58,7 @@ fn candidate_contract_includes_baseline_and_pass() {
         actor: Player::P0,
         revision: 42,
         factored: false,
+        attack_all: None,
     };
     assert_eq!(candidates::top(&m, 3), [3, 1, 0]);
     assert_eq!(candidates::top(&m, 2), [3, 1]);

@@ -6,6 +6,7 @@ use crate::{
     actor::{Actor, Scratch},
     encoder::Encoder,
     net::{Weights, json as read},
+    play::Menu,
 };
 use rustmage::{Action, Observation};
 use serde::Deserialize;
@@ -136,15 +137,22 @@ impl Policy {
         };
         self.codec.encode(obs, &req)
     }
-    pub fn logits(
-        &self,
+    pub(crate) fn menu_record<'a>(
+        &'a self,
         v: &Observation,
-        actions: &[Action],
-        scratch: &mut Scratch,
-    ) -> Result<Vec<f32>> {
-        let record = self.record(v, &[], actions)?;
+        obs: &[u8],
+        m: &Menu,
+    ) -> Result<crate::encoder::Record<'a>> {
+        let record = self.record(v, obs, &m.actions)?;
+        match &m.attack_all {
+            Some(plan) => plan.encode(v, &m.actions, record),
+            None => Ok(record),
+        }
+    }
+    pub fn logits(&self, v: &Observation, menu: &Menu, scratch: &mut Scratch) -> Result<Vec<f32>> {
+        let record = self.menu_record(v, &[], menu)?;
         let y = self.actor.forward(&record, scratch);
-        if y.len() != actions.len() || y.iter().any(|x| !x.is_finite()) {
+        if y.len() != menu.len() || y.iter().any(|x| !x.is_finite()) {
             return Err("invalid policy scores".into());
         }
         Ok(y)
@@ -760,7 +768,7 @@ impl Batch {
         &mut self,
         p: &Policy,
         s: &mut Scratch,
-        inputs: &[(&Observation, &[Action])],
+        inputs: &[(&Observation, &Menu)],
     ) -> Result<Vec<Vec<f32>>> {
         use std::time::Instant;
         let start = Instant::now();
@@ -768,8 +776,12 @@ impl Batch {
         let mut duplicate = vec![];
         let mut todo: Vec<(usize, Vec<u8>)> = vec![];
         let mut records = Vec::with_capacity(inputs.len());
-        for (i, &(v, a)) in inputs.iter().enumerate() {
+        for (i, &(v, m)) in inputs.iter().enumerate() {
+            let a = m.actions.as_slice();
+            // A group can wrap the reference codec in an owned graph.
+            // Only native menus can use the compact-key fallback check below.
             let (mut bytes, n) = if !p.pinned
+                && m.attack_all.is_none()
                 && let Some(compact) = crate::direct::Direct::key(v, a)
             {
                 (compact, 0)
@@ -779,6 +791,12 @@ impl Batch {
                 serde_json::to_writer(&mut full, a).map_err(|e| e.to_string())?;
                 (full, n)
             };
+            if let Some(plan) = &m.attack_all {
+                // Distinguish the expanded menu from the primitive one,
+                // including legal attackers absent from the first page.
+                bytes.extend_from_slice(b"AttackAll");
+                serde_json::to_writer(&mut bytes, &plan.cards).unwrap();
+            }
             if let Some(y) = self.memo.get(bytes.as_slice()) {
                 out[i] = y.clone();
                 continue;
@@ -787,7 +805,7 @@ impl Batch {
                 duplicate.push((i, *src));
                 continue;
             }
-            let record = p.record(v, &bytes[..n], a)?;
+            let record = p.menu_record(v, &bytes[..n], m)?;
             if n == 0 && matches!(record, crate::encoder::Record::Reference(_)) {
                 // May depend on additional v6 fields, so don't memoize.
                 bytes.clear();
@@ -824,8 +842,8 @@ impl Batch {
         }
         self.actor_us += t.elapsed().as_micros() as u64;
         if p.audit {
-            for (&(v, a), y) in inputs.iter().zip(&out) {
-                if &p.logits(v, a, s)? != y {
+            for (&(v, m), y) in inputs.iter().zip(&out) {
+                if &p.logits(v, m, s)? != y {
                     return Err(format!(
                         "feature mismatch cached or batched logits at revision {}",
                         v.revision

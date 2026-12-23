@@ -4,6 +4,21 @@ use rustmage::{Action, Observation};
 use serde_json::{Value, json};
 
 pub fn top(m: &Menu, n: usize) -> Vec<usize> {
+    shortlist(m, n, true)
+}
+
+pub fn within_steps(m: &Menu, n: usize, steps: u32) -> crate::Result<Vec<usize>> {
+    let fits = m
+        .attack_all
+        .as_ref()
+        .is_none_or(|plan| plan.cards.len() < steps as usize);
+    if !fits && m.is_all(m.base) {
+        return Err("rollout_step_limit".into());
+    }
+    Ok(shortlist(m, n, fits))
+}
+
+fn shortlist(m: &Menu, n: usize, include_all: bool) -> Vec<usize> {
     let mut ids = vec![m.base];
     if n > 1
         && let Some(j) = m.actions.iter().position(|x| {
@@ -15,6 +30,11 @@ pub fn top(m: &Menu, n: usize) -> Vec<usize> {
         && j != m.base
     {
         ids.push(j);
+    }
+    // Reserve a root slot for the complete attack, even when the old
+    // policy gives this new option a low prior. Respect the width cap.
+    if include_all && ids.len() < n && m.attack_all.is_some() && !m.is_all(m.base) {
+        ids.push(m.actions.len());
     }
     let mut ranked: Vec<_> = (0..m.actions.len())
         .filter(|i| !ids.contains(i) && strategic(&m.actions[*i]))
@@ -101,7 +121,7 @@ pub fn tactical(v: &Observation, m: &Menu) -> bool {
     m.actions
         .iter()
         .any(|x| strategic(x) && !matches!(x, Action::PlayLand { .. }))
-        && !matches!(m.actions[m.base], Action::PlayLand { .. })
+        && !matches!(m.actions.get(m.base), Some(Action::PlayLand { .. }))
         && (v.active == v.viewer
             || !v.stack.is_empty()
             || matches!(

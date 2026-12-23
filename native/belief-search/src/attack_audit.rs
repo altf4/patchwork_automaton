@@ -1123,6 +1123,7 @@ pub fn run() -> Result<()> {
     let c = &cfg.search;
     if cfg.mode != Mode::Search
         || cfg.greedy()
+        || c.attack_all
         || c.width != 6
         || c.worlds != 6
         || c.max_worlds != 6
@@ -1329,6 +1330,7 @@ mod tests {
             actor: Player::P1,
             revision: v.revision,
             factored: false,
+            attack_all: None,
         };
         let watch = Watch::new(
             Player::P0,

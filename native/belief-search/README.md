@@ -172,6 +172,7 @@ The [example files](configs/) are complete overrides of the fields they name. `d
 | `player.greedy_baseline` | Optional explicit control for search or shadow over a greedy real move. Simulated moves are still sampled. |
 | `player.per_turn`, `max_attempts` | Attempt caps per turn and per game. Zero removes the corresponding cap. Unsupported positions count as attempts. |
 | `player.trace`, `seed` | Number of completed traces retained per game and an independent planner seed. |
+| `player.search.attack_all` | Offer one [Attack All](src/attack_all.rs) choice in search mode, including policy draws when the planner skips a decision. Enabled for new Rust defaults, self-play learners and the paired, tree, smoke and timed presets. An existing `search` object without the key keeps its original menu. |
 | `player.search.shortlist_names` | [Narrow large card-name choices](src/naming.rs) in play and rollouts. Enabled for new Rust defaults, new self-play learners and the paired, tree, smoke, timed and shadow presets. A saved `search` object without this key keeps the old behavior for Control compatibility. |
 | `player.search.width` | Up to this many distinct typed choices including the sampled action and pass or finish when available. Different physical copies can have different permissions or be publicly known. |
 | `scoring_threads` | Threads per live decision including the caller, 1–16. Use one for multi-game panels. Linux fleet workers can [borrow spare slots for scoring](../search-fleet/dynamic-scoring.md). Only paired scoring and rechecks can run concurrently. Planning visits and floating-point reductions stay in serial order. The panel limits workers × scoring threads to 96. |
@@ -183,6 +184,18 @@ The [example files](configs/) are complete overrides of the fields they name. `d
 | `margin`, `uncertainty` | Override the actor only when the mean paired improvement exceeds the margin plus the specified multiple of its standard error. Units are fractions of a game point. |
 | `tree_rounds`, `extra_per_action`, `exploration` | Zero rounds selects ordinary paired rollouts. Positive rounds build information-set trees from paired planning worlds. Additional simulations select roots by PUCT. Final scoring uses fresh shared worlds with frozen trees. |
 | `verify_worlds`, `uniform` | Repeat scoring independently for a stability estimate. The repeat cannot change the action. The allocation ablation uses uniform physical copies within the same sampled main, subject to knowledge and slot constraints. |
+
+### Attack All
+
+At the start of a declaration Servo can send every eligible attacker at the opposing player in one decision. Individual attacks, alternate defenders and finishing without attacking stay available under their usual rules. The option needs at least two attackers. Servo stages the legal player attacks on a copy, checks for further pages of suggestions, and requires a legal finish within the remaining step budget. If a group cannot be declared together, Servo leaves the ordinary choices in place. A partial declaration stays manual.
+
+Attack All has a dedicated score. With a legacy checkpoint its initial weight is the sum of the individual attacks on the opposing player in the menu divided by 19. At the policy temperature of 0.5 this gives it 5% of the probability shared by these attacks and Attack All. Its share of the whole menu is smaller when finishing or attacking another defender has positive weight. The relative odds of the original choices stay the same.
+
+PPO can raise or lower the score using the board representation, the mean of the attackers’ representations, the log of one plus the group size and a bias. The 66 weights start at zero and are saved as `actor.attack_all.0` after the existing checkpoint tensors. Older checkpoints and optimizer states load without conversion. The learner replays the policy proposal even when search chose a different move.
+
+Search keeps the baseline and finish first and reserves the next available slot for Attack All. Both simulated players use the searching seat's setting. Frozen Control, policy-only, greedy and live shadow baselines keep their original menus.
+
+After a selection, the host continues to call `Table::step` as usual. RustMage handles each attack and `FinishAttackers` at its own revision. These forced continuations use primitive steps but consume no policy draws, search attempts or strategic depth. Payments, triggers, blocks and other decisions remain separate. RustMage can request an attack tax after accepting the declaration. If payment is aborted, the retry offers individual attackers only. The training audit records the group as `AttackAll` and keeps its first dispatched action. Replay tapes retain each primitive. Per-player `attack_all` counters report offers, policy proposals, selections and creatures in selected groups.
 
 ### Card-name choices
 

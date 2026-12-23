@@ -11,6 +11,7 @@
     "gate": "tactical",
     "search": {
       "shortlist_names": true,
+      "attack_all": true,
       "width": 4,
       "margin": 0.04,
       "worlds": 8,

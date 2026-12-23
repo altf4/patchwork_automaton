@@ -1,5 +1,5 @@
-//! A batch is a disjoint union of codec graphs. Only the final categorical
-//! logits have padding. References use one-based nodes in the v6 actor.
+//! A batch is a disjoint union of codec graphs. Only categorical logits
+//! and direct attack groups have padding. References use one-based nodes.
 use super::data::Data;
 use std::collections::BTreeMap;
 use tch::{Device, Kind, Tensor};
@@ -40,6 +40,9 @@ enum Index {
     Selected,
     FactorDecision,
     Padded,
+    AttackAll,
+    DirectAttack,
+    AttackPadded,
     Count,
 }
 #[derive(Clone, Copy)]
@@ -55,12 +58,13 @@ enum Real {
     OldLog,
     Advantage,
     Outcome,
+    AttackLogCount,
     Count,
 }
 use Index::*;
 use Real::{
-    Advantage, ContextWeight, IdentityMask, Inverse, LocalWeight, NodeWeight, OldLog, Outcome,
-    Prior, RefWeight,
+    Advantage, AttackLogCount, ContextWeight, IdentityMask, Inverse, LocalWeight, NodeWeight,
+    OldLog, Outcome, Prior, RefWeight,
 };
 
 type II = [Vec<i32>; Index::Count as usize];
@@ -70,6 +74,7 @@ pub struct Batch {
     real: Vec<Tensor>,
     nodes: i64,
     width: i64,
+    attack_width: i64,
     factors: i64,
     moves: i64,
     decisions: i64,
@@ -121,7 +126,7 @@ fn cat(v: &[&Tensor]) -> Tensor {
 
 impl Batch {
     pub fn new(d: &Data, subset: &[usize], dev: Device) -> Self {
-        let mut z: II = Default::default();
+        let mut z: II = std::array::from_fn(|_| Vec::new());
         let mut r: FF = Default::default();
         let width = subset
             .iter()
@@ -132,6 +137,7 @@ impl Batch {
         let mut node = 0;
         let mut action = 0;
         let mut factor = 0;
+        let mut attack_sizes = Vec::new();
         let mut unique = [0i64; 3];
         let mut remap = d.bags.each_ref().map(|dict| vec![-1i32; dict.rows.len()]);
         for (i, &id) in subset.iter().enumerate() {
@@ -197,6 +203,14 @@ impl Batch {
                 z[FactorDecision as usize].push(i as i32);
                 z[Selected as usize].push(action + g.chosen as i32);
                 z[Padded as usize].extend(factor * width..factor * width + m);
+                if let Some((log_count, attacks)) =
+                    crate::actor::attack_group(g.i(18), m as usize).expect("validated attack group")
+                {
+                    z[AttackAll as usize].push(action + m - 1);
+                    z[DirectAttack as usize].extend(attacks.iter().map(|&k| action + k));
+                    r[AttackLogCount as usize].push(log_count);
+                    attack_sizes.push(attacks.len() as i32);
+                }
                 for &p in &g.prior {
                     r[Prior as usize].push(p as f32);
                     r[OldLog as usize].push(p.max(f64::MIN_POSITIVE).ln() as f32);
@@ -206,11 +220,19 @@ impl Batch {
                 factor += 1;
             }
         }
+        // Pad only tagged groups to the widest direct attack menu. The
+        // recorded count may include attackers on later pages.
+        let attack_width = attack_sizes.iter().copied().max().unwrap_or(0);
+        for (i, n) in attack_sizes.into_iter().enumerate() {
+            let start = i as i32 * attack_width;
+            z[AttackPadded as usize].extend(start..start + n);
+        }
         Self {
             index: pack(&z, dev, Kind::Int64),
             real: pack(&r, dev, Kind::Float),
             nodes: node as i64,
             width: width as i64,
+            attack_width: attack_width as i64,
             factors: factor as i64,
             moves: action as i64,
             decisions: subset.len() as i64,
@@ -282,7 +304,36 @@ impl Batch {
         let [x, y, j] = [Slot0, Slot1, Slot2].map(|slot| rows(&emb, &self[slot]));
         let residual = cat(&[&rows(&per_factor, &self[MoveFactor]), &x, &y, &j, &local]);
         let m = affine(&residual, w, "identity.hidden").relu();
-        (affine(&z, w, "actor.score") + affine(&m, w, "identity.output_layer")).view([-1])
+        let scores =
+            (affine(&z, w, "actor.score") + affine(&m, w, "identity.output_layer")).view([-1]);
+        if self.attack_width == 0 {
+            return scores;
+        }
+        // Keep the anchor differentiable through the native attack logits.
+        // Each group has a unique final move, which replaces the placeholder.
+        let all = &self[AttackAll];
+        let padded = Tensor::full(
+            [all.size()[0] * self.attack_width],
+            f64::NEG_INFINITY,
+            (Kind::Float, self.dev),
+        )
+        .index_copy(
+            0,
+            &self[AttackPadded],
+            &(rows(&scores, &self[DirectAttack]) * 2.),
+        );
+        let anchor = padded.view([-1, self.attack_width]).logsumexp([1], false) * 0.5;
+        let count = col(&self[AttackLogCount]);
+        let features = cat(&[
+            &rows(&g, all),
+            &rows(&refs, all),
+            &count,
+            &count.ones_like(),
+        ]);
+        let group_scores = anchor
+            + crate::actor::ATTACK_ALL_OFFSET as f64
+            + features.matmul(&w[crate::net::ATTACK_ALL_KEY]);
+        scores.index_copy(0, all, &group_scores)
     }
 
     pub fn logp(&self, w: &Model) -> Tensor {

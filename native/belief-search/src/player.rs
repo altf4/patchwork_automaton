@@ -140,7 +140,17 @@ pub struct OpenAttacks {
 }
 
 #[derive(Serialize, Deserialize, Default)]
+pub struct AttackAllStats {
+    pub offered: u32,
+    pub proposed: u32,
+    pub selected: u32,
+    pub creatures: u32,
+}
+
+#[derive(Serialize, Deserialize, Default)]
 pub struct Stats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attack_all: Option<AttackAllStats>,
     #[serde(default)]
     pub open_attacks: OpenAttacks,
     #[serde(default)]
@@ -203,11 +213,26 @@ impl<'a> PlayerSearch<'a> {
     /// Record the baseline on the exact same position as the selected
     /// action. Count attempts that fell back in the denominator as well.
     pub fn record_choice(&mut self, v: &Observation, m: &Menu, j: usize) {
-        let original = &m.actions[m.base];
-        let final_action = &m.actions[j];
+        if let Some(plan) = &m.attack_all {
+            let stats = self.stats.attack_all.get_or_insert_default();
+            stats.offered += 1;
+            stats.proposed += u32::from(m.is_all(m.base));
+            if m.is_all(j) {
+                stats.selected += 1;
+                stats.creatures += plan.cards.len() as u32;
+            }
+        }
+        let original = m.primitive(m.base).expect("validated proposal");
+        let final_action = m.primitive(j).expect("submitted choice");
         if j != m.base {
-            let kind = |x: &Action| serde_json::json!(x)["kind"].as_str().unwrap().to_owned();
-            let key = format!("{} to {}", kind(original), kind(final_action));
+            let kind = |i: usize, x: &Action| {
+                if m.is_all(i) {
+                    "AttackAll".to_owned()
+                } else {
+                    serde_json::json!(x)["kind"].as_str().unwrap().to_owned()
+                }
+            };
+            let key = format!("{} to {}", kind(m.base, original), kind(j, final_action));
             *self.stats.changes_by_kind.entry(key).or_default() += 1;
         }
         if v.decision != "attackers"
@@ -253,7 +278,8 @@ impl<'a> PlayerSearch<'a> {
     }
     fn accepts(&mut self, v: &Observation, m: &Menu) -> bool {
         self.stats.nonforced += u32::from(m.meaningful());
-        if !m.eligible(v) || !candidates::meaningful(m) || payment::is_source(&m.actions[m.base]) {
+        let base = m.primitive(m.base).expect("validated proposal");
+        if !m.eligible(v) || !candidates::meaningful(m) || payment::is_source(base) {
             return false;
         }
         self.stats.eligible += 1;
@@ -261,7 +287,7 @@ impl<'a> PlayerSearch<'a> {
         let combat = matches!(v.decision, "attackers" | "blockers");
         if v.turn < cfg.from_turn
             || m.prior[m.base] > cfg.max_prior
-            || m.actions[m.base] == Action::Pass && m.prior[m.base] > cfg.max_pass_prior
+            || *base == Action::Pass && m.prior[m.base] > cfg.max_pass_prior
             || !match cfg.gate {
                 Gate::All => true,
                 Gate::Tactical => candidates::tactical(v, m),
@@ -272,7 +298,7 @@ impl<'a> PlayerSearch<'a> {
                 Gate::Focus => {
                     combat
                         || candidates::tactical(v, m)
-                            && (m.actions[m.base] != Action::Pass
+                            && (*base != Action::Pass
                                 || !v.stack.is_empty()
                                 || matches!(
                                     v.step,
@@ -316,8 +342,8 @@ impl<'a> PlayerSearch<'a> {
             || v.viewer != self.track.viewer
             || m.actor != v.viewer
             || g.actor() != Some(m.actor)
-            || m.base >= m.actions.len()
-            || m.prior.len() != m.actions.len()
+            || m.base >= m.len()
+            || m.prior.len() != m.len()
         {
             return Err("stale_decision".into());
         }
@@ -415,10 +441,10 @@ impl<'a> PlayerSearch<'a> {
                 self.track.cache = cache;
                 report
             };
-            if r.index >= m.actions.len()
-                || payment::is_source(&m.actions[r.index])
-                || m.actions[r.index] == Action::Concede
-                || !v.actions.contains(&m.actions[r.index])
+            let proposed = m.primitive(r.index)?;
+            if payment::is_source(proposed)
+                || *proposed == Action::Concede
+                || !v.actions.contains(proposed)
             {
                 return Err("invalid_live_mapping".into());
             }

@@ -7,7 +7,53 @@ use crate::{
     net::{Dense, Weights, add, relu, scaled},
 };
 
+// Graph metadata after the four v6 fields: marker, total attackers,
+// then the ordered indices of direct player attacks on this menu.
+// Both the collector and the learner read the same feature, including on
+// capped menus where the complete group is larger than the first page.
+pub const ATTACK_ALL_TAG: i32 = -0x41544B31;
+pub const ATTACK_ALL_OFFSET: f32 = -1.4722195; // -ln(19)/2 at temperature 0.5
+
+pub fn attack_group(meta: &[i32], choices: usize) -> Result<Option<(f32, &[i32])>> {
+    if meta.len() == 4 {
+        return Ok(None);
+    }
+    let [_, _, _, _, ATTACK_ALL_TAG, count, indices @ ..] = meta else {
+        return Err("invalid attack group metadata".into());
+    };
+    if indices.len() < 2
+        || *count < indices.len() as i32
+        || !indices.windows(2).all(|w| w[0] < w[1])
+        || indices
+            .iter()
+            .any(|&i| i < 0 || i as usize >= choices.saturating_sub(1))
+    {
+        return Err("invalid attack group indices".into());
+    }
+    Ok(Some(((*count as f32).ln_1p(), indices)))
+}
+
 type Node = [f32; 32];
+
+// Start with one unit of group weight per 19 units of direct-attack
+// weight. Finish and attacks on other defenders don't contribute. The
+// learned logit adjustment can move this prior in either direction.
+fn group_score(
+    native: &[f32],
+    attacks: &[i32],
+    size: f32,
+    board: &Node,
+    group: &Node,
+    weights: &[f32; crate::net::ATTACK_ALL_LEN],
+) -> f32 {
+    let scores = attacks.iter().map(|&j| native[j as usize]);
+    let high = scores.clone().fold(f32::NEG_INFINITY, f32::max);
+    let mass: f32 = scores.map(|x| (2. * (x - high)).exp()).sum();
+    let features = board.iter().chain(group).copied().chain([size, 1.]);
+    let adjustment: f32 = features.zip(weights).map(|(x, w)| x * w).sum();
+    high + 0.5 * mass.ln() + ATTACK_ALL_OFFSET + adjustment
+}
+
 type Id = [f32; 16];
 pub struct Actor {
     node: Vec<Node>,
@@ -23,6 +69,7 @@ pub struct Actor {
     id_node: Dense<16>,
     id_hidden: Dense<64>,
     id_score: Dense<1>,
+    attack_all: [f32; crate::net::ATTACK_ALL_LEN],
 }
 
 // Reuse all short-lived graph buffers within a worker.
@@ -70,6 +117,7 @@ impl Actor {
             id_node,
             id_hidden: Dense::load(w, "identity.hidden")?,
             id_score: Dense::load(w, "identity.output_layer")?,
+            attack_all: w.attack_all()?,
         })
     }
 
@@ -163,7 +211,11 @@ impl Actor {
             add(&mut s.refs[e[0] as usize], &s.nodes[e[1] as usize + 1], v);
         }
         let mut logits = Vec::with_capacity(choices);
-        for i in 0..choices {
+        // Encoded locally or validated when the trace was read. Never
+        // send a group through the ordinary, single-source attack scorer.
+        let group = attack_group(r.i(18), choices).expect("validated actor metadata");
+        let primitives = choices - usize::from(group.is_some());
+        for i in 0..primitives {
             let local = bag(r, &self.local, 3, i);
             let role = |k: usize| &s.nodes[r.i(9)[3 * i + k] as usize];
             let interaction = |a: &Node| -> Node { std::array::from_fn(|j| g[j] * a[j]) };
@@ -198,6 +250,64 @@ impl Actor {
                 .map(relu);
             logits.push(self.score.apply(&[&z])[0] + self.id_score.apply(&[&y])[0]);
         }
+        if let Some((size, attacks)) = group {
+            logits.push(group_score(
+                &logits,
+                attacks,
+                size,
+                &g,
+                &s.refs[primitives],
+                &self.attack_all,
+            ));
+        }
         logits
+    }
+}
+
+#[cfg(test)]
+mod attack_tests {
+    use super::*;
+    #[test]
+    fn prior_is_a_fraction_of_direct_attack_mass() {
+        let weights = [0.; crate::net::ATTACK_ALL_LEN];
+        for n in [2, 63, 143] {
+            let mut scores = vec![56.21189; n];
+            scores.push(58.25956); // Finish
+            let ids = (0..n as i32).collect::<Vec<_>>();
+            let score = group_score(
+                &scores,
+                &ids,
+                144f32.ln(),
+                &[100.; 32],
+                &[50.; 32],
+                &weights,
+            );
+            scores.push(score);
+            let p = crate::rng::normalize(&scores, 0.5);
+            let direct = p[..n].iter().sum::<f64>();
+            assert!((p[n + 1] / (p[n + 1] + direct) - 0.05).abs() < 1e-6);
+            assert!(p[n + 1] < 0.05);
+        }
+    }
+
+    #[test]
+    fn group_is_trainable_and_uses_board_attackers_and_count() {
+        let mut weights = [0.; crate::net::ATTACK_ALL_LEN];
+        let score = |w: &[f32; crate::net::ATTACK_ALL_LEN]| {
+            group_score(&[2., 3.], &[0, 1], 1.5, &[1.; 32], &[2.; 32], w)
+        };
+        let prior = score(&weights);
+        for (i, delta) in [(0, 1.), (32, 2.), (64, 1.5), (65, 1.)] {
+            weights[i] = 1.;
+            assert!((score(&weights) - prior - delta).abs() < 1e-6);
+            weights[i] = 0.;
+        }
+    }
+    #[test]
+    fn metadata_excludes_duplicates_and_self_references() {
+        assert_eq!(attack_group(&[2, 0, 0, 0], 3).unwrap(), None);
+        for (count, i, j) in [(1, 0, 1), (2, 0, 0), (2, -1, 1), (2, 0, 2)] {
+            assert!(attack_group(&[2, 0, 0, 0, ATTACK_ALL_TAG, count, i, j], 3).is_err());
+        }
     }
 }

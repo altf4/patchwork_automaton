@@ -10,6 +10,52 @@ pub fn json<T: DeserializeOwned>(p: impl AsRef<Path>) -> Result<T> {
     serde_json::from_slice(&data).map_err(|e| format!("{}: {e}", p.display()))
 }
 
+/// The v6 actor is the prefix of a shared actor/reader file. New actor
+/// parameters go after the reader so its offsets and the leaf identity stay fixed.
+pub const V6_ACTOR_LEN: usize = 1_711_906;
+pub const ATTACK_ALL_KEY: &str = "actor.attack_all.0";
+pub const ATTACK_ALL_LEN: usize = 66;
+
+pub struct Checkpoint {
+    pub tables: BTreeMap<String, (usize, Vec<usize>)>,
+    pub weights: Vec<u8>,
+    /// Length in bytes of the original file, excluding the optional head.
+    pub base_bytes: usize,
+}
+
+impl Checkpoint {
+    pub fn read(path: &Path) -> Result<Self> {
+        let tables: BTreeMap<String, (usize, Vec<usize>)> = json(path.join("tables.json"))?;
+        let weights = fs::read(path.join("weights.f32")).map_err(|e| e.to_string())?;
+        let mut chunks: Vec<_> = tables.values().collect();
+        chunks.sort_by_key(|(offset, _)| *offset);
+        let mut end = 0usize;
+        for (at, dims) in chunks {
+            let count = dims
+                .iter()
+                .try_fold(1_usize, |n, d| n.checked_mul(*d))
+                .ok_or("bad tensor size")?;
+            if count == 0 || *at != end || count > weights.len() / 4 - end {
+                return Err("invalid tensor offsets".into());
+            }
+            end += count;
+        }
+        if 4 * end != weights.len() {
+            return Err("tensor length mismatch".into());
+        }
+        let base_bytes = match tables.get(ATTACK_ALL_KEY) {
+            Some((at, dims)) if dims == &[ATTACK_ALL_LEN] && at + ATTACK_ALL_LEN == end => 4 * at,
+            Some(_) => return Err("invalid Attack All tensor".into()),
+            None => weights.len(),
+        };
+        Ok(Self {
+            tables,
+            weights,
+            base_bytes,
+        })
+    }
+}
+
 pub struct Weights(BTreeMap<String, (Vec<usize>, Vec<f32>)>);
 
 // The training process supplies a flat in-memory snapshot for the same
@@ -22,19 +68,13 @@ impl FromIterator<(String, (Vec<usize>, Vec<f32>))> for Weights {
 
 impl Weights {
     pub fn read(path: &Path) -> Result<Self> {
-        let index: BTreeMap<String, (usize, Vec<usize>)> = json(path.join("tables.json"))?;
-        let bytes = fs::read(path.join("weights.f32")).map_err(|e| e.to_string())?;
+        let Checkpoint {
+            tables, weights, ..
+        } = Checkpoint::read(path)?;
         let mut data = BTreeMap::new();
-        let mut total = 0;
-        for (key, (at, dims)) in index {
-            let len = dims
-                .iter()
-                .try_fold(1_usize, |n, d| n.checked_mul(*d))
-                .ok_or("bad size")?;
-            if len == 0 || at > bytes.len() / 4 || len > bytes.len() / 4 - at {
-                return Err(format!("truncated weights: {key}"));
-            }
-            let values: Vec<_> = bytes[4 * at..4 * (at + len)]
+        for (key, (at, dims)) in tables {
+            let len = dims.iter().product::<usize>();
+            let values: Vec<_> = weights[4 * at..4 * (at + len)]
                 .as_chunks::<4>()
                 .0
                 .iter()
@@ -44,13 +84,21 @@ impl Weights {
             if !values.iter().all(|v| v.is_finite()) {
                 return Err(format!("nonfinite values: {key}"));
             }
-            total += 4 * len;
             data.insert(key, (dims, values));
         }
-        if total != bytes.len() {
-            return Err("tensor length mismatch".into());
-        }
         Ok(Self(data))
+    }
+
+    pub fn attack_all(&mut self) -> Result<[f32; ATTACK_ALL_LEN]> {
+        let Some((dims, values)) = self.0.remove(ATTACK_ALL_KEY) else {
+            return Ok([0.; ATTACK_ALL_LEN]);
+        };
+        if dims != [ATTACK_ALL_LEN] {
+            return Err("invalid Attack All shape".into());
+        }
+        values
+            .try_into()
+            .map_err(|_| "invalid Attack All length".into())
     }
 
     pub fn take(&mut self, key: &str) -> Result<(Vec<usize>, Vec<f32>)> {

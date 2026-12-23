@@ -5,7 +5,7 @@ use crate::{
     Mode, Result, Seat, Settings, Table, Transition,
     assets::{Loaded, digest, manifest},
     io, leaf,
-    net::json as read,
+    net::{ATTACK_ALL_KEY, Checkpoint, V6_ACTOR_LEN, json as read},
     panel::{self, Opponent, Protocol},
     rng::{Rng, stream},
     schedule::{Catalog, Deal, seat},
@@ -52,6 +52,7 @@ fn learner_profile(control: &Path) -> Result<Protocol> {
     // The run receipt records this change. Control opponents still load
     // their original settings through Control::load.
     cfg.player.search.shortlist_names = true;
+    cfg.player.search.attack_all = true;
     Ok(cfg)
 }
 
@@ -170,7 +171,11 @@ pub(crate) fn game(
         for a in st.attempts.iter().filter_map(|a| a.failure.as_ref()) {
             *errors.entry(a).or_insert(0usize) += 1;
         }
-        stats.push(json!({"attempts":st.attempts.len(),"completed":st.attempts.iter().filter(|a|a.failure.is_none()).count(),"overrides":st.changed,"nonforced":st.nonforced,"errors":errors,"open_attacks":st.open_attacks}));
+        let mut row = json!({"attempts":st.attempts.len(),"completed":st.attempts.iter().filter(|a|a.failure.is_none()).count(),"overrides":st.changed,"nonforced":st.nonforced,"errors":errors,"open_attacks":st.open_attacks});
+        if let Some(counts) = &st.attack_all {
+            row["attack_all"] = json!(counts);
+        }
+        stats.push(row);
     }
     let (probe, controller, _) = t.finish(seat(d.learner_seat));
     trace
@@ -428,7 +433,7 @@ fn collect(
     Ok((games, summary))
 }
 
-const ASSET_FILES: [&str; 4] = ["tables.json", "bank.json", "semantics.json", "encoder.json"];
+const ASSET_FILES: [&str; 3] = ["bank.json", "semantics.json", "encoder.json"];
 const VALUES: [&str; 4] = [
     "protocol.json",
     "board.json",
@@ -442,7 +447,7 @@ fn clone_file(src: &Path, dst: &Path) -> Result<()> {
     fs::copy(src, dst).map_err(io)?;
     Ok(())
 }
-fn staged(control: &Path, parent: &Path, out: &Path) -> Result<()> {
+fn staged(control: &Path, actor: &Path, values: &Path, out: &Path) -> Result<()> {
     let assets = out.join("assets");
     mkdir(&assets)?;
     mkdir(&out.join("outcome-v1"))?;
@@ -451,14 +456,13 @@ fn staged(control: &Path, parent: &Path, out: &Path) -> Result<()> {
     }
     for key in VALUES {
         clone_file(
-            &parent.join("outcome-v1").join(key),
+            &values.join("outcome-v1").join(key),
             &out.join("outcome-v1").join(key),
         )?;
     }
-    clone_file(
-        &parent.join("assets/weights.f32"),
-        &assets.join("weights.f32"),
-    )?;
+    for key in ["tables.json", "weights.f32"] {
+        clone_file(&actor.join("assets").join(key), &assets.join(key))?;
+    }
     // Offsets are verified against the immutable parent index during admission.
     let raw = fs::read(control.join("assets/weights.f32")).map_err(io)?;
     fs::write(
@@ -471,7 +475,7 @@ fn seal(control: &Path, out: &Path, round: usize) -> Result<()> {
     let a = out.join("assets");
     let mut meta: Value = read(control.join("assets/manifest.json"))?;
     meta["rl"] = json!({"version":1,"parent":"belief-search-150k-2026-12-17","round":round});
-    for file in ["weights.f32", "leaf-identity.f32"] {
+    for file in ["tables.json", "weights.f32", "leaf-identity.f32"] {
         meta["files"][file] = json!(digest(&a.join(file))?);
     }
     save(&a.join("manifest.json"), &meta)?;
@@ -486,16 +490,22 @@ fn player(
     out: &Path,
     round: usize,
 ) -> Result<()> {
-    staged(control, values, out)?;
-    let target = out.join("assets/weights.f32");
-    let mut w = fs::read(reader.join("assets/weights.f32")).map_err(io)?;
-    let a = fs::read(actor.join("assets/weights.f32")).map_err(io)?;
-    if w.len() != a.len() {
-        return Err("actor and reader layout mismatch".into());
+    staged(control, actor, values, out)?;
+    // Keep the actor prefix and optional tail together. Only the reader
+    // between them is swapped, even if just one input has the new head.
+    if actor != reader {
+        let assets = out.join("assets");
+        let mut a = Checkpoint::read(&assets)?;
+        let mut r = Checkpoint::read(&reader.join("assets"))?;
+        a.tables.remove(ATTACK_ALL_KEY);
+        r.tables.remove(ATTACK_ALL_KEY);
+        let start = 4 * V6_ACTOR_LEN;
+        if a.tables != r.tables || a.base_bytes != r.base_bytes || start > a.base_bytes {
+            return Err("actor and reader layout mismatch".into());
+        }
+        a.weights[start..a.base_bytes].copy_from_slice(&r.weights[start..r.base_bytes]);
+        fs::write(assets.join("weights.f32"), a.weights).map_err(io)?;
     }
-    let n = 4 * 1711906;
-    w[..n].copy_from_slice(&a[..n]);
-    fs::write(&target, w).map_err(io)?;
     seal(control, out, round)
 }
 fn bundle(root: &Path) -> Result<Value> {
@@ -755,7 +765,7 @@ impl Run {
         if root.exists() {
             fs::remove_dir_all(root).map_err(io)?
         }
-        staged(&self.control, parent, root)?;
+        staged(&self.control, parent, parent, root)?;
         let t = Instant::now();
         let result = Command::new(&self.learner)
             .args([&self.control, parent, &self.initial_reader, root, batch])

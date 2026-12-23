@@ -7,6 +7,7 @@
 mod actor;
 mod analyze;
 mod assets;
+mod attack_all;
 #[cfg(feature = "attack-audit")]
 pub mod attack_audit;
 mod bank;
@@ -75,7 +76,7 @@ pub type Result<T> = std::result::Result<T, String>;
 pub use live::{Models, Seat, Table, Transition};
 pub use planner::{Choice, Config as SearchConfig, Estimate, Report, Response, Work};
 pub use play::Stats as ControllerStats;
-pub use player::{Decision, Gate, Mode, OpenAttacks, Settings, Stats};
+pub use player::{AttackAllStats, Decision, Gate, Mode, OpenAttacks, Settings, Stats};
 pub use rollout::Horizon;
 pub use rustmage as engine;
 pub use value::Kind as ValueModel;

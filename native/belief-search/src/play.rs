@@ -4,6 +4,7 @@
 use crate::{
     Result,
     actor::Scratch,
+    attack_all::{AttackAll, PendingAttack},
     domains::{self, Draw},
     guard::{Combat, Priority},
     payment::{self, Payment, Span},
@@ -42,6 +43,8 @@ struct Controller {
 pub struct Pilot {
     seats: [Controller; 2],
     pub stats: Stats,
+    pending_attack: Option<PendingAttack>,
+    pub(crate) attack_all: [bool; 2],
 }
 #[derive(Clone)]
 pub struct Menu {
@@ -51,6 +54,8 @@ pub struct Menu {
     pub actor: Player,
     pub revision: u64,
     pub factored: bool,
+    /// One extra policy slot after the engine actions, if the entire draft is legal.
+    pub attack_all: Option<AttackAll>,
 }
 pub enum Event {
     Paid(Span),
@@ -58,6 +63,20 @@ pub enum Event {
 }
 
 impl Menu {
+    pub fn len(&self) -> usize {
+        self.actions.len() + usize::from(self.attack_all.is_some())
+    }
+    pub fn is_all(&self, j: usize) -> bool {
+        j == self.actions.len() && self.attack_all.is_some()
+    }
+    pub fn primitive(&self, j: usize) -> Result<&Action> {
+        let index = if j == self.actions.len() {
+            self.attack_all.as_ref().ok_or("bad_dispatch")?.first
+        } else {
+            j
+        };
+        self.actions.get(index).ok_or_else(|| "bad_dispatch".into())
+    }
     pub fn needs_scores(&self) -> bool {
         self.prior.is_empty()
     }
@@ -98,6 +117,17 @@ fn unique(actions: &mut Vec<Action>) {
 }
 
 impl Pilot {
+    pub fn attacking_all(&self) -> bool {
+        self.pending_attack.is_some()
+    }
+    // Called only after the first attack has successfully been dispatched.
+    pub fn follow_attack(&mut self, v: &Observation, menu: &Menu, j: usize) {
+        if j == menu.actions.len()
+            && let Some(plan) = &menu.attack_all
+        {
+            self.pending_attack = Some(plan.after_first(v.viewer, v.revision));
+        }
+    }
     pub(crate) fn payment_before(&self, actor: Player) -> Payment {
         self.seats[actor.index()].payment.clone()
     }
@@ -115,12 +145,16 @@ impl Pilot {
         Self {
             seats,
             stats: Stats::default(),
+            pending_attack: None,
+            attack_all: [false; 2],
         }
     }
     /// The other controller starts fresh. There are no real opponent
     /// receipts, attempted mana routes or PRNG state in a simulated game.
     pub fn simulation(&self, hero: Player, seed: u64) -> Self {
         let mut pilot = Self::new(seed);
+        // Both simulated players use the searching seat's action space.
+        pilot.attack_all = [self.attack_all[hero.index()]; 2];
         let own = &self.seats[hero.index()];
         let shadow = &mut pilot.seats[hero.index()];
         shadow.priority = own.priority.at_root();
@@ -186,23 +220,20 @@ impl Pilot {
         if let Event::Choice(m) = &mut event
             && m.needs_scores()
         {
+            let record = policy.menu_record(v, &[], m)?;
+            let scores = policy.actor.forward(&record, scratch);
+            if scores.iter().any(|s| !s.is_finite()) {
+                return Err("invalid policy scores".into());
+            }
+            self.select(m, &scores, greedy)?;
             if let Some(pending) = pending {
-                let record = policy.record(v, &[], &m.actions)?;
-                let scores = policy.actor.forward(&record, scratch);
-                if scores.iter().any(|s| !s.is_finite()) {
-                    return Err("invalid policy scores".into());
-                }
-                self.select(m, &scores, greedy)?;
                 pending.factor(&record, m.base, &m.prior, None)?;
-            } else {
-                let scores = policy.logits(v, &m.actions, scratch)?;
-                self.select(m, &scores, greedy)?;
             }
         }
         Ok(event)
     }
     pub fn select(&mut self, m: &mut Menu, y: &[f32], greedy: bool) -> Result<()> {
-        if !m.needs_scores() || y.len() != m.actions.len() {
+        if !m.needs_scores() || y.len() != m.len() {
             return Err("batch_menu_mismatch".into());
         }
         (m.base, m.prior) = domains::select(&mut self.seats[m.actor.index()].rng, y, greedy);
@@ -272,6 +303,11 @@ impl Pilot {
         if matches!(v.decision, "attackers" | "blockers") {
             p.combat.prepare(g, v, &mut actions)?;
         }
+        if let Some(plan) = &mut self.pending_attack
+            && plan.advance(v, &mut actions)?
+        {
+            self.pending_attack = None;
+        }
         if spell {
             actions.retain(|x| !payment::funding(v, x));
         }
@@ -305,6 +341,12 @@ impl Pilot {
         if factored {
             self.stats.factored += 1;
         }
+        let attack_all =
+            if self.attack_all[v.viewer.index()] && !factored && p.combat.fresh_declaration() {
+                AttackAll::plan(g, v, &actions, remaining)
+            } else {
+                None
+            };
         let menu = Menu {
             actions,
             prior,
@@ -312,6 +354,7 @@ impl Pilot {
             actor: v.viewer,
             revision: v.revision,
             factored,
+            attack_all,
         };
         if menu.meaningful() {
             self.stats.decisions += 1
@@ -335,6 +378,7 @@ impl Pilot {
             actor: v.viewer,
             revision: v.revision,
             factored: false,
+            attack_all: None,
         };
         self.submit(g, v, &menu, a)
     }
@@ -345,7 +389,7 @@ impl Pilot {
         m: &Menu,
         choice: &Action,
     ) -> Result<()> {
-        self.submit_recorded(g, v, m, choice, None)
+        self.submit_recorded(g, v, m, m.find(choice)?, None)
     }
 
     pub(crate) fn submit_recorded(
@@ -353,7 +397,7 @@ impl Pilot {
         g: &mut Game,
         v: &Observation,
         m: &Menu,
-        choice: &Action,
+        j: usize,
         pending: Option<&mut Pending>,
     ) -> Result<()> {
         if m.actor != v.viewer
@@ -366,9 +410,9 @@ impl Pilot {
         if m.needs_scores() {
             return Err("unscored_menu".into());
         }
-        let j = m.find(choice)?;
+        let choice = m.primitive(j)?;
         let p = &mut self.seats[m.actor.index()];
-        let a = p.combat.resolve(v, m.actions[j].clone());
+        let a = p.combat.resolve(v, choice.clone());
         if let Some(pending) = pending
             && a != *choice
         {
@@ -395,6 +439,7 @@ impl Pilot {
             p.payment.record(wire["kind"].as_str().unwrap(), v.revision);
         }
         g.apply(m.actor, a).map_err(|e| format!("apply_{e:?}"))?;
+        self.follow_attack(v, m, j);
         self.stats.steps += 1;
         Ok(())
     }

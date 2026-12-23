@@ -51,6 +51,7 @@ fn record_step(
         .then(|| table.pilot_for_replay().payment_before(actor));
     hash.write_u64(revision);
     hash.write_usize(actor.index());
+    let following = table.pilot_for_replay().attacking_all();
     let (source, action, steps) = match table.step(actor, revision, cancel)? {
         Transition::Paid { steps, native } => {
             hash.write_u32(steps);
@@ -72,7 +73,8 @@ fn record_step(
             // cancellation. The transcript hashes the menu choice, while
             // the downstream rules engine needs the actual action.
             let forced = matches!(v.decision, "attackers" | "blockers")
-                && (table.pilot_for_replay().recovering(actor)
+                && (following
+                    || table.pilot_for_replay().recovering(actor)
                     || matches!(
                         x,
                         Action::CancelAttackDeclaration | Action::CancelBlockDeclaration

@@ -182,6 +182,7 @@ impl Graph {
         {
             return Err("invalid v6 proposal features".into());
         }
+        crate::actor::attack_group(self.i(18), m)?;
         Ok(())
     }
 }

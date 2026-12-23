@@ -266,6 +266,12 @@ impl Combat {
         self.plan.is_some()
     }
 
+    /// After a failed draft or an aborted payment, let the player pick a
+    /// smaller subset without offering the same whole declaration again.
+    pub(crate) fn fresh_declaration(&self) -> bool {
+        self.failures == 0 && !self.recovering()
+    }
+
     pub fn observe(&mut self, v: &Observation) -> Result<()> {
         let w = (v.turn, v.step);
         if self.window != Some(w) {

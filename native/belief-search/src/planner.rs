@@ -48,6 +48,9 @@ pub struct Config {
     /// Control settings and serialized receipts unchanged when disabled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shortlist_names: bool,
+    /// Add one policy and search choice for an entire player-directed attack.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attack_all: bool,
     pub tree_rounds: usize,
     pub extra_per_action: usize,
     pub exploration: f64,
@@ -69,6 +72,7 @@ impl Default for Config {
             time_ms: 0,
             uniform: false,
             shortlist_names: true,
+            attack_all: true,
             margin: 0.,
             uncertainty: 0.,
             tree_rounds: 0,
@@ -310,19 +314,22 @@ impl Search<'_> {
             deadline: (c.time_ms != 0).then(|| start + Duration::from_millis(c.time_ms)),
         };
         budget.check()?;
-        if menu.actions.len() < 2
-            || menu.prior.len() != menu.actions.len()
+        if menu.len() < 2
+            || menu.prior.len() != menu.len()
             || menu.factored
-            || menu.base >= menu.actions.len()
+            || menu.base >= menu.len()
             || menu.prior.iter().any(|p| !p.is_finite() || *p < 0.)
             || (menu.prior.iter().sum::<f64>() - 1.).abs() > 1e-6
         {
             return Err("invalid_root_menu".into());
         }
-        if crate::payment::is_source(&menu.actions[menu.base]) {
+        if crate::payment::is_source(menu.primitive(menu.base)?) {
             return Err("baseline_mana_source".into());
         }
-        let ids = candidates::top(menu, c.width);
+        // A live group can exceed the smaller per-line step budget. Keep
+        // the sampled baseline if it cannot be evaluated, otherwise still
+        // compare the individual attacks without starting a partial group.
+        let ids = candidates::within_steps(menu, c.width, c.steps)?;
         if ids.len() < 2 {
             return Err("no_strategic_alternative".into());
         }
@@ -420,8 +427,15 @@ impl Session<'_, '_> {
         let mut lines = order
             .iter()
             .map(|&i| {
-                let action = &self.menu.actions[self.ids[i]];
-                let mut line = Line::start(&base, view, self.pilot, action, stream(seed, 1))?;
+                let j = self.ids[i];
+                let mut line = Line::start(
+                    &base,
+                    view,
+                    self.pilot,
+                    self.menu.primitive(j)?,
+                    stream(seed, 1),
+                )?;
+                line.pilot.follow_attack(view, self.menu, j);
                 line.names = self.worlds.line_names(deck);
                 Ok(line)
             })
@@ -676,7 +690,9 @@ impl Session<'_, '_> {
         };
         let mut choices = vec![];
         for (i, row) in samples.iter().enumerate() {
-            let a = &self.menu.actions[self.ids[i]];
+            let j = self.ids[i];
+            let a = self.menu.primitive(j)?;
+            let all = self.menu.is_all(j);
             let mut responses = BTreeMap::new();
             for (j, r) in row.replies.iter().enumerate() {
                 let stat = responses.entry(r.clone()).or_insert(Response {
@@ -692,13 +708,19 @@ impl Session<'_, '_> {
                 r.mean /= r.count as f64;
                 r.paired_delta /= r.count as f64;
             }
-            let semantic = labels
-                .as_ref()
-                .and_then(|l| l.action(a))
-                .map(|k| String::from_utf8(k).unwrap())
-                .unwrap_or_default();
+            let semantic = if trace && all {
+                r#"{"kind":"AttackAll"}"#.to_owned()
+            } else {
+                labels
+                    .as_ref()
+                    .and_then(|l| l.action(a))
+                    .map(|k| String::from_utf8(k).unwrap())
+                    .unwrap_or_default()
+            };
             choices.push(Choice {
-                action: if trace {
+                action: if trace && all {
+                    "AttackAll".into()
+                } else if trace {
                     candidates::label(root_view, a)
                 } else {
                     String::new()

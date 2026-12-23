@@ -164,6 +164,9 @@ impl Line<'_> {
         })
     }
     fn enough(&self, v: &Observation, b: &Budget) -> bool {
+        if self.pilot.attacking_all() {
+            return false;
+        }
         #[cfg(feature = "attack-audit")]
         if let Some((turn, step)) = self.until {
             return (v.turn, v.step as u8) >= (turn, step as u8)
@@ -238,8 +241,7 @@ impl Line<'_> {
         if let Some(watch) = &mut self.audit {
             j = watch.reply(v, m, j);
         }
-        let x = m.actions.get(j).ok_or("bad_continuation")?;
-        self.pilot.submit(&mut self.game, v, m, x)
+        self.pilot.submit_recorded(&mut self.game, v, m, j, None)
     }
 
     fn next_request(
@@ -325,7 +327,7 @@ impl Line<'_> {
             match self.next_request(core, scratch, b, control, trace)? {
                 Stop::Reached(v) => return Ok(v),
                 Stop::Request(v, mut m) => {
-                    let y = core.policy.logits(&v, &m.actions, scratch)?;
+                    let y = core.policy.logits(&v, &m, scratch)?;
                     self.pilot.select(&mut m, &y, false)?;
                     self.dispatch(control, &v, &m)?;
                 }
@@ -387,10 +389,7 @@ pub fn batch<C: Decisions>(
             return Ok(leaves);
         }
         b.check()?;
-        let inputs: Vec<_> = requests
-            .iter()
-            .map(|(_, v, m)| (v, m.actions.as_slice()))
-            .collect();
+        let inputs: Vec<_> = requests.iter().map(|(_, v, m)| (v, m)).collect();
         let scores = queue.evaluate(&core.policy, scratch, &inputs)?;
         if scores.len() != requests.len() {
             return Err("batch_scores".into());

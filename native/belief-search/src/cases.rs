@@ -357,6 +357,218 @@ fn search_lethal(a: &Loaded) -> Result<()> {
     Ok(())
 }
 
+// Force the same new menu through the single and batched actor, both root
+// planners, and a live training draw. The forced suffix consumes no draws.
+fn attack_all(a: &Loaded) -> Result<()> {
+    let name = "Gigantosaurus";
+    let mut f = Rig::deal(("Forest", &[name, name]), ("Island", &[]))?;
+    let v = f.reach(
+        a,
+        |v| v.turn >= 13 && v.decision == "attackers" && v.viewer == P0,
+        |v| {
+            (main(v, P0) && v.turn >= 9 && !v.actions.iter().any(|a| matches!(a, PlayLand { .. })))
+                .then(|| play(v, name))
+                .flatten()
+        },
+    )?;
+    f.pilot.attack_all[0] = true;
+    let p = &a.core.policy;
+    let mut trace = crate::trace_rl::Trace::default();
+    let before = f.pilot.stats.clone();
+    let Event::Choice(m) = f.pilot.next_recorded(
+        &mut f.g,
+        &v,
+        p,
+        &mut f.scratch,
+        false,
+        LIMIT,
+        Some(trace.begin()),
+    )?
+    else {
+        return Err("automatic_attack_all".into());
+    };
+    let plan = m.attack_all.as_ref().ok_or("missing_attack_all")?;
+    let all = m.actions.len();
+    if plan.cards.len() != 2 || m.prior.len() != all + 1 {
+        return Err("attack_all_menu".into());
+    }
+    let choices: Vec<_> = m.actions.iter().map(|a| json!(a)).collect();
+    let request = p
+        .features
+        .make(&crate::policy::metadata(&v, &choices), &choices)?;
+    let reference = p.codec.encode(
+        &serde_json::to_vec(&v).unwrap(),
+        &serde_json::to_vec(&request).unwrap(),
+    )?;
+    let graph = p.menu_record(&v, &[], &m)?;
+    crate::direct::compare(&graph, &plan.encode(&v, &m.actions, reference)?)?;
+    let mut plain = m.clone();
+    plain.attack_all = None;
+    let mut batch = crate::policy::Batch::default();
+    let scores = batch.evaluate(p, &mut f.scratch, &[(&v, &plain), (&v, &m)])?;
+    if scores[0].len() != all
+        || scores[1][..all] != scores[0]
+        || scores[1] != p.actor.forward(&graph, &mut f.scratch)
+    {
+        return Err("attack_all_batch".into());
+    }
+    let pos = f.g.search_position(P0, v.revision)?;
+    let worlds = crate::world::Worlds::new(&a.belief, &mut f.track[0], &v, &f.decks[0], pos)?;
+    let ctrl = f.pilot.simulation(P0, 0);
+    for tree_rounds in [0, 1] {
+        let cfg = crate::SearchConfig {
+            tree_rounds,
+            worlds: 2,
+            max_worlds: 2,
+            width: 3,
+            scoring_threads: 2,
+            ..Default::default()
+        };
+        let search = crate::planner::Search {
+            core: &a.core,
+            models: &a.models,
+            cfg: &cfg,
+            seed: 42,
+            cancel: None,
+            trace: true,
+            reverse: false,
+        };
+        let r = search.run(&worlds, &ctrl, &m, std::time::Instant::now())?;
+        if !r
+            .estimate
+            .choices
+            .iter()
+            .any(|c| c.action == "AttackAll" && c.scores.len() == 2)
+        {
+            return Err("attack_all_search".into());
+        }
+    }
+    let probe = f.pilot.probe();
+    f.pilot
+        .submit_recorded(&mut f.g, &v, &m, all, Some(&mut trace.pending))?;
+    let attempt = crate::Decision {
+        revision: v.revision,
+        changed: m.base != all,
+        ..Default::default()
+    };
+    trace.commit(&m, all, Some(&attempt))?;
+    for expected in [
+        Attack {
+            card: plan.cards[1],
+        },
+        FinishAttackers,
+    ] {
+        let v = f.g.observe(P0);
+        let Event::Choice(one) = f.pilot.next_recorded(
+            &mut f.g,
+            &v,
+            p,
+            &mut f.scratch,
+            false,
+            LIMIT,
+            Some(trace.begin()),
+        )?
+        else {
+            return Err("automatic_attack_all_suffix".into());
+        };
+        if one.actions != [expected] {
+            return Err("wrong_attack_all_suffix".into());
+        }
+        f.pilot
+            .submit_recorded(&mut f.g, &v, &one, 0, Some(&mut trace.pending))?;
+        trace.commit(&one, 0, None)?;
+    }
+    if f.pilot.attacking_all()
+        || f.pilot.probe() != probe
+        || trace.decisions() != 1
+        || f.pilot.stats.decisions != before.decisions + 1
+        || f.pilot.stats.forced != before.forced + 2
+        || f.g.observe(P0).attackers != plan.cards
+    {
+        return Err("attack_all_accounting".into());
+    }
+    Ok(())
+}
+
+// RustMage permits declaring both attackers before collecting the tax.
+// One spare Plains cannot pay for both. The actor can abort payment and
+// retry with individual attackers, without a stale or repeated group.
+fn attack_tax(a: &Loaded) -> Result<()> {
+    let haste = "Gingerbrute";
+    let tax = "Archangel of Tithes";
+    let mut f = Rig::deal(("Plains", &[haste, haste]), ("Plains", &[tax]))?;
+    let v = f.reach(
+        a,
+        |v| v.turn == 9 && v.viewer == P0 && v.decision == "attackers",
+        |v| {
+            if v.viewer == P0 && v.turn < 5 && v.decision == "priority" {
+                return Some(Pass);
+            }
+            if v.actions.iter().any(|x| matches!(x, PlayLand { .. })) {
+                return None;
+            }
+            if main(v, P1) && v.turn == 8 {
+                return play(v, tax);
+            }
+            if main(v, P0) && v.turn == 9 && board(v, P0) < 2 {
+                return play(v, haste);
+            }
+            None
+        },
+    )?;
+    if v.actions
+        .iter()
+        .filter(|x| matches!(x, Attack { .. }))
+        .count()
+        != 2
+        || board(&v, P1) != 1
+    {
+        return Err("attack_tax_setup".into());
+    }
+    f.pilot.attack_all[0] = true;
+    for step in 0..7 {
+        let v = f.see(a)?;
+        let Event::Choice(m) =
+            f.pilot
+                .next(&mut f.g, &v, &a.core.policy, &mut f.scratch, false, LIMIT)?
+        else {
+            return Err("automatic_attack_tax".into());
+        };
+        if step == 0 {
+            if m.attack_all.as_ref().is_none_or(|p| p.cards.len() != 2) {
+                return Err("missing_taxed_group".into());
+            }
+            f.pilot
+                .submit_recorded(&mut f.g, &v, &m, m.actions.len(), None)?;
+        } else if f.pilot.attacking_all() || m.actions == [FinishAttackers] {
+            if m.len() != 1 {
+                return Err("taxed_group_continuation".into());
+            }
+            f.pilot.submit(&mut f.g, &v, &m, &m.actions[0])?;
+        } else if let Some(payment) = &v.attack_payment {
+            if payment.generic != 2 || !m.meaningful() {
+                return Err("wrong_attack_payment".into());
+            }
+            f.pilot.submit(&mut f.g, &v, &m, &AbortAttackPayment)?;
+        } else if m.actions == [CancelAttackDeclaration] {
+            f.pilot.submit(&mut f.g, &v, &m, &CancelAttackDeclaration)?;
+        } else if step >= 4
+            && m.attack_all.is_none()
+            && v.attackers.is_empty()
+            && m.actions
+                .iter()
+                .filter(|x| matches!(x, Attack { .. }))
+                .count()
+                == 2
+        {
+            return Ok(());
+        } else {
+            return Err("attack_payment_retry".into());
+        }
+    }
+    Err("attack_payment_loop".into())
+}
+
 fn lethal(a: &Loaded) -> Result<()> {
     let (mut f, v) = lethal_position(a)?;
     let setup = f.world(&v, "Island", &[], &[])?;
@@ -601,6 +813,7 @@ fn reveal(a: &Loaded) -> Result<()> {
         revision: 0,
         base: 0,
         factored: false,
+        attack_all: None,
     };
     for reveal in [false, true] {
         let mut tree = Tree::default();
@@ -782,7 +995,7 @@ pub fn run(dir: &Path, models: &Path) -> Result<()> {
     let mut good = vec![];
     let mut failures = vec![];
     type Case = (&'static str, fn(&Loaded) -> Result<()>);
-    let tests: [Case; 19] = [
+    let tests: [Case; 21] = [
         ("extrapolate_twice", |a| {
             let spell = "Extrapolate the Impossible";
             outside_decline(a, spell, "Swamp", &[spell, spell], 2)
@@ -793,6 +1006,8 @@ pub fn run(dir: &Path, models: &Path) -> Result<()> {
         }),
         ("lethal", lethal),
         ("search_for_lethal", search_lethal),
+        ("attack_all", attack_all),
+        ("attack_tax", attack_tax),
         ("block", block),
         ("sweeper", sweep),
         ("manifest", |a| faces(a, false)),
