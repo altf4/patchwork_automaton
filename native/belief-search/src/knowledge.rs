@@ -417,6 +417,8 @@ impl Knowledge {
                 Zone::Graveyard => 2,
                 Zone::Exile => 4,
                 Zone::Stack => 6,
+                // Emblems affect play but provide no evidence about a physical deck.
+                Zone::Command if obj.emblem.is_some() => continue,
                 _ => return Err("unrepresented_zone".into()),
             };
             let seat = if offset == 0 || offset == 6 {
