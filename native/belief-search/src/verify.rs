@@ -400,6 +400,28 @@ pub fn engine() -> Result<()> {
         if Game::from_hypothesis(&pos, bad).is_ok() {
             return Err("size not enforced".into());
         }
+        // A face has the same inventory identity as its parent. Import must
+        // still reject a face supplied as a physical card in a hidden zone.
+        let split = card("Cease // Desist");
+        let face = split.split_faces().unwrap()[0];
+        for in_hand in [true, false] {
+            let with_card = |c| {
+                let mut sample = completion.clone();
+                let seat = &mut sample.seats[viewer.other().index()];
+                seat.main[0] = split;
+                // Both slots originally contain a Forest.
+                if in_hand {
+                    seat.hand[0] = c;
+                } else {
+                    *seat.library.last_mut().unwrap() = c;
+                }
+                sample
+            };
+            Game::from_hypothesis(&pos, with_card(split))?;
+            if Game::from_hypothesis(&pos, with_card(face)).is_ok() {
+                return Err("accepted a split face as a hidden physical card".into());
+            }
+        }
         let mut world = Game::from_hypothesis(&pos, completion.clone())?;
         let mut mirror = Game::from_hypothesis(&other, completion)?;
         let seen = |v: &Observation, t: Card| {

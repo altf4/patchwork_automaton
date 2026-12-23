@@ -1,0 +1,34 @@
+--- a/native/belief-search/src/world.rs
++++ b/native/belief-search/src/world.rs
+@@ -204,25 +204,10 @@
+             seed: stream(seed, 4),
+         };
+-        // Cold import first. An infeasible proposed past does not justify
+-        // silently sampling a different hand. Keep the *identical* posterior
+-        // draw for the current-zone importer and report that path separately.
+-        let path = if let Some(root) = self.root.evidence() {
+-            if let Some(proposal) = self.track.ledger.propose(root, &self.view, &sample) {
+-                match rustmage::SearchReplay::sample_once(root, proposal, sample.seed) {
+-                    Ok(game) => match rustmage::SearchReplay::check_sample(game, &sample) {
+-                        Ok(g) => return Ok((g, Import::Replay, guess.deck)),
+-                        Err(_) => Import::DifferentSample,
+-                    },
+-                    Err(rustmage::ForkError::InferenceLimit { .. }) => Import::InferenceLimit,
+-                    Err(rustmage::ForkError::IncompatibleHistory { .. }) => Import::Incompatible,
+-                    Err(e) => return Err(format!("invalid replay proposal: {e:?}")),
+-                }
+-            } else {
+-                Import::NoDeal
+-            }
+-        } else {
+-            Import::ProjectedOnly
+-        };
+-        Game::from_hypothesis(&self.root, sample).map(|g| (g, path, guess.deck))
++        // Use only the seat-bound rule state and this posterior draw. RustMage
++        // validates inventory, serialized observation and current action domains.
++        // Also verify both hypothetical hands and ordered draws before rollout.
++        let game = Game::from_hypothesis(&self.root, sample.clone())?;
++        let game = rustmage::SearchReplay::check_sample(game, &sample)?;
++        Ok((game, Import::ProjectedOnly, guess.deck))
+     }
+ }

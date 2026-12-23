@@ -617,8 +617,8 @@ impl Game {
         if let Some(manifest) = &mut state.manifest {
             for row in &mut manifest.permanents {
                 if pos.unknown.contains(&row.object) {
-                    let card = assignment
-                        .remove(&row.object)
+                    let &card = assignment
+                        .get(&row.object)
                         .ok_or("missing concealed assignment")?;
                     if row.cause == FaceDownCause::Disguise && card.disguise_spec().is_none() {
                         return Err("illegal disguise".into());
@@ -626,9 +626,6 @@ impl Game {
                     row.underlying = card;
                 }
             }
-        }
-        if !assignment.is_empty() {
-            return Err("unconsumed concealed assignment".into());
         }
         let extent = pos
             .visible
@@ -760,7 +757,21 @@ impl Game {
             })
             .collect();
         let mut game = Self { state, revision: 0 };
-        for seat in SEATS {
+        // Check the finished world against the draw, including information
+        // absent from the viewer's observation. Only sampled secrets enter here.
+        if let Some(manifest) = &game.state.manifest {
+            for row in &manifest.permanents {
+                if pos.unknown.contains(&row.object)
+                    && assignment.remove(&row.object) != Some(row.underlying)
+                {
+                    return Err("hypothetical concealed card mismatch".into());
+                }
+            }
+        }
+        if !assignment.is_empty() {
+            return Err("unconsumed concealed assignment".into());
+        }
+        for (seat, mut sample) in SEATS.into_iter().zip(seats) {
             let i = seat.index();
             if let Some(k) = pos.top[i]
                 && game.visible_library_top(pos.viewer, seat) != Some(k.object)
@@ -768,6 +779,7 @@ impl Game {
                 game.remember_private_library_top(seat, pos.viewer, k.object);
             }
             let mut inventory = Vec::with_capacity(pos.size[i]);
+            let mut hand = Vec::with_capacity(pos.hand[i]);
             for (id, obj) in game.state.objects.iter().enumerate() {
                 if obj.owner != seat || obj.zone == Zone::Outside || !obj.is_card() {
                     continue;
@@ -780,18 +792,31 @@ impl Game {
                     .and_then(|m| m.permanents.iter().find(|row| row.object.card == id))
                     .map(|row| row.underlying)
                     .unwrap_or_else(|| game.physical_definition(id));
-                inventory.push(
-                    card.room_parent()
-                        .or_else(|| card.split_parent())
-                        .or_else(|| card.inset_parent())
-                        .unwrap_or_else(|| card.front_face()),
-                );
+                let physical = Self::search_front(card);
+                inventory.push(physical);
+                if obj.zone == Zone::Hand {
+                    hand.push(physical);
+                }
             }
-            let mut main = seats[i].main.clone();
-            main.sort_unstable();
+            sample.main.sort_unstable();
             inventory.sort_unstable();
-            if inventory != main {
+            if inventory != sample.main {
                 return Err("hypothetical inventory mismatch".into());
+            }
+            // Hands are multisets. The engine draws from the back of the
+            // library while the sample lists the next draw first.
+            sample.hand.sort_unstable();
+            hand.sort_unstable();
+            if hand != sample.hand {
+                return Err("hypothetical hand mismatch".into());
+            }
+            let draws = game.state.players[i]
+                .library
+                .iter()
+                .rev()
+                .map(|&id| Self::search_front(game.physical_definition(id)));
+            if !draws.eq(sample.library) {
+                return Err("hypothetical draw order mismatch".into());
             }
         }
         // Includes actor, turn, controller, resources, counters, stack and
