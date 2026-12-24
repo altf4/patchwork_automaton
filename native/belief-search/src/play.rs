@@ -46,6 +46,7 @@ pub struct Pilot {
     pending_attack: Option<PendingAttack>,
     pub(crate) attack_all: [bool; 2],
     pub expanded: [bool; 2],
+    automatic_spells: [bool; 2],
 }
 #[derive(Clone)]
 pub struct Menu {
@@ -154,8 +155,16 @@ impl Pilot {
             pending_attack: None,
             attack_all: [false; 2],
             expanded: [false; 2],
+            automatic_spells: [true; 2],
         }
     }
+
+    pub(crate) fn configure(&mut self, i: usize, cfg: &crate::Settings) {
+        self.attack_all[i] = cfg.mode == crate::Mode::Search && cfg.search.attack_all;
+        self.expanded[i] = cfg.expanded();
+        self.automatic_spells[i] = cfg.automatic_spells();
+    }
+
     /// The other controller starts fresh. There are no real opponent
     /// receipts, attempted mana routes or PRNG state in a simulated game.
     pub fn simulation(&self, hero: Player, seed: u64) -> Self {
@@ -163,10 +172,16 @@ impl Pilot {
         // Both simulated players use the searching seat's action space.
         pilot.attack_all = [self.attack_all[hero.index()]; 2];
         pilot.expanded = [self.expanded[hero.index()]; 2];
+        pilot.automatic_spells = [self.automatic_spells[hero.index()]; 2];
         let own = &self.seats[hero.index()];
         let shadow = &mut pilot.seats[hero.index()];
         shadow.priority = own.priority.at_root();
         shadow.combat = own.combat.clone();
+        // The search may begin at a target or mode prompt mid-cast.
+        // Only the searching seat's payment state may cross this boundary.
+        if pilot.expanded[hero.index()] && pilot.automatic_spells[hero.index()] {
+            shadow.payment = own.payment.clone();
+        }
         pilot
     }
     /// Probe the next draws on copies. Never expose a live stream to a branch.
@@ -278,6 +293,7 @@ impl Pilot {
         self.stats.turns = v.turn;
         // A finite limit, when requested, applies only to this rollout.
         let expanded = self.expanded[v.viewer.index()];
+        let automatic = self.automatic_spells[v.viewer.index()];
         let left = remaining;
         if left == 0 {
             return Err("step_limit".into());
@@ -286,7 +302,7 @@ impl Pilot {
         p.priority.observe(v);
         p.combat.observe(v)?;
         p.payment.observe(v);
-        if !expanded && let Some(span) = p.payment.advance(g, v, left)? {
+        if automatic && let Some(span) = p.payment.advance(g, v, left)? {
             self.stats.steps += span.steps;
             if span.native {
                 self.stats.taps += 1;
@@ -296,7 +312,7 @@ impl Pilot {
             }
             return Ok(Event::Paid(span));
         }
-        let spell = !expanded && p.payment.owns(v);
+        let spell = automatic && p.payment.owns(v);
         let mut actions = v
             .actions
             .iter()
@@ -421,7 +437,7 @@ impl Pilot {
         {
             pending.guard_dispatch = Some(a.clone());
         }
-        if !self.expanded[m.actor.index()] && p.payment.owns(v) && payment::funding(v, &a) {
+        if self.automatic_spells[m.actor.index()] && p.payment.owns(v) && payment::funding(v, &a) {
             return Err("manual_spell_payment".into());
         }
         if a == Action::Pass && v.decision == "priority" {

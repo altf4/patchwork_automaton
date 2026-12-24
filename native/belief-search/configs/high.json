@@ -1,0 +1,40 @@
+{
+  "deals": 1,
+  "workers": 48,
+  "seconds": 480,
+  "player": {
+    "confidence_threshold": 0.95,
+    "from_turn": 1,
+    "gate": "strategic",
+    "greedy_baseline": false,
+    "max_attempts": 0,
+    "max_pass_prior": 1.0,
+    "max_prior": 1.0,
+    "mode": "search",
+    "per_turn": 0,
+    "search": {
+      "adaptive_sigma": 1.96,
+      "attack_all": true,
+      "depth": 12,
+      "exploration": 0.65,
+      "extra_per_action": 0,
+      "horizon": "fixed",
+      "margin": 0.0,
+      "max_lines": 2048,
+      "max_worlds": 7,
+      "model": "sampled",
+      "scoring_threads": 1,
+      "shortlist_names": true,
+      "steps": 400,
+      "time_ms": 0,
+      "tree_rounds": 2,
+      "uncertainty": 0.0,
+      "uniform": false,
+      "verify_worlds": 0,
+      "width": 8,
+      "worlds": 7
+    },
+    "seed": 1886151022,
+    "trace": 0
+  }
+}

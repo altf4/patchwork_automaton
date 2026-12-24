@@ -40,6 +40,12 @@ pub struct Config {
     pub horizon: Horizon,
     pub steps: u32,
     pub time_ms: u64,
+    /// Optional cumulative thinking allowance for this seat in a game turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_time_ms: Option<u64>,
+    /// Complete this depth on all arms and worlds before the target depth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insurance_depth: Option<u32>,
     pub model: Kind,
     pub margin: f64,
     pub uncertainty: f64,
@@ -70,6 +76,8 @@ impl Default for Config {
             steps: 0,
             model: Kind::Sampled,
             time_ms: 0,
+            turn_time_ms: None,
+            insurance_depth: None,
             uniform: false,
             shortlist_names: true,
             attack_all: true,
@@ -93,6 +101,12 @@ impl Config {
             || self.verify_worlds > 128
             || self.depth > 512
             || self.time_ms > 3600000
+            || self
+                .turn_time_ms
+                .is_some_and(|t| self.time_ms == 0 || t == 0 || t > 3600000)
+            || self
+                .insurance_depth
+                .is_some_and(|d| self.time_ms == 0 || d == 0 || d >= self.depth)
             || self.tree_rounds > 64
             || self.extra_per_action > 64
             || self.tree_rounds == 0 && self.extra_per_action != 0

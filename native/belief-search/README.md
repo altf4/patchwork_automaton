@@ -67,6 +67,45 @@ fn from_panel(file: &std::path::Path) -> Result<belief_search::Settings, Box<dyn
 
 Supply an optional `&AtomicBool` to cancel search while keeping the original action. A stale actor or revision returns an error before consuming a policy draw. `Transition::Paid` contains the committed step count. `Transition::Played` is for the host and may include private choices. Never forward it to the other policy. Use `Table::observe(seat)` for a seat's information, `stats(seat)` for diagnostics and `controller()` for total payments. Stop a match on a live engine or policy error. The CLI additionally isolates each live game in a process to contain engine panics and stalls.
 
+## Search effort presets
+
+Use **Normal** for standard search. Pick **Max** for live play when six scoring
+threads are available. These four presets use the December 18 100k RL models.
+The same JSON files drive the CLI and the Rust player. For live play, use
+`let settings = belief_search::SearchEffort::Max.settings()?;` and pass
+`&settings` to `Seat::new`. `SearchEffort::default()` selects Normal.
+Load the settings once per seat. Adjust clock values before creating the table.
+
+| Preset | N · root options | M · decision depth | K · belief worlds | Scoring threads | Decision / turn |
+|---|---:|---:|---:|---:|---|
+| [Low](configs/low.json) | 4 | 6 | 4 | 1 | Untimed |
+| [Normal](configs/normal.json) | 6 | 8 | 6 | 1 | Untimed |
+| [High](configs/high.json) | 8 | 12 | 7 | 1 | Untimed |
+| [Max](configs/max.json) | 8 | 64 | 12 | 6 | 30 s / 45 s |
+
+N limits the choices compared at the root. M counts both players' strategic
+decisions after the root. K counts fresh scoring worlds in addition to two
+planning rounds. All four use automatic spell payment and a 0.95 policy
+confidence threshold. The `strategic` gate lets the model choose targets, modes
+and X while the controller funds spells in both real and simulated games.
+The previous `all` gate still exposes manual payment for historical comparisons.
+
+Max first completes a depth-8 comparison to use if the deeper pass cannot
+finish. Its configurable `player.search.time_ms` is 30,000 per decision.
+The cumulative `player.search.turn_time_ms` allowance is 45,000 per seat
+per turn. The controller can still spend time on required actions after
+search stops. The depth-8 fallback uses the same sampled worlds as the full search.
+The six threads share twelve worlds, with up to six scored at a time.
+
+The outer `deals`, `workers` and `seconds` fields apply only to the comparison
+CLI. Each file specifies one deal and a 480-second game limit. Use the
+experiment's schedule and worker count for a batch. Normal keeps the
+6/8/6 Control budget. The archived `control.json`, model receipts and
+policy-only `Settings::default()` stay unchanged.
+
+Verify the four files from `native/belief-search/configs` with
+`sha256sum -c effort-presets.sha256`. Make experimental changes in a copy.
+
 ## Play against Control
 
 The current Control is [`belief-search-rl-100k-2026-12-18`](../../models/belief-search-rl-20261218/README.md). The [profile](configs/control.json) preserves the [sealed evaluation](../../models/belief-search-rl-20261218/evaluation-protocol.json) settings, omitting only the path to the previous opponent. It uses the deployed policy, belief reader, evaluator and frozen card embeddings. Keep all of them together. The loader still accepts the [150k release](../../models/belief-search-20261217/control/README.md) and its [original profile](configs/control-150k.json) for historical matches.
@@ -166,7 +205,7 @@ The [example files](configs/) are complete overrides of the fields they name. `d
 | `workers`, `seconds` | Parallel games and outer wall limit per game. The Linux supervisor shares read-only weights through copy-on-write and reaps stuck games. The project default is 48. We measured higher throughput at 24 on Raytracer. |
 | `opponent` | Optional directory of exported weights. Omit for the same actor on both sides. The historical comparison uses `assets30`. |
 | `player.mode` | `policy` samples the frozen actor. `greedy` takes its highest score. `shadow` computes search and plays the baseline. `search` can change the chosen move. Rollouts and the other seat use temperature 0.5. |
-| `player.gate` | New search seats use `all`. Priority (including land drops, upkeep and draw), combat declarations, targets, spell modes, X and mana payments are eligible. The legacy filters `tactical`, `combat`, `priority` and `focus` retain narrower windows and automatic funding. |
+| `player.gate` | The effort presets use `strategic` for priority, combat declarations, targets, spell modes and X with automatic spell funding. The `all` gate also exposes individual payments. The legacy filters `tactical`, `combat`, `priority` and `focus` retain narrower windows and automatic funding. |
 | `player.confidence_threshold` | Without a matching plan, play the highest-probability action directly when it reaches this threshold (0.5–1.0). Applies to passes and other actions equally. Set to 0.95 in new search presets and Rust defaults. A serialized player with this key absent or null keeps the old sampling behavior. |
 | `player.from_turn`, `max_prior`, `max_pass_prior` | Legacy filters on the earliest turn and the sampled move's probability. New runs start on turn one and leave both upper bounds at 1. |
 | `player.greedy_baseline` | Optional explicit control for search or shadow over a greedy real move. Simulated moves are still sampled. |
@@ -180,6 +219,8 @@ The [example files](configs/) are complete overrides of the fields they name. `d
 | `depth`, `horizon` | `fixed` counts strategic choices from both seats after applying the root. `response` also reaches our next priority after the opponent's main. `terminal` requires a natural result. `raw` and `firstreply` reproduce early diagnostic horizons. |
 | `steps`, `max_lines` | Zero (default) allows any number of engine actions per rollout. A positive `steps` sets an explicit per-line limit. `max_lines` bounds total simulations. A failed comparison never scores a subset of candidates. |
 | `time_ms` | Zero selects deterministic work budgets. A positive value adds the [interactive guard](src/deadline.rs) to the player. Timed work owns only a redacted position. Expired workers cannot submit moves. New requests fall back while that worker drains. Projection and OS scheduling can add overhead to the configured wait. |
+| `turn_time_ms` | Optional limit across physical decisions by the same seat on a game turn. It resets on each turn. Requires positive `time_ms`. |
+| `insurance_depth` | Optional preliminary search depth between 1 and `depth - 1`. Requires positive `time_ms`. Use a completed preliminary result if the full pass fails. Cancellation still selects the original policy action. |
 | `model` | `board` uses life and material, `visible` uses the root player's view, `sampled` also uses the hypothetical opponent's hand. Only the leaf scorer gets the latter input. |
 | `margin`, `uncertainty` | Both default to zero. Any positive paired improvement can override the proposal. Ties retain the proposal. Historical profiles can require an absolute margin plus a multiple of the paired standard error. |
 | `tree_rounds`, `extra_per_action`, `exploration` | Zero rounds selects ordinary paired rollouts. Positive rounds build information-set trees from paired planning worlds. Additional simulations select roots by PUCT. Final scoring uses fresh shared worlds with frozen trees. |
@@ -201,7 +242,7 @@ After a selection, the host continues to call `Table::step` as usual. RustMage h
 
 New self-play learners search from turn one without per-turn or per-game attempt caps. They use two tree planning rounds and six independent scoring worlds per candidate. The paired preset still uses flat rollouts. Control opponents and locked profiles keep their recorded search settings. A Rust host can call `settings.use_uncapped_search()` on an older search profile to use the new filters, zero margin and unlimited engine steps while retaining width, depth and world counts.
 
-There is no turn or action cutoff for a live game. The process supervisor still has a wall-clock timeout. The rollout horizon counts meaningful decisions, including manual mana choices, and waits for a stable evaluation boundary. Forced actions can advance the game without consuming decision depth.
+There is no turn or action cutoff for a live game. The process supervisor still has a wall-clock timeout. The rollout horizon counts meaningful decisions and waits for a stable evaluation boundary. Automatic payments use no decision depth. A legacy profile that enables manual funding counts those choices toward the horizon. Forced actions can advance the game without consuming decision depth.
 
 Expanded search seats first check the [chosen tree](src/tree.rs) from their most recent successful search. Each seat follows only its own observation history, including forced steps and opposing priority passes. A continuation must match the full seat-visible observations and the legal menu. At least two different moves must have received planning scores at that node. The seat uses the highest mean among visited options, matching the rule used in frozen scoring. The independent scoring worlds never add planning visits.
 
@@ -233,7 +274,7 @@ Live search uses the deciding seat's reader. Shadow uses the shortlist only in s
 
 ## Fast path and checks
 
-* [Player](src/player.rs) and [controller](src/play.rs) capture a single baseline draw. The seat and revision must still match at dispatch. Expanded search exposes individual mana sources and payment choices to the actor and planner. Large numeric domains retain engine suggestions and add a bounded sample of legal values including interval endpoints. Policy, shadow and legacy seats keep [automatic payment](src/payment.rs).
+* [Player](src/player.rs) and [controller](src/play.rs) capture a single baseline draw. The seat and revision must still match at dispatch. The effort presets complete automatic spell payments before the actor or planner sees a menu. Large numeric domains retain engine suggestions and add a bounded sample of legal values including interval endpoints. Policy, shadow and legacy seats keep [automatic payment](src/payment.rs).
 * [Knowledge](src/knowledge.rs) consumes one viewer's observations from pregame. Only trusted multi-step payment spans can advance the revision by more than one. [Worlds](src/world.rs) combines exact facts, the registered friendly main and the joint forecast. [RustMage](engine_hypothesis.rs) receives a redacted witness, an explicit assignment and independent chance. Neither actual draw order is reused.
 * Stable decisions start from the current position. For a choice during casting or resolution, the host saves the last stable redacted position and the acting seat's own commands or a public pass. Each sampled world replays that short prefix. The importer checks the resulting seat observation including the legal menu. A missing or mismatched prefix falls back to the policy. The belief reader accepts large boards, long histories and large hidden inventories while enforcing known cards, slot assignments and deck counts.
 * [Batched rollouts](src/rollout.rs) pause only at model calls. The [input cache](src/policy.rs) reuses logits after full key equality. Each simulation samples independently. `audit_graphs` compares every accelerated sparse graph to the pinned encoder and cached or batched policy scores against scalar results. `reference_encoder` disables the typed acceleration. Run `profile ASSETS CATALOG GAMES typed` and then `reference` to break down the costs.

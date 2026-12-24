@@ -1173,7 +1173,8 @@ pub fn run(dir: &Path, models: &Path) -> Result<()> {
         ("repeated_mulligans", mulligans),
         ("shuffle", shuffle),
         ("watchdog", guard),
-        ("atomic_payment", atomic),
+        ("atomic_payment", |a| atomic(a, false)),
+        ("preset_atomic_payment", |a| atomic(a, true)),
         ("hold_mana_for_response", interaction),
         ("leaf_perspectives_and_batch", values),
         ("reused_token_slots", tokens),
@@ -1208,10 +1209,16 @@ pub fn run(dir: &Path, models: &Path) -> Result<()> {
             "trigger",
         ),
     ] {
-        match crate::play::catch_engine(|| spell_choices(&a, land, spell, prompt)) {
+        match crate::play::catch_engine(|| spell_choices(&a, land, spell, prompt, false)) {
             Ok(()) => good.push(name),
             Err(e) => failures.push(format!("{name}: {e}")),
         }
+    }
+    match crate::play::catch_engine(|| {
+        spell_choices(&a, "Mountain", "Lightning Strike", "targets", true)
+    }) {
+        Ok(()) => good.push("timed_target_and_automatic_payment"),
+        Err(e) => failures.push(format!("timed_target_and_automatic_payment: {e}")),
     }
     match crate::play::catch_engine(|| both_seats(&a)) {
         Ok(()) => good.push("live_both_seats"),
@@ -1380,8 +1387,13 @@ fn guard(_: &Loaded) -> Result<()> {
     Ok(())
 }
 
-fn atomic(a: &Loaded) -> Result<()> {
+fn atomic(a: &Loaded, preset: bool) -> Result<()> {
     let mut f = Rig::deal(("Forest", &["Gigantosaurus"]), ("Island", &[]))?;
+    if preset {
+        f.pilot.configure(0, &crate::SearchEffort::Max.settings()?);
+        f.pilot
+            .configure(1, &crate::SearchEffort::Normal.settings()?);
+    }
     let v = f.reach(
         a,
         |v| v.viewer == P0 && v.decision == "pay_costs" && v.payment_request.is_some(),
@@ -1396,6 +1408,19 @@ fn atomic(a: &Loaded) -> Result<()> {
     let start = f.g.revision();
     let original = json!(v);
     let before = f.pilot.probe();
+    if preset {
+        let mut branch = f.pilot.simulation(P0, 42);
+        let mut game = f.g.clone();
+        let streams = branch.probe();
+        let Event::Paid(span) =
+            branch.next(&mut game, &v, &a.core.policy, &mut f.scratch, false, LIMIT)?
+        else {
+            return Err("simulated spell payment became a policy choice".into());
+        };
+        if !span.native || span.steps < 5 || branch.probe() != streams {
+            return Err("simulated payment split or consumed a policy draw".into());
+        }
+    }
     let mut limited = f.pilot.clone();
     let result = limited.next(&mut f.g, &v, &a.core.policy, &mut f.scratch, false, 1);
     if result.err().as_deref() != Some("payment_step_limit")
@@ -1824,13 +1849,19 @@ fn large_inventory(a: &Loaded) -> Result<()> {
     Ok(())
 }
 
-fn spell_choices(a: &std::sync::Arc<Loaded>, land: &str, spell: &str, prompt: &str) -> Result<()> {
+fn spell_choices(
+    a: &std::sync::Arc<Loaded>,
+    land: &str,
+    spell: &str,
+    prompt: &str,
+    timed: bool,
+) -> Result<()> {
     use crate::{
         Mode, Settings,
         player::{LiveDecision, PlayerSearch},
     };
     // Force comparisons even if a fixture gives one action over 95%.
-    let cfg = Settings {
+    let mut cfg = Settings {
         mode: Mode::Search,
         confidence_threshold: None,
         search: crate::SearchConfig {
@@ -1843,6 +1874,14 @@ fn spell_choices(a: &std::sync::Arc<Loaded>, land: &str, spell: &str, prompt: &s
         },
         ..Default::default()
     };
+    if timed {
+        let max = crate::SearchEffort::Max.settings()?;
+        cfg.gate = max.gate;
+        cfg.search.depth = 2;
+        cfg.search.insurance_depth = Some(1);
+        cfg.search.time_ms = max.search.time_ms;
+        cfg.search.turn_time_ms = max.search.turn_time_ms;
+    }
     let mut f = Rig::deal((land, &[spell]), ("Island", &[]))?;
     let mut p = PlayerSearch::new(P0, &cfg, 0);
     let triggered = prompt == "trigger";
@@ -1869,19 +1908,50 @@ fn spell_choices(a: &std::sync::Arc<Loaded>, land: &str, spell: &str, prompt: &s
     if !f.g.search_needs_origin() {
         return Err("expected pending choice".into());
     }
-    f.pilot.expanded = [true; 2];
+    f.pilot.configure(0, &cfg);
+    f.pilot.configure(1, &cfg);
     let mut compared = vec![];
     for _ in 0..16 {
         let v = f.see(a)?;
         if v.decision == "priority" {
             break;
         }
-        let Event::Choice(m) =
-            f.pilot
-                .next(&mut f.g, &v, &a.core.policy, &mut f.scratch, false, LIMIT)?
-        else {
-            return Err("automatic payment in search".into());
+        let before = f.pilot.probe();
+        let decisions = f.pilot.stats.decisions;
+        let steps = f.pilot.stats.steps;
+        let taps = f.pilot.stats.taps;
+        let m = match f
+            .pilot
+            .next(&mut f.g, &v, &a.core.policy, &mut f.scratch, false, LIMIT)?
+        {
+            Event::Paid(span) => {
+                // Lightning Strike needs a strategic target. Its mana then
+                // belongs to one native transaction with no policy draw.
+                if !timed
+                    || prompt != "targets"
+                    || !compared.contains(&"targets")
+                    || v.decision != "pay_costs"
+                    || !span.native
+                    || span.steps < 2
+                    || f.g.revision() != v.revision + u64::from(span.steps)
+                    || f.pilot.stats.steps != steps + span.steps
+                    || f.pilot.stats.taps != taps + 1
+                    || f.pilot.stats.decisions != decisions
+                    || f.pilot.probe() != before
+                {
+                    return Err(format!("unexpected payment {span:?} after {compared:?}"));
+                }
+                return Ok(());
+            }
+            Event::Choice(menu) => menu,
         };
+        if cfg.automatic_spells()
+            && m.actions
+                .iter()
+                .any(|action| crate::payment::funding(&v, action))
+        {
+            return Err("manual funding offered to spell policy".into());
+        }
         if m.meaningful() && crate::world::searchable(&v) {
             p.track = f.track[0].clone();
             p.choose(
@@ -1904,10 +1974,17 @@ fn spell_choices(a: &std::sync::Arc<Loaded>, land: &str, spell: &str, prompt: &s
             if let Some(e) = &d.failure {
                 return Err(format!("{}: {e}", v.decision));
             }
+            if timed
+                && (d.completed_depth != Some(2)
+                    || d.shallow_us.is_none()
+                    || d.backup_reason.is_some())
+            {
+                return Err("expected a complete preliminary and target search".into());
+            }
             compared.push(v.decision);
             if triggered && v.decision == "targets"
                 || compared.contains(&prompt)
-                    && (prompt != "targets" || compared.contains(&"pay_costs"))
+                    && (prompt != "targets" || !timed && compared.contains(&"pay_costs"))
             {
                 return Ok(());
             }

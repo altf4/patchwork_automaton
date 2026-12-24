@@ -42,12 +42,16 @@ fi
 
 cd "$work"
 dest=belief-search/src
-mkdir -p "$dest" belief-search/examples
+mkdir -p "$dest" belief-search/examples belief-search/configs
 install_if_changed() {
     cmp -s "$1" "$2" || install -m 0644 "$1" "$2"
 }
 install_if_changed "$source_dir/Cargo.toml.in" belief-search/Cargo.toml
 install_if_changed "$source_dir/Cargo.lock" belief-search/Cargo.lock
+for name in low normal high max; do
+    install_if_changed "$source_dir/configs/$name.json" "belief-search/configs/$name.json"
+done
+(cd belief-search/configs && sha256sum --strict --quiet -c "$source_dir/configs/effort-presets.sha256")
 install_if_changed "$source_dir/examples/play_game.rs" belief-search/examples/play_game.rs
 install_if_changed "$source_dir/examples/attack_audit.rs" belief-search/examples/attack_audit.rs
 install_if_changed "$source_dir/examples/attack_report.rs" belief-search/examples/attack_report.rs
@@ -57,7 +61,7 @@ install_if_changed "$source_dir/engine_hypothesis.rs" crates/engine/src/engine_h
 install_if_changed "$source_dir/ffi_search.rs" src/ffi_search.rs
 (
     cd "$source_dir"
-    sha256sum Cargo.toml.in Cargo.lock engine.patch engine_hypothesis.rs engine_search_exile.rs ffi_search.rs src/*.rs examples/*.rs
+    sha256sum Cargo.toml.in Cargo.lock engine.patch engine_hypothesis.rs engine_search_exile.rs ffi_search.rs src/*.rs examples/*.rs configs/{low,normal,high,max}.json
     cd "$runtime"
     sha256sum rustmage-source.patch libpatchwork_replay_converter.so
 ) > .belief-search-hashes

@@ -76,7 +76,9 @@ pub type Result<T> = std::result::Result<T, String>;
 pub use live::{Models, Seat, Table, Transition};
 pub use planner::{Choice, Config as SearchConfig, Estimate, Report, Response, Work};
 pub use play::Stats as ControllerStats;
-pub use player::{AttackAllStats, Decision, Gate, Mode, OpenAttacks, Settings, Stats};
+pub use player::{
+    AttackAllStats, Decision, Gate, Mode, OpenAttacks, SearchEffort, Settings, Stats,
+};
 pub use rollout::Horizon;
 pub use rustmage as engine;
 pub use value::Kind as ValueModel;

@@ -261,3 +261,72 @@ fn vulcan_mind_meld_preserves_search_at_priority() {
         }
     }
 }
+
+#[test]
+fn optional_live_limits_preserve_untimed_profiles_and_reject_bad_fallbacks() {
+    let legacy: SearchConfig = serde_json::from_str(r#"{"depth":8,"time_ms":0}"#).unwrap();
+    let v = serde_json::to_value(&legacy).unwrap();
+    assert!(v.get("insurance_depth").is_none() && v.get("turn_time_ms").is_none());
+    assert!(legacy.validate().is_ok());
+    let mut c = SearchConfig {
+        depth: 64,
+        insurance_depth: Some(8),
+        turn_time_ms: Some(45_000),
+        time_ms: 30_000,
+        ..legacy
+    };
+    assert!(c.validate().is_ok());
+    for d in [0, 64, 65] {
+        c.insurance_depth = Some(d);
+        assert!(c.validate().is_err());
+    }
+    c.insurance_depth = Some(8);
+    for t in [0, 3_600_001] {
+        c.turn_time_ms = Some(t);
+        assert!(c.validate().is_err());
+    }
+    c.turn_time_ms = None;
+    c.time_ms = 0;
+    assert!(c.validate().is_err());
+    c.insurance_depth = None;
+    c.turn_time_ms = Some(45_000);
+    assert!(c.validate().is_err());
+}
+
+#[test]
+fn named_presets_keep_spell_funding_atomic_and_other_choices_searchable() {
+    use crate::SearchEffort::{self, High, Low, Max, Normal};
+    assert_eq!(SearchEffort::default(), Normal);
+    for (level, n, m, k) in [
+        (Low, 4, 6, 4),
+        (Normal, 6, 8, 6),
+        (High, 8, 12, 7),
+        (Max, 8, 64, 12),
+    ] {
+        let mut profile = level.settings().unwrap();
+        assert!(profile.expanded() && profile.automatic_spells());
+        assert_eq!(profile.confidence_threshold, Some(0.95));
+        let c = &profile.search;
+        assert_eq!((c.width, c.depth, c.worlds, c.max_worlds), (n, m, k, k));
+        assert_eq!((c.tree_rounds, c.steps), (2, 400));
+        let clock = (
+            c.time_ms,
+            c.turn_time_ms,
+            c.insurance_depth,
+            c.scoring_threads,
+        );
+        if level == Max {
+            assert_eq!(clock, (30_000, Some(45_000), Some(8), 6));
+        } else {
+            assert_eq!(clock, (0, None, None, 1));
+        }
+        profile.use_uncapped_search();
+        assert!(profile.expanded() && profile.automatic_spells());
+    }
+    let legacy = Settings {
+        mode: Mode::Search,
+        gate: Gate::All,
+        ..Default::default()
+    };
+    assert!(legacy.expanded() && !legacy.automatic_spells());
+}

@@ -102,14 +102,12 @@ impl<'a> Table<'a> {
             }
         }
         let mut pilot = Pilot::new(policy_seed);
-        pilot.attack_all = seats.each_ref().map(|s| {
-            s.search
-                .is_some_and(|(_, cfg)| cfg.mode == Mode::Search && cfg.search.attack_all)
-        });
+        for (i, seat) in seats.iter().enumerate() {
+            if let Some((_, cfg)) = seat.search {
+                pilot.configure(i, cfg);
+            }
+        }
         let policies = seats.each_ref().map(|s| s.policy);
-        pilot.expanded = seats
-            .each_ref()
-            .map(|s| s.search.is_some_and(|(_, cfg)| cfg.expanded()));
         let mut mains = mains.into_iter();
         let agents = std::array::from_fn(|i| {
             let own = mains.next().unwrap();
@@ -207,12 +205,35 @@ impl<'a> Table<'a> {
         expected: Player,
         revision: u64,
         cancel: Option<&AtomicBool>,
+        trace: Option<&mut Trace>,
+    ) -> Result<Transition> {
+        // Charge physical decisions only, including early returns for
+        // automatic payments and already planned actions.
+        let result = self.dispatch(expected, revision, cancel, trace);
+        if let Some(agent) = &mut self.agents[expected.index()] {
+            agent.player.clock.finish();
+        }
+        result
+    }
+
+    fn dispatch(
+        &mut self,
+        expected: Player,
+        revision: u64,
+        cancel: Option<&AtomicBool>,
         mut trace: Option<&mut Trace>,
     ) -> Result<Transition> {
         if self.game.actor() != Some(expected) || self.game.revision() != revision {
             return Err("stale_decision".into());
         }
+        let timed = self.agents[expected.index()]
+            .as_mut()
+            .filter(|a| a.player.uses_clock());
+        let start = timed.map(|agent| (agent, std::time::Instant::now()));
         let mut real = self.game.observe(expected);
+        if let Some((agent, start)) = start {
+            agent.player.clock.begin(real.turn, start);
+        }
         for a in self.agents.iter_mut().flatten().filter(|a| a.mode.plans()) {
             let track = &mut a.player.track;
             let other;

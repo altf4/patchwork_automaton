@@ -42,10 +42,39 @@ impl Mode {
 pub enum Gate {
     #[default]
     All,
+    /// All strategic decisions, with automatic spell funding.
+    Strategic,
     Tactical,
     Combat,
     Priority,
     Focus,
+}
+
+/// Named search settings. The default effort applies only when opting into
+/// search. A plain `Settings::default()` is still the policy baseline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchEffort {
+    Low,
+    #[default]
+    Normal,
+    High,
+    Max,
+}
+
+impl SearchEffort {
+    /// Load the same player profile as the CLI, once when configuring a seat.
+    pub fn settings(self) -> Result<Settings> {
+        let profile = match self {
+            Self::Low => include_str!("../configs/low.json"),
+            Self::Normal => include_str!("../configs/normal.json"),
+            Self::High => include_str!("../configs/high.json"),
+            Self::Max => include_str!("../configs/max.json"),
+        };
+        let panel: crate::panel::Protocol =
+            serde_json::from_str(profile).map_err(|e| e.to_string())?;
+        panel.validate()?;
+        Ok(panel.player)
+    }
 }
 
 const DEFAULT_CONFIDENCE: f64 = 0.95;
@@ -92,12 +121,18 @@ impl Settings {
         self.mode == Mode::Greedy || self.greedy_baseline
     }
     pub(crate) fn expanded(&self) -> bool {
-        self.mode == Mode::Search && self.gate == Gate::All
+        self.mode == Mode::Search && matches!(self.gate, Gate::All | Gate::Strategic)
+    }
+
+    pub(crate) fn automatic_spells(&self) -> bool {
+        !self.expanded() || self.gate == Gate::Strategic
     }
 
     /// Use the live self-play filters, keeping width, depth and world counts.
     pub fn use_uncapped_search(&mut self) {
-        self.gate = Gate::All;
+        if self.gate != Gate::Strategic {
+            self.gate = Gate::All;
+        }
         self.search.margin = 0.;
         self.search.steps = 0;
         self.from_turn = 1;
@@ -133,6 +168,14 @@ pub struct Decision {
     pub evidence: String,
     pub baseline_prior: f64,
     pub elapsed_us: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_depth: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shallow_us: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_us: Option<u64>,
     #[cfg(feature = "fleet")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_us: Option<u64>,
@@ -227,6 +270,7 @@ pub struct PlayerSearch<'a> {
     pub(crate) retain_policy: Option<u64>,
     pub(crate) confidence_pick: Option<usize>,
     watchdog: crate::deadline::Guard,
+    pub(crate) clock: crate::deadline::Clock,
 }
 fn phase(v: &Observation) -> String {
     if v.decision != "priority" {
@@ -256,7 +300,12 @@ impl<'a> PlayerSearch<'a> {
             retain_policy: None,
             confidence_pick: None,
             watchdog: Default::default(),
+            clock: Default::default(),
         }
+    }
+    pub(crate) fn uses_clock(&self) -> bool {
+        let cfg = &self.cfg.search;
+        cfg.turn_time_ms.is_some() || cfg.insurance_depth.is_some()
     }
     pub(crate) fn observe_plan(&mut self, v: &Observation, shuffles: [u32; 2]) {
         if self.plan.as_mut().is_some_and(|p| !p.observe(v, shuffles)) {
@@ -392,7 +441,7 @@ impl<'a> PlayerSearch<'a> {
             || m.prior[m.base] > cfg.max_prior
             || *base == Action::Pass && m.prior[m.base] > cfg.max_pass_prior
             || !match cfg.gate {
-                Gate::All => true,
+                Gate::All | Gate::Strategic => true,
                 Gate::Tactical => candidates::tactical(v, m),
                 Gate::Combat => combat,
                 Gate::Priority => !combat && candidates::tactical(v, m),
@@ -543,6 +592,7 @@ impl<'a> PlayerSearch<'a> {
             if cancel.is_some_and(|f| f.load(Ordering::Relaxed)) {
                 return Err("search_cancelled".into());
             }
+            let uses_clock = self.uses_clock();
             let (pos, track) = if world::direct(v) {
                 self.track.ready(v)?;
                 let mut root = Root::from(g.search_position(v.viewer, v.revision)?);
@@ -579,36 +629,84 @@ impl<'a> PlayerSearch<'a> {
             } else {
                 // Everything crossing this boundary is redacted, immutable
                 // or disposable. An abandoned worker has no way to apply a move.
-                let until = start + Duration::from_millis(cfg.time_ms);
+                // A completed fallback belongs to this revision only. Send it
+                // before the expensive pass. Neither an incomplete world
+                // nor a late reply can win the comparison.
+                let until = if uses_clock {
+                    let end = self.clock.limit(start, cfg.time_ms, cfg.turn_time_ms)?;
+                    d.budget_us = Some(end.saturating_duration_since(start).as_micros() as u64);
+                    end
+                } else {
+                    start + Duration::from_millis(cfg.time_ms)
+                };
                 let assets = Arc::clone(loaded);
                 let mut state = track.clone();
-                let (view, menu, deck, options) =
+                let (view, menu, deck, mut options) =
                     (v.clone(), m.clone(), main.to_vec(), cfg.clone());
-                let (report, setup, memory, cache) =
-                    self.watchdog.run(until, cancel, move |abort| {
-                        let worlds = Worlds::new(&assets.belief, &mut state, &view, &deck, pos)?;
-                        let setup = start.elapsed().as_micros() as u64;
-                        let report = Search {
+                let (save, saved) = std::sync::mpsc::sync_channel(1);
+                let result = self.watchdog.run(until, cancel, move |abort| {
+                    let worlds = Worlds::new(&assets.belief, &mut state, &view, &deck, pos)?;
+                    let setup = start.elapsed().as_micros() as u64;
+                    options.time_ms =
+                        until.saturating_duration_since(start).as_millis().max(1) as u64;
+                    let run = |profile: &Config| {
+                        Search {
                             core: &assets.core,
                             models: &assets.models,
-                            cfg: &options,
+                            cfg: profile,
                             seed,
                             cancel: Some(abort),
                             trace,
                             reverse: false,
                         }
-                        .run_with_tree(
-                            &worlds,
-                            &simulation,
-                            &menu,
-                            start,
-                        )?;
-                        Ok((report, setup, state.memory, state.cache))
-                    })?;
-                d.setup_us = setup;
-                track.memory = memory;
-                track.cache = cache;
-                report
+                        .run_with_tree(&worlds, &simulation, &menu, start)
+                    };
+                    let mut initial = None;
+                    if let Some(depth) = options.insurance_depth {
+                        let mut shallow = options.clone();
+                        shallow.depth = depth;
+                        shallow.insurance_depth = None;
+                        match run(&shallow) {
+                            Ok(backup) => {
+                                let completed = Instant::now();
+                                if completed >= until {
+                                    return Err("search_timeout".into());
+                                }
+                                initial = Some(completed.duration_since(start).as_micros() as u64);
+                                let _ = save.send((backup, setup, initial, depth));
+                            }
+                            // An incomplete preliminary search is unusable.
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    let target = run(&options)?;
+                    Ok((target, setup, state.memory, state.cache, initial))
+                });
+                match result {
+                    Ok((report, setup, memory, cache, initial)) => {
+                        d.setup_us = setup;
+                        d.completed_depth = uses_clock.then_some(cfg.depth);
+                        d.shallow_us = initial;
+                        track.memory = memory;
+                        track.cache = cache;
+                        report
+                    }
+                    Err(reason) => {
+                        if reason == "search_cancelled"
+                            || cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+                        {
+                            return Err("search_cancelled".into());
+                        }
+                        let Ok((backup, setup, initial, depth)) = saved.try_recv() else {
+                            return Err(reason);
+                        };
+                        d.setup_us = setup;
+                        d.completed_depth = Some(depth);
+                        d.shallow_us = initial;
+                        d.backup_reason = Some(reason);
+                        backup
+                    }
+                }
             };
             let proposed = m.primitive(r.index)?;
             if !m.expanded && payment::is_source(proposed)
@@ -620,7 +718,9 @@ impl<'a> PlayerSearch<'a> {
             if cancel.is_some_and(|f| f.load(Ordering::Relaxed)) {
                 return Err("search_cancelled".into());
             }
-            if cfg.time_ms > 0 && start.elapsed() >= Duration::from_millis(cfg.time_ms) {
+            if cfg.time_ms > 0
+                && Instant::now() >= self.clock.hard_limit(start, cfg.time_ms, cfg.turn_time_ms)
+            {
                 return Err("search_timeout".into());
             }
             Ok((r, tree))
